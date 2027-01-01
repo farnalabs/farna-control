@@ -397,7 +397,7 @@ async def test_verify_trace_refs_sweep_confirms_org_a_and_leaves_org_b_untouched
 
         async def _resolve(_session: object, organisation_id: uuid.UUID) -> LangfuseReadCredentials | None:
             if organisation_id == org_a:
-                return LangfuseReadCredentials(host=_HOST, public_key="pk-lf-a", secret_key="sk-lf-a")
+                return LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk-lf-a", secret_key="sk-lf-a")
             return None
 
         monkeypatch.setattr(langfuse_readback, "resolve_org_read_credentials", _resolve)
@@ -439,11 +439,13 @@ async def test_verify_trace_refs_sweep_paces_by_status_and_stays_org_scoped(
     db_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """FAR-3803: real-SQL pacing per status, and org scope without RLS.
+    """FAR-3803: real-SQL pacing per status, target scope and org scope without RLS.
 
     The sweep runs as the BYPASSRLS system role in production, so this test
     builds its session factory on the unrestricted engine: every read and write
-    must still be pinned by the explicit ``organisation_id`` filter.
+    must still be pinned by the explicit ``organisation_id`` filter, and only
+    refs snapshotted against the currently configured host and project id are
+    read back.
     """
     from farna.core import langfuse_readback
     from farna.core.langfuse_readback import (
@@ -482,6 +484,18 @@ async def test_verify_trace_refs_sweep_paces_by_status_and_stays_org_scoped(
                     session_id=session_id,
                 )
         async with factory() as session, session.begin():
+            await set_rls_org(session, org_a)
+            await record_trace_ref(
+                session,
+                organisation_id=org_a,
+                run_id=run_id_a,
+                node_id="node-other-project",
+                attempt=1,
+                host=_HOST,
+                project_id="proj-other-target",
+                session_id="ses_other_project",
+            )
+        async with factory() as session, session.begin():
             await set_rls_org(session, org_c)
             await record_trace_ref(
                 session,
@@ -517,14 +531,18 @@ async def test_verify_trace_refs_sweep_paces_by_status_and_stays_org_scoped(
                 },
             )
             await conn.execute(
+                text("UPDATE run_trace_refs SET updated_at = :updated_at WHERE run_id = :run_id AND node_id = 'node-other-project'"),
+                {"updated_at": other_org_updated, "run_id": run_id_a},
+            )
+            await conn.execute(
                 text("UPDATE run_trace_refs SET updated_at = :updated_at WHERE run_id = :run_id"),
                 {"updated_at": other_org_updated, "run_id": run_id_c},
             )
 
         async def _resolve(_session: object, organisation_id: uuid.UUID) -> LangfuseReadCredentials | None:
             if organisation_id == org_a:
-                return LangfuseReadCredentials(host=_HOST, public_key="pk-lf-a", secret_key="sk-lf-a")
-            return LangfuseReadCredentials(host=_HOST, public_key="pk-lf-c", secret_key="sk-lf-c")
+                return LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk-lf-a", secret_key="sk-lf-a")
+            return LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk-lf-c", secret_key="sk-lf-c")
 
         monkeypatch.setattr(langfuse_readback, "resolve_org_read_credentials", _resolve)
         readback = AsyncMock(return_value=ReadbackOutcome.MATCH)
@@ -553,6 +571,9 @@ async def test_verify_trace_refs_sweep_paces_by_status_and_stays_org_scoped(
         assert by_node_a["node-confirmed-overdue"].status == "confirmed"
         assert by_node_a["node-confirmed-overdue"].confirmed_at == seeded_confirm_at
         assert by_node_a["node-confirmed-overdue"].updated_at == now
+        assert by_node_a["node-other-project"].status == "session_seen"
+        assert by_node_a["node-other-project"].confirmed_at is None
+        assert by_node_a["node-other-project"].updated_at == other_org_updated
 
         async with factory() as session, session.begin():
             await set_rls_org(session, org_c)
@@ -562,3 +583,102 @@ async def test_verify_trace_refs_sweep_paces_by_status_and_stays_org_scoped(
         assert rows_c[0].updated_at == other_org_updated
     finally:
         await _cleanup(db_engine, org_a, org_b, org_c, org_d)
+
+
+async def test_verify_trace_refs_sweep_downgrades_confirmed_to_stale_and_marks_absent(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAR-3803: a missing confirmed trace downgrades to stale keeping its tags, and a
+    never-seen ref past the grace window becomes absent."""
+    from farna.core import langfuse_readback
+    from farna.core.langfuse_readback import (
+        CONFIRMED_RECHECK_INTERVAL_SECONDS,
+        GRACE_WINDOW_SECONDS,
+        LangfuseReadCredentials,
+        ReadbackOutcome,
+        verify_trace_refs_sweep,
+    )
+
+    org_a, org_b, run_id_a = await _seed(db_engine)
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+    seeded_confirmed_at = now - timedelta(days=3)
+    seeded_created_at = now - timedelta(hours=2)
+    seeded_updated_at = now - timedelta(seconds=CONFIRMED_RECHECK_INTERVAL_SECONDS + 60)
+    never_seen_created_at = now - timedelta(seconds=GRACE_WINDOW_SECONDS + 60)
+    never_seen_updated_at = now - timedelta(seconds=600)
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_a)
+            await record_trace_ref(
+                session,
+                organisation_id=org_a,
+                run_id=run_id_a,
+                node_id="node-confirmed",
+                attempt=1,
+                host=_HOST,
+                project_id=_PROJECT_ID,
+                session_id="ses_confirmed",
+            )
+            await record_trace_ref(
+                session,
+                organisation_id=org_a,
+                run_id=run_id_a,
+                node_id="node-never-seen",
+                attempt=2,
+                host=_HOST,
+                project_id=_PROJECT_ID,
+                session_id=None,
+            )
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE run_trace_refs SET status = 'confirmed', confirmed_at = :confirmed_at, created_at = :created_at, updated_at = :updated_at WHERE run_id = :run_id AND node_id = 'node-confirmed'"),
+                {
+                    "confirmed_at": seeded_confirmed_at,
+                    "created_at": seeded_created_at,
+                    "updated_at": seeded_updated_at,
+                    "run_id": run_id_a,
+                },
+            )
+            await conn.execute(
+                text("UPDATE run_trace_refs SET created_at = :created_at, updated_at = :updated_at WHERE run_id = :run_id AND node_id = 'node-never-seen'"),
+                {
+                    "created_at": never_seen_created_at,
+                    "updated_at": never_seen_updated_at,
+                    "run_id": run_id_a,
+                },
+            )
+
+        async def _resolve(_session: object, _organisation_id: uuid.UUID) -> LangfuseReadCredentials:
+            return LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk-lf-a", secret_key="sk-lf-a")
+
+        monkeypatch.setattr(langfuse_readback, "resolve_org_read_credentials", _resolve)
+        readback = AsyncMock(return_value=ReadbackOutcome.NO_MATCH)
+
+        counts = await verify_trace_refs_sweep(factory, org_ids=[org_a], readback=readback, now=now)
+
+        assert counts["refs_checked"] == 2
+        assert counts["stale"] == 1
+        assert counts["absent"] == 1
+        assert readback.await_count == 2
+
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_a)
+            rows = await load_trace_refs(session, run_id=run_id_a, organisation_id=org_a)
+        by_node = {row.node_id: row for row in rows}
+        stale_row = by_node["node-confirmed"]
+        assert stale_row.status == "stale"
+        assert stale_row.confirmed_at == seeded_confirmed_at
+        assert stale_row.run_tag == f"farna:run_id={run_id_a}"
+        assert stale_row.node_tag == "farna:node_id=node-confirmed"
+        assert stale_row.attempt_tag == "farna:attempt=1"
+        absent_row = by_node["node-never-seen"]
+        assert absent_row.status == "absent"
+        assert absent_row.confirmed_at is None
+        assert absent_row.run_tag == f"farna:run_id={run_id_a}"
+        assert absent_row.node_tag == "farna:node_id=node-never-seen"
+        assert absent_row.attempt_tag == "farna:attempt=2"
+    finally:
+        await _cleanup(db_engine, org_a, org_b)

@@ -3001,3 +3001,29 @@ async def test_sweep_trace_refs_reraises_cancellation() -> None:
         pytest.raises(asyncio.CancelledError),
     ):
         await ch._sweep_trace_refs({})
+
+
+async def test_run_reconcile_sweeps_invokes_trace_ref_sweep() -> None:
+    sweep = AsyncMock()
+    other_sweeps = (
+        "_sweep_classification_counts",
+        "_sweep_budget_reservations",
+        "_sweep_workspace_input_drift",
+        "_sweep_delivery_streaks",
+        "_sweep_capacity_alerts",
+        "_sweep_pipeline_decay_alerts",
+        "_sweep_audit_chain_continuity",
+        "_sweep_run_api_keys",
+        "_sweep_agent_bundle_grants",
+        "_sweep_tool_event_streams",
+        "_sweep_rollback_thresholds",
+        "_sweep_runner_dispatch_markers",
+        "_sweep_schema_enforcement_facts",
+    )
+    with ExitStack() as stack:
+        for name in other_sweeps:
+            stack.enter_context(patch.object(ch, name, new=AsyncMock()))
+        stack.enter_context(patch.object(ch, "_sweep_trace_refs", new=sweep))
+        await ch._run_reconcile_sweeps(MagicMock(), {})
+
+    sweep.assert_awaited_once()

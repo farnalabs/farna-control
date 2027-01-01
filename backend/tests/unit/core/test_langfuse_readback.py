@@ -52,7 +52,12 @@ _NOW = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
 _OLD = _NOW - timedelta(seconds=GRACE_WINDOW_SECONDS + 60)
 _RECENT = _NOW - timedelta(seconds=30)
 _HOST = "https://langfuse.example.com"
+_PROJECT_ID = "proj-trace-readback"
 _SESSION = "ses_trace_readback"
+_RUN_TAG = f"farna:run_id={_RUN}"
+_NODE_TAG = "farna:node_id=node-a"
+_ATTEMPT_TAG = "farna:attempt=1"
+_MATCHING_TAGS = [_RUN_TAG, _NODE_TAG, _ATTEMPT_TAG]
 
 
 class _Result:
@@ -105,14 +110,14 @@ def _ref(
     ref_id: uuid.UUID,
     *,
     status: str,
-    host: str | None = _HOST,
     created_at: datetime | None = None,
     confirmed_at: datetime | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=ref_id,
-        host=host,
-        run_tag=f"farna:run_id={_RUN}",
+        run_tag=_RUN_TAG,
+        node_tag=_NODE_TAG,
+        attempt_tag=_ATTEMPT_TAG,
         session_id=_SESSION,
         status=status,
         confirmed_at=confirmed_at,
@@ -357,24 +362,42 @@ class TestReadbackStateTransitions:
 
 
 class TestObservationMatching:
-    def test_session_id_match_requires_equal_session(self) -> None:
-        items = [{"sessionId": _SESSION, "traceId": "t-1"}]
+    def test_session_match_requires_equal_session_and_all_exact_tags(self) -> None:
+        items = [{"sessionId": _SESSION, "traceId": "t-1", "tags": _MATCHING_TAGS}]
+        tags = {"run_tag": _RUN_TAG, "node_tag": _NODE_TAG, "attempt_tag": _ATTEMPT_TAG}
 
-        assert _observation_matches(items, session_id=_SESSION, run_tag="farna:run_id=x") is True
-        assert _observation_matches(items, session_id="ses_other", run_tag="farna:run_id=x") is False
+        assert _observation_matches(items, session_id=_SESSION, **tags) is True
+        assert _observation_matches(items, session_id="ses_other", **tags) is False
+
+    def test_matching_session_without_exact_tags_is_not_a_match(self) -> None:
+        tags = {"run_tag": _RUN_TAG, "node_tag": _NODE_TAG, "attempt_tag": _ATTEMPT_TAG}
+        assert _observation_matches([{"sessionId": _SESSION, "traceId": "t-1"}], session_id=_SESSION, **tags) is False
+        assert _observation_matches([{"sessionId": _SESSION, "traceId": "t-1", "tags": None}], session_id=_SESSION, **tags) is False
+
+    def test_matching_session_with_wrong_node_or_attempt_tag_is_not_a_match(self) -> None:
+        tags = {"run_tag": _RUN_TAG, "node_tag": _NODE_TAG, "attempt_tag": _ATTEMPT_TAG}
+        wrong_node = [{"sessionId": _SESSION, "tags": [_RUN_TAG, "farna:node_id=node-b", _ATTEMPT_TAG]}]
+        wrong_attempt = [{"sessionId": _SESSION, "tags": [_RUN_TAG, _NODE_TAG, "farna:attempt=2"]}]
+
+        assert _observation_matches(wrong_node, session_id=_SESSION, **tags) is False
+        assert _observation_matches(wrong_attempt, session_id=_SESSION, **tags) is False
 
     def test_empty_items_never_match(self) -> None:
-        assert _observation_matches([], session_id=_SESSION, run_tag="farna:run_id=x") is False
+        assert _observation_matches([], session_id=_SESSION, run_tag=_RUN_TAG, node_tag=_NODE_TAG, attempt_tag=_ATTEMPT_TAG) is False
 
-    def test_tag_match_without_session_requires_the_run_tag(self) -> None:
-        assert _observation_matches([{"tags": ["farna:run_id=x"]}], session_id=None, run_tag="farna:run_id=x") is True
-        assert _observation_matches([{"traceId": "t-1"}], session_id=None, run_tag="farna:run_id=x") is False
-        assert _observation_matches([{"tags": None}], session_id=None, run_tag="farna:run_id=x") is False
+    def test_tag_match_without_session_requires_every_exact_tag(self) -> None:
+        tags = {"run_tag": _RUN_TAG, "node_tag": _NODE_TAG, "attempt_tag": _ATTEMPT_TAG}
+
+        assert _observation_matches([{"tags": _MATCHING_TAGS}], session_id=None, **tags) is True
+        assert _observation_matches([{"traceId": "t-1"}], session_id=None, **tags) is False
+        assert _observation_matches([{"tags": None}], session_id=None, **tags) is False
+        assert _observation_matches([{"tags": [_RUN_TAG]}], session_id=None, **tags) is False
+        assert _observation_matches([{"tags": [_RUN_TAG, _NODE_TAG]}], session_id=None, **tags) is False
 
     def test_tag_match_rejects_observation_with_unrelated_tags(self) -> None:
         items = [{"tags": ["farna:run_id=other"]}]
 
-        assert _observation_matches(items, session_id=None, run_tag="farna:run_id=x") is False
+        assert _observation_matches(items, session_id=None, run_tag=_RUN_TAG, node_tag=_NODE_TAG, attempt_tag=_ATTEMPT_TAG) is False
 
 
 def _mock_client(handler: Any) -> Any:
@@ -398,7 +421,9 @@ async def _fetch(handler: Any, **overrides: Any) -> tuple[ReadbackOutcome, list[
     factory, clients = _mock_client(_recording)
     kwargs: dict[str, Any] = {
         "host": _HOST,
-        "run_tag": f"farna:run_id={_RUN}",
+        "run_tag": _RUN_TAG,
+        "node_tag": _NODE_TAG,
+        "attempt_tag": _ATTEMPT_TAG,
         "session_id": _SESSION,
         "public_key": "pk-lf-test",
         "secret_key": "sk-lf-secret-value",
@@ -413,7 +438,7 @@ async def _fetch(handler: Any, **overrides: Any) -> tuple[ReadbackOutcome, list[
 class TestFetchTraceObservations:
     async def test_match_returns_match_and_sends_expected_filters_and_basic_auth(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"data": [{"sessionId": _SESSION, "traceId": "trace-1"}]})
+            return httpx.Response(200, json={"data": [{"sessionId": _SESSION, "traceId": "trace-1", "tags": _MATCHING_TAGS}]})
 
         outcome, clients, requests = await _fetch(handler)
 
@@ -429,6 +454,15 @@ class TestFetchTraceObservations:
         expected_token = base64.b64encode(b"pk-lf-test:sk-lf-secret-value").decode()
         assert request.headers["authorization"] == f"Basic {expected_token}"
 
+    async def test_session_match_with_wrong_node_tag_is_no_match(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            tags = [_RUN_TAG, "farna:node_id=node-b", _ATTEMPT_TAG]
+            return httpx.Response(200, json={"data": [{"sessionId": _SESSION, "tags": tags}]})
+
+        outcome, _clients, _requests = await _fetch(handler)
+
+        assert outcome is ReadbackOutcome.NO_MATCH
+
     async def test_no_match_returns_no_match(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"data": []})
@@ -439,7 +473,7 @@ class TestFetchTraceObservations:
 
     async def test_wrong_session_returns_no_match(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"data": [{"sessionId": "ses_other", "traceId": "trace-1"}]})
+            return httpx.Response(200, json={"data": [{"sessionId": "ses_other", "traceId": "trace-1", "tags": _MATCHING_TAGS}]})
 
         outcome, _clients, _requests = await _fetch(handler)
 
@@ -453,6 +487,14 @@ class TestFetchTraceObservations:
 
         assert outcome is ReadbackOutcome.TRANSIENT_ERROR
 
+    async def test_unmatched_page_with_cursor_is_transient(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"data": [{"sessionId": "ses_other"}], "meta": {"cursor": "cGluZw=="}})
+
+        outcome, _clients, _requests = await _fetch(handler)
+
+        assert outcome is ReadbackOutcome.TRANSIENT_ERROR
+
     async def test_empty_page_with_blank_cursor_is_no_match(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"data": [], "meta": {"cursor": ""}})
@@ -461,11 +503,9 @@ class TestFetchTraceObservations:
 
         assert outcome is ReadbackOutcome.NO_MATCH
 
-    async def test_unknown_session_filters_by_run_tag_and_matches_tagged_observation(self) -> None:
-        run_tag = f"farna:run_id={_RUN}"
-
+    async def test_unknown_session_filters_by_run_tag_and_matches_exact_tags(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"data": [{"traceId": "trace-1", "tags": ["farna:other", run_tag]}]})
+            return httpx.Response(200, json={"data": [{"traceId": "trace-1", "tags": ["farna:other", *_MATCHING_TAGS]}]})
 
         outcome, _clients, requests = await _fetch(handler, session_id=None)
 
@@ -473,7 +513,15 @@ class TestFetchTraceObservations:
         request = requests[0]
         assert "sessionId" not in request.url.params
         assert request.url.params["fields"] == OBSERVATIONS_FIELDS
-        assert json.loads(request.url.params["filter"]) == [{"type": "arrayOptions", "column": "tags", "operator": "any of", "value": [run_tag]}]
+        assert json.loads(request.url.params["filter"]) == [{"type": "arrayOptions", "column": "tags", "operator": "any of", "value": [_RUN_TAG]}]
+
+    async def test_unknown_session_run_tag_only_observation_is_no_match(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"data": [{"traceId": "trace-1", "tags": [_RUN_TAG]}]})
+
+        outcome, _clients, _requests = await _fetch(handler, session_id=None)
+
+        assert outcome is ReadbackOutcome.NO_MATCH
 
     async def test_unknown_session_untagged_observation_is_no_match(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -483,23 +531,46 @@ class TestFetchTraceObservations:
 
         assert outcome is ReadbackOutcome.NO_MATCH
 
-    @pytest.mark.parametrize("status_code", [401, 404, 500, 503])
-    async def test_non_2xx_status_is_transient(self, status_code: int) -> None:
+    @pytest.mark.parametrize(
+        ("status_code", "failure_kind"),
+        [(401, "auth"), (403, "auth"), (404, "contract"), (422, "contract"), (500, "network"), (503, "network")],
+    )
+    async def test_non_2xx_status_is_transient_with_typed_failure_kind(
+        self,
+        status_code: int,
+        failure_kind: str,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(status_code, json={"error": "nope"})
 
+        caplog.set_level("WARNING", logger="farna.core.langfuse_readback")
         outcome, clients, _requests = await _fetch(handler)
 
         assert outcome is ReadbackOutcome.TRANSIENT_ERROR
         assert clients[0].is_closed is True
+        assert caplog.records[-1].failure_kind == failure_kind
+        assert caplog.records[-1].status_code == status_code
 
-    async def test_timeout_is_transient(self) -> None:
+    async def test_timeout_is_transient_with_network_failure_kind(self, caplog: pytest.LogCaptureFixture) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ReadTimeout("timed out", request=request)
 
+        caplog.set_level("WARNING", logger="farna.core.langfuse_readback")
         outcome, _clients, _requests = await _fetch(handler)
 
         assert outcome is ReadbackOutcome.TRANSIENT_ERROR
+        assert caplog.records[-1].failure_kind == "network"
+
+    async def test_malformed_payload_is_contract_failure_kind(self, caplog: pytest.LogCaptureFixture) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"data": "not-a-list"})
+
+        caplog.set_level("WARNING", logger="farna.core.langfuse_readback")
+        outcome, _clients, _requests = await _fetch(handler)
+
+        assert outcome is ReadbackOutcome.TRANSIENT_ERROR
+        assert caplog.records[-1].failure_kind == "contract"
 
     async def test_unexpected_transport_exception_is_transient(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -531,13 +602,15 @@ class TestFetchTraceObservations:
                 raise RuntimeError("close exploded")
 
         async def factory(url: str) -> Any:
-            inner = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"data": [{"sessionId": _SESSION}]})))
+            inner = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"data": [{"sessionId": _SESSION, "tags": _MATCHING_TAGS}]})))
             return _RaisingCloseClient(inner)
 
         caplog.set_level("WARNING", logger="farna.core.langfuse_readback")
         outcome = await fetch_trace_observations(
             host=_HOST,
-            run_tag=f"farna:run_id={_RUN}",
+            run_tag=_RUN_TAG,
+            node_tag=_NODE_TAG,
+            attempt_tag=_ATTEMPT_TAG,
             session_id=_SESSION,
             public_key="pk-lf-test",
             secret_key="sk-lf-secret-value",
@@ -588,13 +661,16 @@ class TestFetchTraceObservations:
 
         assert outcome is ReadbackOutcome.TRANSIENT_ERROR
 
-    async def test_client_factory_error_is_transient(self) -> None:
+    async def test_client_factory_error_is_transient(self, caplog: pytest.LogCaptureFixture) -> None:
         async def _factory(url: str) -> httpx.AsyncClient:
             raise ValueError("refused outbound URL")
 
+        caplog.set_level("WARNING", logger="farna.core.langfuse_readback")
         outcome = await fetch_trace_observations(
             host=_HOST,
             run_tag="farna:run_id=x",
+            node_tag="farna:node_id=n",
+            attempt_tag="farna:attempt=1",
             session_id=None,
             public_key="pk",
             secret_key="sk-secret",
@@ -603,6 +679,7 @@ class TestFetchTraceObservations:
         )
 
         assert outcome is ReadbackOutcome.TRANSIENT_ERROR
+        assert caplog.records[-1].failure_kind == "network"
 
     async def test_client_factory_cancellation_propagates(self) -> None:
         async def _factory(url: str) -> httpx.AsyncClient:
@@ -612,6 +689,8 @@ class TestFetchTraceObservations:
             await fetch_trace_observations(
                 host=_HOST,
                 run_tag="farna:run_id=x",
+                node_tag="farna:node_id=n",
+                attempt_tag="farna:attempt=1",
                 session_id=None,
                 public_key="pk",
                 secret_key="sk-secret",
@@ -653,13 +732,14 @@ class TestReadbackConfigParsing:
                     "enabled": True,
                     "provider": "langfuse",
                     "host": " https://langfuse.example.com ",
+                    "project_id": " proj-1 ",
                     "read_public_key_ref": "secretref://langfuse-read-public",
                     "read_secret_key_ref": "secretref://langfuse-read-secret",
                 }
             }
         )
 
-        assert parsed == ("https://langfuse.example.com", "secretref://langfuse-read-public", "secretref://langfuse-read-secret")
+        assert parsed == ("https://langfuse.example.com", "proj-1", "secretref://langfuse-read-public", "secretref://langfuse-read-secret")
 
     @pytest.mark.parametrize(
         "config",
@@ -667,13 +747,17 @@ class TestReadbackConfigParsing:
             "not-a-dict",
             {},
             {"agent_trace": "corrupt"},
-            {"agent_trace": {"enabled": False, "provider": "langfuse"}},
-            {"agent_trace": {"enabled": True, "provider": "other", "read_public_key_ref": "secretref://a", "read_secret_key_ref": "secretref://b"}},
-            {"agent_trace": {"enabled": True, "provider": "langfuse"}},
-            {"agent_trace": {"enabled": True, "provider": "langfuse", "read_public_key_ref": "secretref://a"}},
-            {"agent_trace": {"enabled": True, "provider": "langfuse", "read_secret_key_ref": "secretref://b"}},
-            {"agent_trace": {"enabled": True, "provider": "langfuse", "read_public_key_ref": "raw-public", "read_secret_key_ref": "secretref://b"}},
-            {"agent_trace": {"enabled": True, "provider": "langfuse", "read_public_key_ref": "secretref://a", "read_secret_key_ref": "raw-secret"}},
+            {"agent_trace": {"enabled": False, "provider": "langfuse", "host": _HOST, "project_id": _PROJECT_ID}},
+            {"agent_trace": {"enabled": True, "provider": "other", "host": _HOST, "project_id": _PROJECT_ID, "read_public_key_ref": "secretref://a", "read_secret_key_ref": "secretref://b"}},
+            {"agent_trace": {"enabled": True, "provider": "langfuse", "host": _HOST, "project_id": _PROJECT_ID}},
+            {"agent_trace": {"enabled": True, "provider": "langfuse", "host": _HOST, "project_id": _PROJECT_ID, "read_public_key_ref": "secretref://a"}},
+            {"agent_trace": {"enabled": True, "provider": "langfuse", "host": _HOST, "project_id": _PROJECT_ID, "read_secret_key_ref": "secretref://b"}},
+            {"agent_trace": {"enabled": True, "provider": "langfuse", "host": _HOST, "project_id": _PROJECT_ID, "read_public_key_ref": "raw-public", "read_secret_key_ref": "secretref://b"}},
+            {"agent_trace": {"enabled": True, "provider": "langfuse", "host": _HOST, "project_id": _PROJECT_ID, "read_public_key_ref": "secretref://a", "read_secret_key_ref": "raw-secret"}},
+            {"agent_trace": {"enabled": True, "provider": "langfuse", "project_id": _PROJECT_ID, "read_public_key_ref": "secretref://a", "read_secret_key_ref": "secretref://b"}},
+            {"agent_trace": {"enabled": True, "provider": "langfuse", "host": _HOST, "read_public_key_ref": "secretref://a", "read_secret_key_ref": "secretref://b"}},
+            {"agent_trace": {"enabled": True, "provider": "langfuse", "host": "https://langfuse.example.com?x=1", "project_id": _PROJECT_ID, "read_public_key_ref": "secretref://a", "read_secret_key_ref": "secretref://b"}},
+            {"agent_trace": {"enabled": True, "provider": "langfuse", "host": "javascript:alert(1)", "project_id": _PROJECT_ID, "read_public_key_ref": "secretref://a", "read_secret_key_ref": "secretref://b"}},
         ],
         ids=[
             "not-a-dict",
@@ -686,24 +770,14 @@ class TestReadbackConfigParsing:
             "missing-public-ref",
             "raw-public-ref",
             "raw-secret-ref",
+            "missing-host",
+            "missing-project",
+            "host-with-query",
+            "non-http-host",
         ],
     )
     def test_incomplete_or_disabled_config_yields_none(self, config: Any) -> None:
         assert _readback_refs_from_config(config) is None
-
-    def test_missing_host_parses_with_none_host(self) -> None:
-        parsed = _readback_refs_from_config(
-            {
-                "agent_trace": {
-                    "enabled": True,
-                    "provider": "langfuse",
-                    "read_public_key_ref": "secretref://a",
-                    "read_secret_key_ref": "secretref://b",
-                }
-            }
-        )
-
-        assert parsed == (None, "secretref://a", "secretref://b")
 
 
 class TestResolveOrgReadCredentials:
@@ -716,6 +790,7 @@ class TestResolveOrgReadCredentials:
                 "enabled": True,
                 "provider": "langfuse",
                 "host": _HOST,
+                "project_id": _PROJECT_ID,
                 "read_public_key_ref": "secretref://read-public",
                 "read_secret_key_ref": "secretref://read-secret",
             }
@@ -730,6 +805,7 @@ class TestResolveOrgReadCredentials:
 
         assert credentials is not None
         assert credentials.host == _HOST
+        assert credentials.project_id == _PROJECT_ID
         assert credentials.public_key == "pk-lf-public"
         assert credentials.secret_key == "sk-lf-secret"
         assert "sk-lf-secret" not in repr(credentials)
@@ -757,6 +833,8 @@ class TestResolveOrgReadCredentials:
             "agent_trace": {
                 "enabled": True,
                 "provider": "langfuse",
+                "host": _HOST,
+                "project_id": _PROJECT_ID,
                 "read_public_key_ref": "secretref://missing-key",
                 "read_secret_key_ref": "secretref://read-secret",
             }
@@ -779,6 +857,8 @@ class TestResolveOrgReadCredentials:
             "agent_trace": {
                 "enabled": True,
                 "provider": "langfuse",
+                "host": _HOST,
+                "project_id": _PROJECT_ID,
                 "read_public_key_ref": "secretref://read-public",
                 "read_secret_key_ref": "secretref://read-secret",
             }
@@ -799,6 +879,8 @@ class TestResolveOrgReadCredentials:
             "agent_trace": {
                 "enabled": True,
                 "provider": "langfuse",
+                "host": _HOST,
+                "project_id": _PROJECT_ID,
                 "read_public_key_ref": "secretref://read-public",
                 "read_secret_key_ref": "secretref://read-secret",
             }
@@ -827,7 +909,7 @@ class TestVerifyTraceRefsSweep:
                 confirmed_at=_NOW - timedelta(hours=1),
             ),
             _ref(uuid.UUID(int=5), status=TRACE_STATUS_PENDING, created_at=_OLD),
-            _ref(uuid.UUID(int=6), status=TRACE_STATUS_CONFIGURED, host=None, created_at=_OLD),
+            _ref(uuid.UUID(int=6), status=TRACE_STATUS_CONFIGURED, created_at=_OLD),
         ]
         load_session = _FakeSession([_Result(refs)])
         apply_session = _FakeSession()
@@ -835,7 +917,7 @@ class TestVerifyTraceRefsSweep:
         monkeypatch.setattr(
             readback_module,
             "resolve_org_read_credentials",
-            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, public_key="pk", secret_key="sk")),
+            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk", secret_key="sk")),
         )
         readback = AsyncMock(
             side_effect=[
@@ -867,11 +949,49 @@ class TestVerifyTraceRefsSweep:
         assert len(apply_session.statements) == 6
         first_call = readback.await_args_list[0].kwargs
         assert first_call["host"] == _HOST
+        assert first_call["run_tag"] == _RUN_TAG
+        assert first_call["node_tag"] == _NODE_TAG
+        assert first_call["attempt_tag"] == _ATTEMPT_TAG
+        assert first_call["session_id"] == _SESSION
         assert first_call["from_start_time"] == _OLD - timedelta(seconds=READBACK_LOOKBACK_SECONDS)
         assert first_call["public_key"] == "pk"
         assert first_call["secret_key"] == "sk"
         last_call = readback.await_args_list[5].kwargs
         assert last_call["host"] == _HOST
+
+    async def test_sweep_apply_updates_compare_and_set_on_previous_status(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        ref_a = uuid.UUID(int=11)
+        ref_b = uuid.UUID(int=12)
+        refs = [
+            _ref(ref_a, status=TRACE_STATUS_SESSION_SEEN, created_at=_OLD),
+            _ref(ref_b, status=TRACE_STATUS_CONFIRMED, created_at=_OLD, confirmed_at=_NOW - timedelta(hours=1)),
+        ]
+        load_session = _FakeSession([_Result(refs)])
+        apply_session = _FakeSession()
+        _patch_background_sessions(monkeypatch, [load_session, apply_session])
+        monkeypatch.setattr(
+            readback_module,
+            "resolve_org_read_credentials",
+            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk", secret_key="sk")),
+        )
+        readback = AsyncMock(side_effect=[ReadbackOutcome.MATCH, ReadbackOutcome.NO_MATCH])
+
+        await verify_trace_refs_sweep(MagicMock(), org_ids=[_ORG], readback=readback, now=_NOW)
+
+        assert len(apply_session.statements) == 2
+        expected = [
+            (ref_a, TRACE_STATUS_SESSION_SEEN, TRACE_STATUS_CONFIRMED),
+            (ref_b, TRACE_STATUS_CONFIRMED, TRACE_STATUS_STALE),
+        ]
+        for statement, (ref_id, previous_status, new_status) in zip(apply_session.statements, expected, strict=True):
+            params = statement.compile(dialect=postgresql.dialect()).params
+            assert ref_id in params.values()
+            assert _ORG in params.values()
+            assert previous_status in params.values()
+            assert new_status in params.values()
 
     async def test_sweep_skips_org_without_read_credentials(
         self,
@@ -899,7 +1019,7 @@ class TestVerifyTraceRefsSweep:
         monkeypatch.setattr(
             readback_module,
             "resolve_org_read_credentials",
-            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, public_key="pk", secret_key="sk")),
+            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk", secret_key="sk")),
         )
 
         counts = await verify_trace_refs_sweep(MagicMock(), org_ids=[_ORG], now=_NOW)
@@ -913,6 +1033,8 @@ class TestVerifyTraceRefsSweep:
             _NOW - timedelta(seconds=CONFIRMED_RECHECK_INTERVAL_SECONDS),
         }
         assert expected_cutoffs <= scalars
+        assert _HOST in scalars
+        assert _PROJECT_ID in scalars
         status_groups = [value for value in params.values() if isinstance(value, list)]
         assert list(UNVERIFIED_STATUSES) in status_groups
         assert list(SETTLED_RECHECK_STATUSES) in status_groups
@@ -929,33 +1051,13 @@ class TestVerifyTraceRefsSweep:
         monkeypatch.setattr(
             readback_module,
             "resolve_org_read_credentials",
-            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, public_key="pk", secret_key="sk")),
+            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk", secret_key="sk")),
         )
         readback = AsyncMock()
 
         counts = await verify_trace_refs_sweep(MagicMock(), org_ids=[_ORG], readback=readback, now=_NOW)
 
         assert counts["orgs_checked"] == 0
-        assert counts["refs_checked"] == 0
-        readback.assert_not_awaited()
-
-    async def test_sweep_skips_ref_when_no_host_is_available(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        refs = [_ref(uuid.UUID(int=1), status=TRACE_STATUS_SESSION_SEEN, host=None)]
-        load_session = _FakeSession([_Result(refs)])
-        _patch_background_sessions(monkeypatch, [load_session])
-        monkeypatch.setattr(
-            readback_module,
-            "resolve_org_read_credentials",
-            AsyncMock(return_value=LangfuseReadCredentials(host=None, public_key="pk", secret_key="sk")),
-        )
-        readback = AsyncMock()
-
-        counts = await verify_trace_refs_sweep(MagicMock(), org_ids=[_ORG], readback=readback, now=_NOW)
-
-        assert counts["orgs_checked"] == 1
         assert counts["refs_checked"] == 0
         readback.assert_not_awaited()
 
@@ -989,7 +1091,7 @@ class TestVerifyTraceRefsSweep:
         monkeypatch.setattr(
             readback_module,
             "resolve_org_read_credentials",
-            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, public_key="pk", secret_key="sk")),
+            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk", secret_key="sk")),
         )
         ticks = iter([0.0, 0.0, 0.0, 100.0])
         monkeypatch.setattr(readback_module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
@@ -1012,7 +1114,7 @@ class TestVerifyTraceRefsSweep:
         monkeypatch.setattr(
             readback_module,
             "resolve_org_read_credentials",
-            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, public_key="pk", secret_key="sk")),
+            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk", secret_key="sk")),
         )
         ticks = iter([0.0, 0.0, 100.0])
         monkeypatch.setattr(readback_module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
@@ -1035,7 +1137,7 @@ class TestVerifyTraceRefsSweep:
         monkeypatch.setattr(
             readback_module,
             "resolve_org_read_credentials",
-            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, public_key="pk", secret_key="sk")),
+            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk", secret_key="sk")),
         )
 
         counts = await verify_trace_refs_sweep(
@@ -1055,7 +1157,7 @@ class TestVerifyTraceRefsSweep:
         org_b_load = _FakeSession([_Result([_ref(uuid.UUID(int=1), status=TRACE_STATUS_SESSION_SEEN)])])
         org_b_apply = _FakeSession()
         _patch_background_sessions(monkeypatch, [org_a_session, org_b_load, org_b_apply])
-        resolve = AsyncMock(side_effect=[RuntimeError("org a boom"), LangfuseReadCredentials(host=_HOST, public_key="pk", secret_key="sk")])
+        resolve = AsyncMock(side_effect=[RuntimeError("org a boom"), LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk", secret_key="sk")])
         monkeypatch.setattr(readback_module, "resolve_org_read_credentials", resolve)
 
         counts = await verify_trace_refs_sweep(
@@ -1097,7 +1199,7 @@ class TestVerifyTraceRefsSweep:
         monkeypatch.setattr(
             readback_module,
             "resolve_org_read_credentials",
-            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, public_key="pk", secret_key="sk")),
+            AsyncMock(return_value=LangfuseReadCredentials(host=_HOST, project_id=_PROJECT_ID, public_key="pk", secret_key="sk")),
         )
 
         with pytest.raises(asyncio.CancelledError):

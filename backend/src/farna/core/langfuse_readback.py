@@ -14,19 +14,30 @@ observed session id is known the request filters with ``sessionId=<id>``;
 otherwise it filters with the structured ``filter`` array (``column: "tags"``,
 ``type: "arrayOptions"``, ``operator: "any of"``, value ``[run_tag]``). ``tags``
 is only included in the ``trace_context`` field group, so each request asks for
-``fields=core,basic,trace_context``. Public read endpoints can lag the write
-path by roughly ten minutes, which is why a ref is never declared ``absent``
-until the grace window has elapsed.
+``fields=core,basic,trace_context``. The read credentials belong to the
+project currently configured on the org, so the sweep verifies only refs whose
+snapshotted host and project id equal that target: changing the destination
+never sends the live read key to an old host. Public read endpoints can lag the
+write path by roughly ten minutes, which is why a ref is never declared
+``absent`` until the grace window has elapsed.
+
+A match is an observation carrying the exact derived tags for this run, node
+and attempt (``farna:run_id``, ``farna:node_id``, ``farna:attempt``) and, when
+the harness stream yielded one, the observed ``sessionId``. The tags alone are
+a discovery index and the session id alone does not distinguish nodes or
+attempts, so confirmation requires the join of both.
 
 State transitions (pure: :func:`apply_readback_outcome`):
 
 * a read-back **match** -> ``confirmed`` with ``confirmed_at`` (an existing
   confirmation timestamp is preserved while the ref stays confirmed; a stale
   ref that matches again is re-confirmed with a fresh timestamp);
-* a **transient** error (timeout, non-2xx, malformed payload, an empty page
+* a **transient** error (timeout, non-2xx, malformed payload, an unmatched page
   that still carries a pagination cursor, refused client) -> ``pending`` for an
   unverified ref, unchanged for a settled one (a read outage never erases a
-  confirmation);
+  confirmation). Every failure is logged with a typed ``failure_kind``
+  (:class:`ReadbackFailureKind`: ``auth``, ``network`` or ``contract``) and
+  never upgrades a status;
 * **no match** within the grace window -> ``pending``; past the grace window ->
   ``absent``; a previously confirmed ref that misses -> ``stale``.
 
@@ -145,6 +156,7 @@ __all__ = [
     "RECHECK_INTERVAL_SECONDS",
     "UNVERIFIED_STATUSES",
     "LangfuseReadCredentials",
+    "ReadbackFailureKind",
     "ReadbackOutcome",
     "apply_readback_outcome",
     "fetch_trace_observations",
@@ -161,6 +173,36 @@ class ReadbackOutcome(StrEnum):
     TRANSIENT_ERROR = "transient_error"
 
 
+class ReadbackFailureKind(StrEnum):
+    """Typed class of a failed observations read-back.
+
+    Recorded on every failure log so an operator (or a later query) can tell a
+    credential problem (``auth``) from a transport/availability problem
+    (``network``) and from a response that violated the read contract
+    (``contract``). A failed read-back never upgrades a ref's status.
+    """
+
+    AUTH = "auth"
+    NETWORK = "network"
+    CONTRACT = "contract"
+
+
+def _status_failure_kind(status_code: int) -> ReadbackFailureKind:
+    """Classify a non-2xx Langfuse response status."""
+    if status_code in (401, 403):
+        return ReadbackFailureKind.AUTH
+    if 400 <= status_code < 500:
+        return ReadbackFailureKind.CONTRACT
+    return ReadbackFailureKind.NETWORK
+
+
+def _failure_kind_for_exception(exc: Exception) -> ReadbackFailureKind:
+    """Classify a transport vs response-handling exception."""
+    if isinstance(exc, httpx.TransportError):
+        return ReadbackFailureKind.NETWORK
+    return ReadbackFailureKind.CONTRACT
+
+
 @dataclass(frozen=True)
 class LangfuseReadCredentials:
     """Resolved Langfuse read credentials for one organisation.
@@ -169,7 +211,8 @@ class LangfuseReadCredentials:
     traceback formatting never embeds a credential.
     """
 
-    host: str | None
+    host: str
+    project_id: str
     public_key: str = field(repr=False)
     secret_key: str = field(repr=False)
 
@@ -177,8 +220,9 @@ class LangfuseReadCredentials:
 @dataclass(frozen=True)
 class _RefSnapshot:
     ref_id: uuid.UUID
-    host: str | None
     run_tag: str
+    node_tag: str
+    attempt_tag: str
     session_id: str | None
     status: str
     confirmed_at: datetime | None
@@ -244,22 +288,30 @@ def apply_readback_outcome(
     return TRACE_STATUS_ABSENT, confirmed_at
 
 
-def _observation_matches(items: list[dict[str, Any]], *, session_id: str | None, run_tag: str) -> bool:
-    """Whether the returned observations confirm the reference.
+def _observation_matches(
+    items: list[dict[str, Any]],
+    *,
+    session_id: str | None,
+    run_tag: str,
+    node_tag: str,
+    attempt_tag: str,
+) -> bool:
+    """Whether the returned observations confirm the exact run/node attempt.
 
-    When the observed session id is known a match requires an observation whose
-    ``sessionId`` equals it. Otherwise a match requires an observation whose
-    ``tags`` list carries the ref's run tag: an observation with no tags (or
-    unrelated tags) is never a match.
+    A session id is an observed join key, but the read-back still requires all
+    three derived correlation tags. This prevents a reused session id or a
+    broad session query from confirming a different node attempt.
     """
     if not items:
         return False
-    if session_id is not None:
-        return any(item.get("sessionId") == session_id for item in items)
+    required_tags = {run_tag, node_tag, attempt_tag}
     for item in items:
+        if session_id is not None and item.get("sessionId") != session_id:
+            continue
         tags = item.get("tags")
-        if isinstance(tags, list) and run_tag in tags:
-            return True
+        if not isinstance(tags, list) or not required_tags.issubset(tags):
+            continue
+        return True
     return False
 
 
@@ -307,7 +359,10 @@ async def _open_readback_client(factory: Callable[..., Any], url: str) -> httpx.
     except Exception as exc:
         _log.warning(
             "trace_readback.client_unavailable",
-            extra={"error_type": type(exc).__name__},
+            extra={
+                "error_type": type(exc).__name__,
+                "failure_kind": ReadbackFailureKind.NETWORK.value,
+            },
         )
         return None
 
@@ -322,29 +377,45 @@ async def _read_bounded_body(response: httpx.Response) -> bytes | None:
     return bytes(body)
 
 
-def _interpret_observations_body(body: bytes, *, session_id: str | None, run_tag: str) -> ReadbackOutcome:
+def _interpret_observations_body(
+    body: bytes,
+    *,
+    session_id: str | None,
+    run_tag: str,
+    node_tag: str,
+    attempt_tag: str,
+) -> ReadbackOutcome:
     """Parse one observations response body into a read-back outcome."""
     try:
         payload = json.loads(body.decode("utf-8")) if body else None
     except (UnicodeDecodeError, ValueError):
         payload = None
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-        _log.warning("trace_readback.malformed_payload")
+        _log.warning(
+            "trace_readback.malformed_payload",
+            extra={"failure_kind": ReadbackFailureKind.CONTRACT.value},
+        )
         return ReadbackOutcome.TRANSIENT_ERROR
     items = [item for item in payload["data"] if isinstance(item, dict)]
-    if not items and _has_pagination_cursor(payload):
-        # The v4 endpoint can return an empty slice that still carries a
-        # cursor: an inconclusive page, never evidence of absence.
-        _log.warning("trace_readback.empty_page_with_cursor")
+    if _observation_matches(items, session_id=session_id, run_tag=run_tag, node_tag=node_tag, attempt_tag=attempt_tag):
+        return ReadbackOutcome.MATCH
+    if _has_pagination_cursor(payload):
+        # A page that still carries a cursor is partial: an unmatched one is
+        # inconclusive, never evidence of absence.
+        _log.warning(
+            "trace_readback.inconclusive_page_with_cursor",
+            extra={"failure_kind": ReadbackFailureKind.CONTRACT.value},
+        )
         return ReadbackOutcome.TRANSIENT_ERROR
-    matched = _observation_matches(items, session_id=session_id, run_tag=run_tag)
-    return ReadbackOutcome.MATCH if matched else ReadbackOutcome.NO_MATCH
+    return ReadbackOutcome.NO_MATCH
 
 
 async def fetch_trace_observations(
     *,
     host: str,
     run_tag: str,
+    node_tag: str,
+    attempt_tag: str,
     session_id: str | None,
     public_key: str,
     secret_key: str,
@@ -357,8 +428,11 @@ async def fetch_trace_observations(
     Uses the repo's pinned outbound client (``farna.core.ssrf``) so the SSRF
     policy is identical to the settings host validation. Never raises: a
     timeout, non-2xx status, refused connection, malformed payload or
-    oversized body is logged (without credentials) and reported as
-    :attr:`ReadbackOutcome.TRANSIENT_ERROR`.
+    oversized body is logged (without credentials, with a typed
+    ``failure_kind``) and reported as :attr:`ReadbackOutcome.TRANSIENT_ERROR`.
+
+    A match requires an observation carrying the exact derived run, node and
+    attempt tags, plus the observed session id when one is known.
     """
     url = f"{host.rstrip('/')}{OBSERVATIONS_PATH}"
     params = _observations_params(from_start_time=from_start_time, run_tag=run_tag, session_id=session_id)
@@ -377,20 +451,35 @@ async def fetch_trace_observations(
             if response.status_code < 200 or response.status_code >= 300:
                 _log.warning(
                     "trace_readback.non_success_status",
-                    extra={"status_code": response.status_code},
+                    extra={
+                        "status_code": response.status_code,
+                        "failure_kind": _status_failure_kind(response.status_code).value,
+                    },
                 )
                 return ReadbackOutcome.TRANSIENT_ERROR
             body = await _read_bounded_body(response)
         if body is None:
-            _log.warning("trace_readback.response_too_large")
+            _log.warning(
+                "trace_readback.response_too_large",
+                extra={"failure_kind": ReadbackFailureKind.CONTRACT.value},
+            )
             return ReadbackOutcome.TRANSIENT_ERROR
-        return _interpret_observations_body(body, session_id=session_id, run_tag=run_tag)
+        return _interpret_observations_body(
+            body,
+            session_id=session_id,
+            run_tag=run_tag,
+            node_tag=node_tag,
+            attempt_tag=attempt_tag,
+        )
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         _log.warning(
             "trace_readback.transient_error",
-            extra={"error_type": type(exc).__name__},
+            extra={
+                "error_type": type(exc).__name__,
+                "failure_kind": _failure_kind_for_exception(exc).value,
+            },
         )
         return ReadbackOutcome.TRANSIENT_ERROR
     finally:
@@ -400,19 +489,24 @@ async def fetch_trace_observations(
             _log.warning("trace_readback.client_close_failed", exc_info=True)
 
 
-def _readback_refs_from_config(config: Any) -> tuple[str | None, str, str] | None:
-    """Extract ``(host, public_ref, secret_ref)`` when read-back is configured.
+def _readback_refs_from_config(config: Any) -> tuple[str, str, str, str] | None:
+    """Extract ``(host, project_id, public_ref, secret_ref)`` for read-back.
 
-    Read-back runs only for an enabled Langfuse agent_trace block carrying both
-    optional read references as well-formed ``secretref://`` vault references.
+    Read-back runs only for an enabled Langfuse agent_trace block with a usable
+    host and project id (the target identity the read credentials belong to)
+    and both optional read references as well-formed ``secretref://`` vault
+    references. The target is derived by the same helper the trace-ref writer
+    snapshots rows with, so the sweep can require an exact target match.
     """
+    from farna.core.trace_refs import _langfuse_target_from_agent_trace
+
     if not isinstance(config, dict):
         return None
     block = config.get("agent_trace")
-    if not isinstance(block, dict) or block.get("enabled") is not True:
+    if not isinstance(block, dict):
         return None
-    provider = str(block.get("provider") or "").strip().lower()
-    if provider != TRACE_PROVIDER_LANGFUSE:
+    target = _langfuse_target_from_agent_trace(block)
+    if target.host is None or target.project_id is None:
         return None
     public_ref = str(block.get("read_public_key_ref") or "").strip()
     secret_ref = str(block.get("read_secret_key_ref") or "").strip()
@@ -420,9 +514,7 @@ def _readback_refs_from_config(config: Any) -> tuple[str | None, str, str] | Non
         return None
     if not is_secret_ref(public_ref) or not is_secret_ref(secret_ref):
         return None
-    raw_host = block.get("host")
-    host = raw_host.strip() if isinstance(raw_host, str) and raw_host.strip() else None
-    return host, public_ref, secret_ref
+    return target.host, target.project_id, public_ref, secret_ref
 
 
 async def resolve_org_read_credentials(session: Any, organisation_id: uuid.UUID) -> LangfuseReadCredentials | None:
@@ -439,7 +531,7 @@ async def resolve_org_read_credentials(session: Any, organisation_id: uuid.UUID)
     parsed = _readback_refs_from_config(config)
     if parsed is None:
         return None
-    host, public_ref, secret_ref = parsed
+    host, project_id, public_ref, secret_ref = parsed
     try:
         backend = create_secrets_backend(fernet_key=get_settings().fernet_key, session=session)
         public_key = await resolve_credential(backend, public_ref)
@@ -458,15 +550,16 @@ async def resolve_org_read_credentials(session: Any, organisation_id: uuid.UUID)
             extra={"organisation_id": str(organisation_id), "error_type": type(exc).__name__},
         )
         return None
-    return LangfuseReadCredentials(host=host, public_key=public_key, secret_key=secret_key)
+    return LangfuseReadCredentials(host=host, project_id=project_id, public_key=public_key, secret_key=secret_key)
 
 
 def _snapshot_refs(rows: list[RunTraceRef]) -> list[_RefSnapshot]:
     return [
         _RefSnapshot(
             ref_id=row.id,
-            host=row.host,
             run_tag=row.run_tag,
+            node_tag=row.node_tag,
+            attempt_tag=row.attempt_tag,
             session_id=row.session_id,
             status=row.status,
             confirmed_at=row.confirmed_at,
@@ -480,6 +573,8 @@ async def _load_verifiable_refs(
     session: Any,
     *,
     organisation_id: uuid.UUID,
+    host: str,
+    project_id: str,
     unverified_cutoff: datetime,
     settled_cutoff: datetime,
     limit: int,
@@ -489,6 +584,8 @@ async def _load_verifiable_refs(
         .where(
             RunTraceRef.organisation_id == organisation_id,
             RunTraceRef.provider == TRACE_PROVIDER_LANGFUSE,
+            RunTraceRef.host == host,
+            RunTraceRef.project_id == project_id,
             or_(
                 and_(RunTraceRef.status.in_(UNVERIFIED_STATUSES), RunTraceRef.updated_at <= unverified_cutoff),
                 and_(RunTraceRef.status.in_(SETTLED_RECHECK_STATUSES), RunTraceRef.updated_at <= settled_cutoff),
@@ -562,6 +659,8 @@ async def _verify_org_refs(
         snapshots = await _load_verifiable_refs(
             session,
             organisation_id=organisation_id,
+            host=credentials.host,
+            project_id=credentials.project_id,
             unverified_cutoff=unverified_cutoff,
             settled_cutoff=settled_cutoff,
             limit=max_refs_per_org,
@@ -573,12 +672,11 @@ async def _verify_org_refs(
     for snapshot in snapshots:
         if time.monotonic() >= deadline:
             break
-        host = snapshot.host or credentials.host
-        if not host:
-            continue
         outcome = await readback(
-            host=host,
+            host=credentials.host,
             run_tag=snapshot.run_tag,
+            node_tag=snapshot.node_tag,
+            attempt_tag=snapshot.attempt_tag,
             session_id=snapshot.session_id,
             public_key=credentials.public_key,
             secret_key=credentials.secret_key,
