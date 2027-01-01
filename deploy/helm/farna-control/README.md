@@ -267,7 +267,7 @@ The chart does NOT deploy Postgres by default. Farna Control requires **two dist
 | `farna_control_app` | Restricted runtime role — DML only, no superuser, no BYPASSRLS | `DATABASE_URL` (backend, SAQ workers) |
 | `modulo` | Admin/superuser role — migrations, role bootstrap, DDL, pre-upgrade snapshot | `DATABASE_ADMIN_URL` (entrypoint and migration Job) |
 
-The `farna_control_app` role is **created automatically** by `bootstrap_role` on startup — the operator only needs to provision the admin role with sufficient privileges (superuser or CREATEROLE + CREATEDB). A third role, `farna_control_system` (LOGIN, BYPASSRLS — see `postgres.systemUsername`), is created by the same bootstrap with the shared password; the chart wires it into `FARNA_CONTROL_SYSTEM_DATABASE_URL`, without which the `dispatcher_reconcile` system cron refuses to run and backend readiness becomes 503 after the post-start warm-up grace.
+The `farna_control_app` role is **created automatically** by `bootstrap_role` on startup — the operator must provision the admin role (`postgres.adminUsername`) as a **PostgreSQL superuser** (not merely CREATEROLE + CREATEDB: `bootstrap_role` creates BYPASSRLS roles such as `farna_control_migrate` and `farna_control_system`, and migrations transfer table ownership to `farna_control_migrate`, both of which require superuser). A third role, `farna_control_system` (LOGIN, BYPASSRLS — see `postgres.systemUsername`), is created by the same bootstrap with the shared password; the chart wires it into `FARNA_CONTROL_SYSTEM_DATABASE_URL`, without which the `dispatcher_reconcile` system cron refuses to run and backend readiness becomes 503 after the post-start warm-up grace.
 
 Set these values:
 

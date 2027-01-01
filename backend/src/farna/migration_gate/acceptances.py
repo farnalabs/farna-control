@@ -41,11 +41,12 @@ BLOCKING_INDEX_ACCEPTANCES: dict[str, str] = {
     "0414_pipeline_run_queue_priority": "the single-transaction migration cannot build concurrently; the atomic same-name replacement of the reconcile candidate-page index rebuilds one bounded index on runs",
     "0416_run_budget_reservations_terminal_prune_index": "the single-transaction migration cannot build concurrently; the partial terminal-state prune index is bounded by the 90-day retention window and the single-transaction build matches the house pattern",
     "0420_unattributed_preauth_errors": "the single-transaction migration cannot build concurrently; the plain build holds a SHARE lock on error_events for one full heap scan and writes no index entries because the attribution column is added in the same migration",
+    "0421_definition_workspace_scope": "the single-transaction migration cannot build concurrently; the definition tables are small, the four workspace_id indexes back the containment foreign key, and the two ix_*_owner_team_id indexes back the team-owner foreign keys",
 }
 
 
 CONSTRAINT_REPLACEMENT_ACCEPTANCES: dict[str, str] = {
-    "0421_pipeline_edge_loop_fields": (
+    "0422_pipeline_edge_loop_fields": (
         "atomic same-name widening of ck_pipeline_edges_type to admit loop edges: the widened predicate is a "
         "strict superset of the three-value predicate, so every existing row and every previous-release write "
         "stays valid, and drop + NOT VALID add + VALIDATE run in the migration's single transaction so the "

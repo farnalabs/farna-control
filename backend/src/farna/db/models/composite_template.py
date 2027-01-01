@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import ForeignKey, Index, String, Text, Uuid, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
@@ -14,6 +14,11 @@ from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
 class CompositeTemplate(SoftDeleteMixin, OrgScoped):
     __tablename__ = "composite_templates"
     __table_args__ = (
+        CheckConstraint("visibility IN ('org', 'team')", name="ck_composite_templates_visibility"),
+        CheckConstraint(
+            "visibility = 'org' OR owner_team_id IS NOT NULL",
+            name="ck_composite_templates_team_owner",
+        ),
         # Partial unique from migration 0156_add_soft_delete_partial_uniques —
         # one live template per (org, name); a soft-deleted row no longer blocks
         # a re-create. Declared on the model so the ORM metadata matches the DB.
@@ -38,3 +43,6 @@ class CompositeTemplate(SoftDeleteMixin, OrgScoped):
     parameter_schema_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("parameter_schemas.id", ondelete="RESTRICT"), nullable=True, index=True)
     version: Mapped[str] = mapped_column(String(50), nullable=False, default="1.0.0")
     account_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    visibility: Mapped[str] = mapped_column(String(10), nullable=False, server_default="org")
+    owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), nullable=True, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)

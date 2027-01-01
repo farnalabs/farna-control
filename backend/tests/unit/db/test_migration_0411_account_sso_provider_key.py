@@ -16,7 +16,7 @@ _MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migratio
 
 
 def test_revision_continues_the_single_linear_head_and_is_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0421_pipeline_edge_loop_fields"
+    assert assert_single_linear_head(script_directory()) == "0422_pipeline_edge_loop_fields"
     assert not classify_file(_MIGRATION_PATH)
 
 

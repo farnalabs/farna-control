@@ -632,7 +632,7 @@ async def test_graph_save_rejects_team_private_profile_inside_composite_template
     template_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO composite_templates (id, organisation_id, name, description, sub_pipeline_graph_json, parameter_ports_json, version, account_id) VALUES (:id, :oid, :name, NULL, CAST(:graph AS json), '[]'::json, '1.0.0', :aid)"),
+            text("INSERT INTO composite_templates (id, organisation_id, workspace_id, name, description, sub_pipeline_graph_json, parameter_ports_json, version, account_id) VALUES (:id, :oid, test_default_workspace(:oid), :name, NULL, CAST(:graph AS json), '[]'::json, '1.0.0', :aid)"),
             {
                 "id": str(template_id),
                 "oid": str(org_id),

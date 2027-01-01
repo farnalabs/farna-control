@@ -197,7 +197,7 @@ from farna.db.crud.pipeline_snapshot_versioning import (
     tag_snapshot,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
-from farna.db.crud.workspace import require_workspace_open
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -6302,9 +6302,11 @@ async def save_as_composite_endpoint(
                 org_id=principal.organisation_id,
                 graph={"nodes": sub_graph_nodes, "edges": sub_edges},
             )
+            template_workspace_id = require_workspace_id(pipeline.workspace_id)
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=template_workspace_id,
                 account_id=principal.account_id,
                 name=req.name,
                 description=req.description,

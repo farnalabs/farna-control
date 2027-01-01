@@ -245,8 +245,8 @@ pipeline CRUD and the versioned snapshot endpoints (`feat-pipelines-pipeline-ver
       tolerates a persisted null `max_iterations` as uncapped
       (`backend/tests/unit/api/test_pipeline_graph_roundtrip.py::test_loop_edge_fields_round_trip_through_rest_and_snapshot`,
       `backend/tests/unit/pipeline_engine/test_loop_edge.py::TestBuildGraphWithLoop::test_loop_edge_accepts_null_max_iterations`,
-      `backend/tests/unit/db/test_migration_0421_pipeline_edge_loop_fields.py::test_upgrade_widens_the_check_and_adds_nullable_columns`)
-      <!-- behaviour: pipelines-17 | tests: backend/tests/unit/api/test_pipeline_graph_roundtrip.py::test_loop_edge_fields_round_trip_through_rest_and_snapshot, backend/tests/unit/db/test_migration_0421_pipeline_edge_loop_fields.py::test_upgrade_widens_the_check_and_adds_nullable_columns -->
+      `backend/tests/unit/db/test_migration_0422_pipeline_edge_loop_fields.py::test_upgrade_widens_the_check_and_adds_nullable_columns`)
+      <!-- behaviour: pipelines-17 | tests: backend/tests/unit/api/test_pipeline_graph_roundtrip.py::test_loop_edge_fields_round_trip_through_rest_and_snapshot, backend/tests/unit/db/test_migration_0422_pipeline_edge_loop_fields.py::test_upgrade_widens_the_check_and_adds_nullable_columns -->
 
 ## Known Gaps
 

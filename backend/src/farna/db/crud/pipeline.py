@@ -371,9 +371,6 @@ async def create_pipeline(
             visibility=visibility,
             owner_team_id=owner_team_id,
         )
-    # ADR 077 §10: an explicit workspace_id is REQUIRED on create.
-    # There is no hidden active-workspace default — an omitted value is the
-    # same validation error the REST and MCP create surfaces return.
     if workspace_id is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
