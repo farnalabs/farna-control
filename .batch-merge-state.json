@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "46f3eaf60d2a81af68337c301d529c93f258a7f7",
-  "batch_head_sha": "46f3eaf60d2a81af68337c301d529c93f258a7f7",
+  "batch_head_sha": "98deca3e8e3acf58533eacca527c561c104df112",
   "batch_id": "1798784493-939a700c",
   "branch": "batch/1798784493-939a700c",
   "checkpointed_at": "2027-01-01T06:21:47Z",
@@ -143,12 +143,7 @@
       "title": "feat(FAR-3681): workspace management page (create, rename, visibility, delete guard)"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3679-definition-workspace",
       "head_sha": "2f9ca6b67e68376400a5012f6961d2b82ca87570",
@@ -163,7 +158,13 @@
       ],
       "number": 5056,
       "title": "feat(FAR-3679) [partial]: workspace scoping for external agents, MCP servers, parameter schemas and composite templates"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "renovate/javascript-dependencies",
       "head_sha": "8ddc0deb09048fae0b46ba1f98dd4667bff4f5e5",
@@ -176,6 +177,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T06:21:50Z",
+  "updated_at": "2027-01-01T06:27:59Z",
   "version": 1
 }
