@@ -389,7 +389,7 @@ class TestRenewalPeriod:
 
 class TestFirstPurchaseStartsAtPaymentInstant:
     async def test_a_first_purchase_mints_from_the_payment_instant(self) -> None:
-        paid_at = datetime(2026, 10, 25, 12, 0, 0, tzinfo=UTC)
+        paid_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
 
         with patch(_SEND, new=MagicMock(return_value=True)) as mock_send:
             key = await _fulfil("evt_paid_now", purchased_at=paid_at)
@@ -420,7 +420,7 @@ class TestFirstPurchaseStartsAtPaymentInstant:
 
 class TestRedeliveryAndConcurrency:
     async def test_a_paid_purchase_still_fulfils_on_a_later_retry(self) -> None:
-        paid_at = datetime(2026, 10, 25, 12, 0, 0, tzinfo=UTC)
+        paid_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
 
         key = await _fulfil("evt_late", purchased_at=paid_at, send_key_email=False)
 

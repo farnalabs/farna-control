@@ -115,7 +115,7 @@ def _validate_term_inputs(
     if starts_at is not None and starts_at.tzinfo is None:
         raise LicenseSigningError("starts_at must be timezone-aware (e.g. datetime.now(UTC) or a parsed ISO 8601 value with an offset); the signed claim is read against an aware now")
     if starts_at is not None and expires_from is not None:
-        raise LicenseSigningError("starts_at and expires_from are mutually exclusive: starts_at states the chosen licence window, expires_from continues a previous licence's window — supplying both would make one silently win")
+        raise LicenseSigningError("starts_at and expires_from are mutually exclusive: starts_at states an explicit licence window, expires_from continues a previous licence's window — supplying both would make one silently win")
     if period_end is not None and (starts_at is None or period_end.tzinfo is None or period_end <= starts_at):
         raise LicenseSigningError("period_end must be a timezone-aware instant after starts_at, and requires starts_at")
 
@@ -125,9 +125,9 @@ def _resolve_term_base(
     expires_from: datetime | None,
     issued: datetime,
 ) -> datetime:
-    """The instant the term runs from: chosen start, stack-on-previous, or issue."""
+    """The instant the term runs from: explicit start, stack-on-previous, or issue."""
     if starts_at is not None:
-        # The customer chose the window: the term runs from the chosen start.
+        # An explicit window start: the term runs from there.
         return starts_at
     if expires_from is None:
         return issued
