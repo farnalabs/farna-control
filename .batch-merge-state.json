@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "2d8614dc6e34ad46461759ba0abafd36117d91cd",
-  "batch_head_sha": "9c3a889f66c6d162534252da11a19854d30dc153",
+  "batch_head_sha": "93d71b4d0257f355ca8612f61dbc87f48d32d8c6",
   "batch_id": "1798813594-7c87575f",
   "branch": "batch/1798813594-7c87575f",
   "checkpointed_at": "2027-01-01T14:26:56Z",
@@ -288,9 +288,18 @@
       "group_total": 4,
       "partial": false,
       "sha": "9c3a889f66c6d162534252da11a19854d30dc153"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 3,
+      "group_key": "file:tests/integration/test_trace_ref_e2e.py",
+      "group_total": 4,
+      "partial": false,
+      "sha": "93d71b4d0257f355ca8612f61dbc87f48d32d8c6"
     }
   ],
-  "repair_commit": "9c3a889f66c6d162534252da11a19854d30dc153",
+  "repair_commit": "93d71b4d0257f355ca8612f61dbc87f48d32d8c6",
   "repair_progress": {
     "groups": [
       {
@@ -334,12 +343,13 @@
     ],
     "groups_done": [
       "file:backend/tests/integration/test_trace_ref_e2e.py",
-      "file:tests/integration/test_sso_licence_degradation.py"
+      "file:tests/integration/test_sso_licence_degradation.py",
+      "file:tests/integration/test_trace_ref_e2e.py"
     ],
     "run_id": 53153042699
   },
   "run_id": 53153042699,
-  "updated_at": "2027-01-01T15:23:05Z",
+  "updated_at": "2027-01-01T15:25:13Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5077,
   "version": 1
