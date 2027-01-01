@@ -634,6 +634,7 @@ Rate limits are hardcoded in `RateLimitMiddleware` (see [`backend/src/farna/api/
 | Path | Limit | Window |
 |------|-------|--------|
 | POST `/api/v1/runs` | 60 | 60s |
+| POST `/api/v1/runs/{run_id}/tool-events` | 600 per IP (or verified JWT identity), shared across runs (middleware), plus a route-level 120/min per-run in-process guard (FAR-3795) | 60s |
 | POST `/api/v1/triggers` | 100 | 60s |
 | POST `/api/v1/errors/ingest` | 10 | 60s |
 | `/mcp` (all POST/PUT/PATCH) | 200 | 60s |
@@ -667,6 +668,16 @@ A locked account answers `429` with `Retry-After`; the key is a hash of the emai
 | `FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN` | No | – | Shared secret to bypass rate limiting (for CI/CD) |
 
 Route-level rate limiting uses a Redis sliding window (ZADD + ZREMRANGEBYSCORE) and falls back to an in-memory no-op without Redis; the per-IP auth limiter requires Redis and is disabled without it. The per-account login lockout is stored in PostgreSQL, so it survives a restart and continues to apply without Redis.
+
+---
+
+## Tool-Event Ingest
+
+Runtime tool-event ingest (`POST /api/v1/runs/{run_id}/tool-events`) accepts reported events from a run-scoped runner credential under the dedicated `tool_event.ingest` permission (runner floor). Its request body is bounded to 256 KiB (413) and `subject` to 16,384 characters; per-run rate limits are documented under [Rate Limiting](#rate-limiting). Unauthenticated or invalid-credential rejections are recorded through the unattributed pre-auth error path (throttled, system-level, never in the target run's organisation).
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS` | No | `1800` | Seconds a per-run tool-event stream may stay silent before the absence sweep marks it `unavailable` (`absence_window`); a later accepted event recovers it. Bounds are 1 (positive) through 604800. |
 
 ---
 

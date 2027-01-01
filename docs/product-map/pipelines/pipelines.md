@@ -233,6 +233,20 @@ pipeline CRUD and the versioned snapshot endpoints (`feat-pipelines-pipeline-ver
       `backend/src/farna/core/connector_hub/__init__.py`;
       `unit_test: backend/tests/unit/connectors/test_ci_log_redaction.py`)
       <!-- behaviour: pipelines-16 | tests: backend/tests/unit/connectors/test_ci_log_redaction.py::test_seeded_secret_in_retrieved_log_does_not_reach_persistence, backend/tests/unit/connectors/test_ci_log_redaction.py::test_redaction_table_covers_every_shipped_ci_runner_connector, backend/tests/unit/connectors/test_ci_log_redaction.py::test_traced_hub_boundary_redacts_even_when_inner_connector_forgets -->
+- [x] Loop edges persist their routing metadata (FAR-3651): the `loop` edge
+      type is admitted by `ck_pipeline_edges_type`, `PipelineEdge` and the API
+      `PipelineGraphEdge` model carry nullable `max_iterations` and
+      `default_target`, and every edge serializer (graph replace write/read,
+      run snapshot, clone, snapshot diff/rebuild/rollback, library/template and
+      workflow export/import) preserves both fields. Template/workflow installs
+      remap `default_target` as a node reference when node ids are regenerated.
+      A loop edge with a missing or unknown `default_target`, or an invalid
+      `max_iterations`, is rejected at REST and MCP save time, and the compiler
+      tolerates a persisted null `max_iterations` as uncapped
+      (`backend/tests/unit/api/test_pipeline_graph_roundtrip.py::test_loop_edge_fields_round_trip_through_rest_and_snapshot`,
+      `backend/tests/unit/pipeline_engine/test_loop_edge.py::TestBuildGraphWithLoop::test_loop_edge_accepts_null_max_iterations`,
+      `backend/tests/unit/db/test_migration_0422_pipeline_edge_loop_fields.py::test_upgrade_widens_the_check_and_adds_nullable_columns`)
+      <!-- behaviour: pipelines-17 | tests: backend/tests/unit/api/test_pipeline_graph_roundtrip.py::test_loop_edge_fields_round_trip_through_rest_and_snapshot, backend/tests/unit/db/test_migration_0422_pipeline_edge_loop_fields.py::test_upgrade_widens_the_check_and_adds_nullable_columns -->
 
 ## Known Gaps
 

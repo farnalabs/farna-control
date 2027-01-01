@@ -9,12 +9,20 @@ async function nextTick() {
 }
 
 function adminJwt(): string {
+  return jwtForRole('admin')
+}
+
+function viewerJwt(): string {
+  return jwtForRole('viewer')
+}
+
+function jwtForRole(role: string): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
   const payload = btoa(
     JSON.stringify({
       sub: 'test@example.com',
       org_id: '00000000-0000-0000-0000-000000000001',
-      org_role: 'admin',
+      org_role: role,
     }),
   )
   return `${header}.${payload}.signature`
@@ -40,9 +48,10 @@ vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue(adminJwt()),
 }))
 
-import { api } from '../lib/api/client'
+import { api, getAccessToken } from '../lib/api/client'
 import SettingsObservabilityView from '../views/SettingsObservabilityView.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import { usePlanStore } from '../stores/planStore'
 
 const DEFAULT_GET_RESPONSE = {
@@ -75,6 +84,7 @@ describe('SettingsObservabilityView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    vi.mocked(getAccessToken).mockReturnValue(adminJwt())
     vi.mocked(api.GET as unknown as () => Promise<unknown>).mockResolvedValue(DEFAULT_GET_RESPONSE)
     vi.mocked(api.PUT).mockResolvedValue({ data: null, error: undefined } as never)
     vi.mocked(api.POST as unknown as () => Promise<unknown>).mockResolvedValue({ data: null, error: undefined })
@@ -399,6 +409,269 @@ describe('SettingsObservabilityView', () => {
     await nextTick()
 
     expect(visibilityBtn.text()).toContain('Hide')
+  })
+
+  it('renders agent trace off by default with fields hidden', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="settings-observability-agent-trace-description"]').text()).toContain('harness writes the trace')
+    expect(wrapper.find('[data-testid="settings-observability-agent-trace-description"]').text()).toContain('does not receive or store the trace content')
+    const toggle = wrapper.find('[data-testid="settings-observability-agent-trace-toggle"]')
+    expect(toggle.exists()).toBe(true)
+    expect(toggle.attributes('role')).toBe('switch')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    const toggleSwitch = wrapper.findComponent(ToggleSwitch)
+    expect(toggleSwitch.exists()).toBe(true)
+    expect(toggleSwitch.props('checked')).toBe(false)
+    expect(wrapper.find('[data-testid="settings-observability-agent-trace-host"]').exists()).toBe(false)
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    expect(toggleSwitch.props('checked')).toBe(true)
+    expect(wrapper.find('[data-testid="settings-observability-agent-trace-host"]').exists()).toBe(true)
+  })
+
+  it('saves agent trace settings with normalized vault references and clears inputs', async () => {
+    vi.mocked(api.PUT).mockResolvedValue({
+      data: {
+        ...DEFAULT_GET_RESPONSE.data,
+        agent_trace: {
+          enabled: true,
+          provider: 'langfuse',
+          host: 'https://langfuse.example.com',
+          project_id: 'project-1',
+          has_public_key_ref: true,
+          has_secret_key_ref: true,
+        },
+      },
+      error: undefined,
+    } as never)
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('[data-testid="settings-observability-agent-trace-toggle"]').trigger('click')
+    expect((wrapper.find('[data-testid="settings-observability-agent-trace-provider"]').element as HTMLInputElement).value).toBe('Langfuse')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-host"]').setValue('https://langfuse.example.com')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-project-id"]').setValue('project-1')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-public-key-ref"]').setValue('LANGFUSE_PUBLIC')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-secret-key-ref"]').setValue('secretref://LANGFUSE_SECRET')
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    await nextTick()
+
+    const request = vi.mocked(api.PUT).mock.calls[0]?.[1] as { body: Record<string, unknown> }
+    expect(request.body.langsmith_enabled).toBe(false)
+    expect(request.body.otlp_headers).toStrictEqual({})
+    expect(request.body.agent_trace).toStrictEqual({
+      enabled: true,
+      provider: 'langfuse',
+      host: 'https://langfuse.example.com',
+      project_id: 'project-1',
+      public_key_ref: 'secretref://LANGFUSE_PUBLIC',
+      secret_key_ref: 'secretref://LANGFUSE_SECRET',
+    })
+    expect((wrapper.find('[data-testid="settings-observability-agent-trace-public-key-ref"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.find('[data-testid="settings-observability-agent-trace-public-key-stored"]').exists()).toBe(true)
+  })
+
+  it('keeps stored agent trace references when ref inputs stay blank', async () => {
+    vi.mocked(api.GET as unknown as () => Promise<unknown>).mockResolvedValue({
+      data: {
+        ...DEFAULT_GET_RESPONSE.data,
+        agent_trace: { enabled: true, provider: 'langfuse', host: 'https://lf.example.com', project_id: 'p', has_public_key_ref: true, has_secret_key_ref: true },
+      },
+      error: undefined,
+    })
+    vi.mocked(api.PUT).mockResolvedValue({ data: { ...DEFAULT_GET_RESPONSE.data, agent_trace: { enabled: true, provider: 'langfuse', host: 'https://lf.example.com', project_id: 'p', has_public_key_ref: true, has_secret_key_ref: true } }, error: undefined } as never)
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('[data-testid="settings-observability-agent-trace-public-key-stored"]').exists()).toBe(true)
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+
+    const request = vi.mocked(api.PUT).mock.calls[0]?.[1] as { body: Record<string, unknown> }
+    expect(request.body.agent_trace).toStrictEqual({ enabled: true, provider: 'langfuse', host: 'https://lf.example.com', project_id: 'p' })
+  })
+
+  it('saves a valid otlp endpoint and a new langsmith api key', async () => {
+    vi.mocked(api.PUT).mockResolvedValue({
+      data: {
+        ...DEFAULT_GET_RESPONSE.data,
+        otlp_endpoint: 'http://collector:4318',
+        langsmith_enabled: true,
+        has_langsmith_api_key: true,
+        effective_otlp_endpoint: 'http://collector:4318',
+      },
+      error: undefined,
+    } as never)
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('[data-testid="settings-observability-otlp-endpoint"]').setValue('http://collector:4318')
+    await wrapper.find('[data-testid="settings-observability-langsmith-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="settings-observability-langsmith-api-key"]').setValue('ls-secret')
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    await nextTick()
+
+    const request = vi.mocked(api.PUT).mock.calls[0]?.[1] as { body: Record<string, unknown> }
+    expect(request.body.otlp_endpoint).toBe('http://collector:4318')
+    expect(request.body.langsmith_enabled).toBe(true)
+    expect(request.body.langsmith_api_key).toBe('ls-secret')
+  })
+
+  it('keeps a stored langsmith key when the api key input stays blank', async () => {
+    vi.mocked(api.GET as unknown as () => Promise<unknown>).mockResolvedValue({
+      data: { ...DEFAULT_GET_RESPONSE.data, langsmith_enabled: true, has_langsmith_api_key: true },
+      error: undefined,
+    })
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+
+    const request = vi.mocked(api.PUT).mock.calls[0]?.[1] as { body: Record<string, unknown> }
+    expect(request.body.langsmith_api_key).toBeUndefined()
+  })
+
+  it('resets the success timer when saving twice', async () => {
+    vi.mocked(api.PUT).mockResolvedValue({ data: DEFAULT_GET_RESPONSE.data, error: undefined } as never)
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    await nextTick()
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="settings-observability-form-success"]').exists()).toBe(true)
+  })
+
+  it('does not leak references when agent tracing is disabled', async () => {
+    vi.mocked(api.GET as unknown as () => Promise<unknown>).mockResolvedValue({
+      data: { ...DEFAULT_GET_RESPONSE.data, agent_trace: { enabled: false, provider: 'langfuse', host: '', project_id: '', has_public_key_ref: true, has_secret_key_ref: true } },
+      error: undefined,
+    })
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    const toggle = wrapper.find('[data-testid="settings-observability-agent-trace-toggle"]')
+    await toggle.trigger('click')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-host"]').setValue('https://lf.example.com')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-project-id"]').setValue('proj')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-public-key-ref"]').setValue('LANGFUSE_PUBLIC')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-secret-key-ref"]').setValue('secretref://LANGFUSE_SECRET')
+    await toggle.trigger('click')
+    expect(wrapper.find('[data-testid="settings-observability-agent-trace-public-key-ref"]').exists()).toBe(false)
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+
+    const request = vi.mocked(api.PUT).mock.calls[0]?.[1] as { body: Record<string, unknown> }
+    expect(request.body.agent_trace).toStrictEqual({ enabled: false, provider: 'langfuse', host: 'https://lf.example.com', project_id: 'proj' })
+    expect(JSON.stringify(request.body)).not.toContain('secretref://')
+    expect(JSON.stringify(request.body)).not.toContain('LANGFUSE_PUBLIC')
+    expect(JSON.stringify(request.body)).not.toContain('LANGFUSE_SECRET')
+  })
+
+  it('rejects a raw secret in the agent trace reference and does not save', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('[data-testid="settings-observability-agent-trace-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-host"]').setValue('https://langfuse.example.com')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-project-id"]').setValue('project-1')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-public-key-ref"]').setValue('sk-live-123')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-secret-key-ref"]').setValue('LANGFUSE_SECRET')
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+
+    const formError = wrapper.find('[data-testid="settings-observability-form-error"]')
+    expect(formError.exists()).toBe(true)
+    expect(formError.text()).toContain('Enter a vault key name or secretref://<key> reference')
+    expect(api.PUT).not.toHaveBeenCalled()
+  })
+
+  it('rejects an empty secretref prefix in the agent trace reference and does not save', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('[data-testid="settings-observability-agent-trace-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-host"]').setValue('https://langfuse.example.com')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-project-id"]').setValue('project-1')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-public-key-ref"]').setValue('LANGFUSE_PUBLIC')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-secret-key-ref"]').setValue('secretref://')
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+
+    const formError = wrapper.find('[data-testid="settings-observability-form-error"]')
+    expect(formError.exists()).toBe(true)
+    expect(formError.text()).toContain('Enter a vault key name or secretref://<key> reference')
+    expect(api.PUT).not.toHaveBeenCalled()
+  })
+
+  it('rejects whitespace in the agent trace reference and does not save', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('[data-testid="settings-observability-agent-trace-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-host"]').setValue('https://langfuse.example.com')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-project-id"]').setValue('project-1')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-public-key-ref"]').setValue('secretref://KEY WITH SPACE')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-secret-key-ref"]').setValue('LANGFUSE_SECRET')
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+
+    const formError = wrapper.find('[data-testid="settings-observability-form-error"]')
+    expect(formError.exists()).toBe(true)
+    expect(formError.text()).toContain('Enter a vault key name or secretref://<key> reference')
+    expect(api.PUT).not.toHaveBeenCalled()
+  })
+
+  it('rejects missing agent trace references when tracing is enabled', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('[data-testid="settings-observability-agent-trace-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-host"]').setValue('https://langfuse.example.com')
+    await wrapper.find('[data-testid="settings-observability-agent-trace-project-id"]').setValue('project-1')
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    expect(api.PUT).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="settings-observability-form-error"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="settings-observability-agent-trace-public-key-ref"]').setValue('LANGFUSE_PUBLIC')
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    expect(api.PUT).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="settings-observability-form-error"]').exists()).toBe(true)
+  })
+
+  it('loads a legacy response without agent trace settings', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="settings-observability-agent-trace-toggle"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="settings-observability-agent-trace-host"]').exists()).toBe(false)
+  })
+
+  it('never saves settings for viewers', async () => {
+    vi.mocked(getAccessToken).mockReturnValue(viewerJwt())
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="settings-observability-save"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="settings-observability-readonly"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="settings-observability-agent-trace-toggle"]').trigger('click')
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    expect(api.PUT).not.toHaveBeenCalled()
   })
 
   it('resets form on reset button click', async () => {

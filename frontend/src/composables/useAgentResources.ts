@@ -42,6 +42,22 @@ const ENV_NAME_RE = /^[A-Za-z_]\w*$/
 const CAPABILITY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SECRET_TEMPLATE_RE = /^\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}$/
 const SECRET_REF_RE = /^secretref:\/\/(\S+)$/
+const VAULT_KEY_NAME_RE = /^[A-Za-z0-9_.:-]+$/
+const RAW_SECRET_PREFIXES = [
+  'sk-',
+  'pk-',
+  'pk-lf-',
+  'sk-lf-',
+  'xoxb-',
+  'xoxp-',
+  'ghp_',
+  'gho_',
+  'ghu_',
+  'ghs_',
+  'ghr_',
+  'aiza',
+  'eyj',
+]
 const MAX_FILE_PATH_LENGTH = 512
 const MAX_TARGET_ENV_VAR_LENGTH = 128
 
@@ -120,6 +136,17 @@ export function normalizeAgentSecretReference(raw: string): string | null {
   const reference = SECRET_REF_RE.exec(trimmed)
   if (reference) return `secretref://${reference[1]}`
   return null
+}
+
+export function normalizeVaultKeyNameReference(raw: string): string | null {
+  const explicit = normalizeAgentSecretReference(raw)
+  if (explicit) return explicit
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (!VAULT_KEY_NAME_RE.test(trimmed)) return null
+  const lowered = trimmed.toLowerCase()
+  if (RAW_SECRET_PREFIXES.some((prefix) => lowered.startsWith(prefix))) return null
+  return `secretref://${trimmed}`
 }
 
 export function targetEnvVarError(raw: string): '' | 'env_var_invalid' | 'env_var_reserved' {

@@ -985,6 +985,13 @@ def _live_field_template() -> LibraryPrimitive:
                 # materialisation must remap it like the edge endpoints.
                 "on_failure_target": "router",
             },
+            {
+                "source_node_id": "sandbox",
+                "target_node_id": "hitl",
+                "edge_type": "loop",
+                "max_iterations": 4,
+                "default_target": "router",
+            },
         ],
     }
     return _prim(uuid.uuid4(), primitive_type="pipeline_template", name="Live Fields", slug="live-fields", version="1.0", content_json=content)
@@ -1053,7 +1060,7 @@ class TestTemplateGraphFieldCoverage:
         handled = TEMPLATE_GRAPH_EDGE_FIELDS | {"id", "source_node_id", "target_node_id"}
         missing = live - handled
         assert not missing, f"live graph edge field(s) not carried by template materialisation: {sorted(missing)}"
-        assert {"retry", "on_failure_target"} <= TEMPLATE_GRAPH_EDGE_FIELDS
+        assert {"retry", "on_failure_target", "max_iterations", "default_target"} <= TEMPLATE_GRAPH_EDGE_FIELDS
 
     def test_synthesised_fields_are_not_also_copied(self) -> None:
         assert not (TEMPLATE_GRAPH_NODE_FIELDS & _TEMPLATE_SYNTHESISED_NODE_FIELDS)
@@ -1172,6 +1179,10 @@ class TestTemplateGraphFieldPreservation:
         # materialised router node, never the template's pre-remap "router" id.
         assert gated.on_failure_target == router["id"]
         assert gated.on_failure_target != "router"
+        loop_edge = next(edge for edge in edges if edge.edge_type == "loop")
+        assert loop_edge.max_iterations == 4
+        assert loop_edge.default_target == router["id"]
+        assert loop_edge.default_target != "router"
 
     async def test_declared_policy_gate_is_stripped_with_a_warning(self) -> None:
         pin = _live_field_template()

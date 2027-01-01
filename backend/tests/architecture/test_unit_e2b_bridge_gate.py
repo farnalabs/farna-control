@@ -42,27 +42,11 @@ from unittest.mock import MagicMock
 import pytest
 
 import tests.unit.conftest as _unit_conftest
+from tests.helpers.gate_request import fake_request as _fake_request
 
 _E2B_FAKE_MODNAME = "e2b_gate_probe_mod"
 
 _UNIT_DIR = Path(__file__).resolve().parents[1] / "unit"
-
-
-def _fake_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> types.SimpleNamespace:
-    """A synthetic FixtureRequest whose ``node.obj`` resolves to *source*.
-
-    Registers a throwaway module whose ``__file__`` points at a temp file
-    holding *source*, so ``_test_module_mentions`` reads exactly that text.
-    Registered through ``monkeypatch.setitem`` so ``sys.modules`` is restored
-    at teardown.
-    """
-    path = tmp_path / f"{_E2B_FAKE_MODNAME}.py"
-    path.write_text(source, encoding="utf-8")
-    mod = types.ModuleType(_E2B_FAKE_MODNAME)
-    mod.__file__ = str(path)
-    monkeypatch.setitem(sys.modules, _E2B_FAKE_MODNAME, mod)
-    obj = types.SimpleNamespace(__module__=_E2B_FAKE_MODNAME)
-    return types.SimpleNamespace(node=types.SimpleNamespace(obj=obj))
 
 
 def _drop_stack_marker(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,7 +65,7 @@ def test_bridge_gate_skips_without_hint_and_does_not_import_node_runner(
     ``sys.modules`` AFTER the fixture ran is itself the proof that the install
     did not run (no stub could prove that).
     """
-    request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
+    request = _fake_request(tmp_path, monkeypatch, "value = 1\n", _E2B_FAKE_MODNAME)
     _drop_stack_marker(monkeypatch)
 
     _unit_conftest._e2b_provider_bridge.__wrapped__(request, monkeypatch)
@@ -103,7 +87,7 @@ def test_bridge_gate_installs_when_stack_already_loaded(
     import in the test module, a conftest, or ``import farna.api.main``), so
     ``install_bridge``'s import is a cache hit and installing is free.
     """
-    request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
+    request = _fake_request(tmp_path, monkeypatch, "value = 1\n", _E2B_FAKE_MODNAME)
     monkeypatch.setitem(sys.modules, _unit_conftest._E2B_BRIDGE_MARKER, types.ModuleType("nr_stub"))
     install_spy = MagicMock()
     monkeypatch.setattr(_unit_conftest, "install_bridge", install_spy)
@@ -124,7 +108,7 @@ def test_bridge_gate_installs_on_source_mention_of_lazy_import(
     imports the dispatch, so the source scan is the only signal.
     """
     source = "def go():\n    from farna.core.pipeline_engine import node_runner\n    return node_runner\n"
-    request = _fake_request(tmp_path, monkeypatch, source)
+    request = _fake_request(tmp_path, monkeypatch, source, _E2B_FAKE_MODNAME)
     _drop_stack_marker(monkeypatch)
     install_spy = MagicMock()
     monkeypatch.setattr(_unit_conftest, "install_bridge", install_spy)
@@ -140,7 +124,7 @@ def test_bridge_gate_is_conservative_on_mention(
 ) -> None:
     """A comment/docstring mention still installs — false positives are safe."""
     source = "# drives the node_runner seams in comments only\nvalue = 1\n"
-    request = _fake_request(tmp_path, monkeypatch, source)
+    request = _fake_request(tmp_path, monkeypatch, source, _E2B_FAKE_MODNAME)
     _drop_stack_marker(monkeypatch)
 
     assert _unit_conftest._e2b_bridge_needed(request) is True

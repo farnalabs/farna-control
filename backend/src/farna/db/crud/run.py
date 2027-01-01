@@ -97,6 +97,7 @@ from farna.db.models.trigger import (
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
 from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
+from farna.endpoint_profiles import endpoint_profile_from_pipeline_config
 from farna.floor_components import require_floor_components
 from farna.lifecycle import allowed_from_for_target
 from farna.ports import BindingRefusedError
@@ -2635,7 +2636,7 @@ async def create_run(
     )
     # FAR-1141 / ADR-042: the run executes its FROZEN snapshot, so the origin
     # classification reads THAT snapshot's graph.
-    execution_origin, capture_payload, graph_json, environment_profile_id, model_backend_pins_json = await _read_snapshot_capture_source(
+    execution_origin, capture_payload, graph_json, environment_profile_id, model_backend_pins_json, pipeline_config = await _read_snapshot_capture_source(
         session,
         snapshot_id=snapshot_id,
         pipeline_id=pipeline_id,
@@ -2694,6 +2695,7 @@ async def create_run(
             ),
             onboarding_source=session.info.get("_onboarding_source") if trigger_type == _MANUAL_TRIGGER_TYPE else None,
             connector_binding_resolver=opts.connector_binding_resolver,
+            endpoint_profile=endpoint_profile_from_pipeline_config(pipeline_config),
         )
     except BindingRefusedError as exc:
         from farna.composition_root.binding_validation import defer_capability_binding_refusal_audit
@@ -2990,7 +2992,7 @@ async def _read_snapshot_capture_source(
     snapshot_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     trigger_type: str,
-) -> tuple[str | None, dict[str, Any], Any, Any, Any]:
+) -> tuple[str | None, dict[str, Any], Any, Any, Any, Any]:
     """Read the frozen snapshot's execution origin and allowlisted capture configuration.
 
     The run executes its FROZEN snapshot (``snapshot_id``), never the live
@@ -2998,7 +3000,8 @@ async def _read_snapshot_capture_source(
     source every other run-scoped graph read uses (see
     ``_run_declares_single_pr_per_run``). The same indexed PK SELECT supplies
     the configuration-snapshot capture fields, so create_run performs one read
-    for both.
+    for both; it also carries the snapshot's ``config_json`` so run-binding
+    mint pins the same endpoint-profile selection that was frozen with the run.
 
     An absent snapshot row or an unreadable graph degrades to NULL ("origin
     not recorded") — an unproven origin must never be claimed as
@@ -3015,6 +3018,7 @@ async def _read_snapshot_capture_source(
                 PipelineSnapshot.default_autonomy_level,
                 PipelineSnapshot.max_autonomy_level,
                 PipelineSnapshot.model_backend_pins_json,
+                PipelineSnapshot.config_json,
             ).where(PipelineSnapshot.id == snapshot_id)
         )
     ).one_or_none()
@@ -3025,6 +3029,7 @@ async def _read_snapshot_capture_source(
         default_autonomy_level = None
         max_autonomy_level = None
         model_backend_pins_json = None
+        pipeline_config = None
     else:
         graph_json = row.graph_json
         execution_origin = EXECUTION_ORIGIN_DISPATCHED if graph_contains_dispatch(graph_json) else None
@@ -3032,6 +3037,7 @@ async def _read_snapshot_capture_source(
         default_autonomy_level = row.default_autonomy_level
         max_autonomy_level = row.max_autonomy_level
         model_backend_pins_json = row.model_backend_pins_json
+        pipeline_config = row.config_json
     payload = configuration_snapshot_payload(
         snapshot_id=snapshot_id,
         pipeline_id=pipeline_id,
@@ -3042,7 +3048,7 @@ async def _read_snapshot_capture_source(
         max_autonomy_level=max_autonomy_level,
         graph_json=graph_json,
     )
-    return execution_origin, payload, graph_json, environment_profile_id, model_backend_pins_json
+    return execution_origin, payload, graph_json, environment_profile_id, model_backend_pins_json, pipeline_config
 
 
 async def _resolve_run_queue_priority(

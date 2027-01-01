@@ -19,15 +19,38 @@ the run: the event is dropped, audited, and counted, and sustained rejection
 marks the per-run stream ``unavailable`` as a reported fact with a notifier
 alert. A periodic absence sweep marks existing per-run streams whose non-terminal
 run has no accepted event within the absence window (default 1800 seconds,
-``TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS``) as unavailable (audit and notifier
+configured by ``tool_event_stream_absence_window_seconds``) as unavailable (audit and notifier
 once). A stream exists only once the run first contacts ingest (an accepted
 event or a post-permission-floor rejection); a run whose plugin never contacts
 ingest has no stream row and is not swept or marked. An in-event elapsed-time
 check is deliberately absent so a healthy stream that resumes after a quiet
-spell is not false-positived. The node is never failed. An unavailable stream
-remains unavailable permanently; its notifier alert is best-effort after commit,
-so a failed or budget-skipped alert is surfaced in the sweep's ``notify_failed``
-count and the audit record remains.
+spell is not false-positived. The node is never failed.
+
+The stream availability state machine
+-------------------------------------
+``available`` (``RunToolEventStream.unavailable is False``) is the initial
+state. A stream transitions to ``unavailable`` on either a genuine rejection
+threshold (``UNAVAILABLE_REASON_REJECTION_THRESHOLD``) or the absence sweep
+(``UNAVAILABLE_REASON_ABSENCE_WINDOW``); that transition writes one
+``guardrail.tool_event_stream_unavailable`` audit record and dispatches one
+best-effort notifier alert. While the stream is already unavailable, another
+rejection or sweep observation is a no-op: audit and notification happen once
+per transition, never once per observation.
+
+A later ACCEPTED event (a new event, never a duplicate replay) recovers the
+stream: ``unavailable`` is cleared, its reason/at fields are cleared, the
+rejection counter resets so the rejection threshold is a sustained streak
+rather than a single post-recovery rejection, and one
+``guardrail.tool_event_stream_recovered`` audit record is written. Because the
+recovered stream has ``unavailable=False`` and a fresh ``last_accepted_at``,
+a subsequent quiet spell can legitimately transition it to unavailable again
+with a new audit record and a new notification. An absent stream cannot be
+recovered without a new accepted event, so a one-off quiet spell is never
+permanent.
+
+The notifier alert is best-effort after commit, so a failed or budget-skipped
+alert is surfaced in the sweep's ``notify_failed`` count and the audit record
+remains.
 """
 
 from __future__ import annotations
@@ -54,13 +77,14 @@ from farna.db.models.run_tool_event import RunToolEvent, RunToolEventStream
 _log = logging.getLogger(__name__)
 
 TOOL_EVENT_REJECTION_THRESHOLD: int = 5
-TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS: int = 1800
 TOOL_EVENT_NOTIFY_TIMEOUT_SECONDS: float = 5.0
 TOOL_EVENT_ABSENCE_SWEEP_BATCH_SIZE: int = 200
 TOOL_EVENT_ABSENCE_SWEEP_BUDGET_SECONDS: float = 30.0
+TOOL_EVENT_AUTH_REJECTION_AUDIT_ROUTE: str = "/api/v1/runs/{run_id}/tool-events"
 
 TOOL_EVENT_REJECTED_AUDIT_EVENT: str = "guardrail.tool_event_rejected"
 TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT: str = "guardrail.tool_event_stream_unavailable"
+TOOL_EVENT_STREAM_RECOVERED_AUDIT_EVENT: str = "guardrail.tool_event_stream_recovered"
 
 UNAVAILABLE_REASON_REJECTION_THRESHOLD: str = "rejection_threshold"
 UNAVAILABLE_REASON_ABSENCE_WINDOW: str = "absence_window"
@@ -141,6 +165,41 @@ async def _mark_unavailable(
             "provenance": PROVENANCE_REPORTED,
             "stream_state": "unavailable",
             "unavailable_at": _aware(stream.unavailable_at).isoformat(),
+        },
+    )
+    return True
+
+
+async def _mark_recovered(
+    session: AsyncSession,
+    stream: RunToolEventStream,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    now: datetime,
+) -> bool:
+    if not stream.unavailable:
+        return False
+    previous_reason = stream.unavailable_reason
+    previous_rejected = stream.rejected_count
+    stream.unavailable = False
+    stream.unavailable_reason = None
+    stream.unavailable_at = None
+    stream.rejected_count = 0
+    await append_audit_event(
+        session,
+        org_id=org_id,
+        event_type=TOOL_EVENT_STREAM_RECOVERED_AUDIT_EVENT,
+        resource_type="run",
+        resource_id=run_id,
+        payload_json={
+            "run_id": str(run_id),
+            "previous_reason": previous_reason,
+            "rejected_count": previous_rejected,
+            "accepted_count": stream.accepted_count,
+            "provenance": PROVENANCE_REPORTED,
+            "stream_state": "available",
+            "recovered_at": _aware(now).isoformat(),
         },
     )
     return True
@@ -365,6 +424,7 @@ async def ingest_tool_event(
     stream.last_seq = seq
     stream.accepted_count += 1
     stream.last_accepted_at = current
+    await _mark_recovered(session, stream, org_id=org_id, run_id=run_id, now=current)
     await session.flush()
     return ToolEventOutcome(
         status="accepted",
@@ -404,6 +464,54 @@ async def record_auth_rejection(
         call_id=None,
         now=current,
     )
+
+
+async def record_unauthenticated_auth_rejection(
+    *,
+    run_id: uuid.UUID,
+    reason: str,
+    now: datetime | None = None,
+) -> bool:
+    """Persist a throttled system-level record for an unauthenticated/401 attempt.
+
+    No tenant is resolvable on this path, so the record must never write into
+    the target run's organisation. It rides the unattributed pre-auth error
+    path (``unattributed_error_aggregates``), which is durable, deduplicated
+    per (route, status, error class), suppressed in-process for a short window,
+    bounded by a global admission window, and capped in row count — so a flood
+    cannot grow storage without bound. Best-effort: a persistence failure is
+    logged and returns False without changing the 401.
+    """
+    from farna.core.logging_config import UnattributedErrorPayload, persist_unattributed_error
+
+    observed_at = now if now is not None else datetime.now(UTC)
+    try:
+        return await persist_unattributed_error(
+            logger=_log,
+            metric_event="tool_event.auth_rejection_audit_metric_failed",
+            failure_event="tool_event.auth_rejection_audit_failed",
+            outer_failure_event="tool_event.auth_rejection_audit_outer_failed",
+            capacity_event="tool_event.auth_rejection_audit_capacity_exhausted",
+            payload=UnattributedErrorPayload(
+                route=TOOL_EVENT_AUTH_REJECTION_AUDIT_ROUTE,
+                status_code=401,
+                error_class=f"ToolEventAuthRejection.{reason}",
+                message=f"Tool-event ingest authentication rejected: {reason}",
+                method="POST",
+                context_json={
+                    "reason": reason,
+                    "run_id": str(run_id),
+                    "observed_at": _aware(observed_at).isoformat(),
+                },
+                level="warning",
+                source="backend",
+            ),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("tool_event.auth_rejection_audit_failed", extra={"run_id": str(run_id), "reason": reason}, exc_info=True)
+        return False
 
 
 async def _sweep_org_ids(factory: Any) -> list[uuid.UUID]:
@@ -503,8 +611,11 @@ async def sweep_tool_event_stream_absence(
     engine: AsyncEngine | None = None,
 ) -> dict[str, int]:
     """Mark stale non-terminal tool-event streams unavailable as a reported fact."""
+    from farna.settings import get_settings
+
     current = now if now is not None else datetime.now(UTC)
-    cutoff = current - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS)
+    absence_window_seconds = get_settings().tool_event_stream_absence_window_seconds
+    cutoff = current - timedelta(seconds=absence_window_seconds)
     deadline = time.monotonic() + budget_seconds
     results = {"scanned": 0, "marked": 0, "notified": 0, "notify_failed": 0, "errors": 0}
     try:
@@ -594,10 +705,11 @@ __all__ = [
     "REJECTION_REASON_RUN_TERMINAL",
     "TOOL_EVENT_ABSENCE_SWEEP_BATCH_SIZE",
     "TOOL_EVENT_ABSENCE_SWEEP_BUDGET_SECONDS",
+    "TOOL_EVENT_AUTH_REJECTION_AUDIT_ROUTE",
     "TOOL_EVENT_NOTIFY_TIMEOUT_SECONDS",
     "TOOL_EVENT_REJECTED_AUDIT_EVENT",
     "TOOL_EVENT_REJECTION_THRESHOLD",
-    "TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS",
+    "TOOL_EVENT_STREAM_RECOVERED_AUDIT_EVENT",
     "TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT",
     "UNAVAILABLE_REASON_ABSENCE_WINDOW",
     "UNAVAILABLE_REASON_REJECTION_THRESHOLD",
@@ -607,5 +719,6 @@ __all__ = [
     "dispatch_stream_unavailable_alert",
     "ingest_tool_event",
     "record_auth_rejection",
+    "record_unauthenticated_auth_rejection",
     "sweep_tool_event_stream_absence",
 ]

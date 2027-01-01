@@ -578,7 +578,7 @@ migration files a pull request **adds**, relative to the last published
 
 | Permitted in the pre-deploy (`upgrade`) path | Forbidden in the pre-deploy (`upgrade`) path |
 |---|---|
-| Add a nullable column | Drop a table, column, index or constraint |
+| Add a nullable column | Drop a table, column, index or constraint (an accepted same-name CHECK widening exception is described below) |
 | Add a table (with its indexes and constraints) | Rename a table, column, schema, index or constraint |
 | Add an index `CONCURRENTLY` | A type change that narrows or rewrites the table |
 | Add a constraint `NOT VALID`, then `VALIDATE` it (or adopt a pre-built index with `USING INDEX` for PRIMARY KEY/UNIQUE) | `SET NOT NULL` |
@@ -617,6 +617,25 @@ revision is rejected, and the declaration does not waive contraction checks. The
 accepted plain build passes the pre-deploy gate and is treated as additive for
 the upgrade-stop record. Migrations 0378, 0380, 0384, 0386, 0393, 0399 and 0408
 carry a declared acceptance entry.
+
+A **same-name CHECK constraint widening** is the one accepted replacement shape.
+The classifier cannot prove a new predicate does not narrow the vocabulary, so a
+`drop_constraint` is contraction unless the revision is declared in
+`CONSTRAINT_REPLACEMENT_ACCEPTANCES` (`backend/src/farna/migration_gate/acceptances.py`)
+with a rationale, AND the drop declares `type_='check'`, AND the same migration
+recreates a CHECK constraint of the same name on the same table AND includes a
+matching `ALTER TABLE ... VALIDATE CONSTRAINT` for that name. The recreate is
+still held to the `NOT VALID` then `VALIDATE` rule, and the declaration does not
+waive a bare drop, a same-named constraint of another type or table, a missing
+`VALIDATE CONSTRAINT`, or any other contraction. Note the lock the accepted
+shape actually takes: `DROP CONSTRAINT` and the `NOT VALID` `ADD CONSTRAINT`
+each acquire `ACCESS EXCLUSIVE` on the table and PostgreSQL holds it to
+transaction commit, so the `VALIDATE CONSTRAINT` scan runs under `ACCESS
+EXCLUSIVE` and blocks all reads and writes on the table for the migration's
+duration (`VALIDATE CONSTRAINT` alone would take only `SHARE UPDATE
+EXCLUSIVE`). A migration using it (0422 widens
+`ck_pipeline_edges_type` to admit `loop` edges) passes the pre-deploy gate and
+is treated as additive for the upgrade-stop record.
 
 **Which signal the gate reads.** It imports each added migration and runs
 `upgrade()` against a recording stand-in for `alembic.op`, so it reads the

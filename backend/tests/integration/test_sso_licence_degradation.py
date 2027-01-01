@@ -42,6 +42,7 @@ from farna.api.dependencies import _get_engine, get_db_session, get_settings, ge
 from farna.api.main import app
 from farna.core.feature_flags import resolve_plan_context
 from farna.core.registry.crypto import generate_keypair, sign_primitive
+from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID
 from farna.settings import Settings
 
 pytestmark = pytest.mark.integration
@@ -101,19 +102,20 @@ async def _restore_org_statuses(app_engine: AsyncEngine) -> AsyncGenerator[None,
     """Restore every organisation's status after each test (MINOR-7).
 
     ``_make_only_login_active_org`` suspends every other org; without a
-    restore, later tests inherit a machine-dependent active-org set. Orgs
-    created by the test are suspended too, so they cannot inflate a later
-    test's login-active tenant count.
+    restore, later tests inherit a machine-dependent active-org set. Restore
+    both ``status`` and ``deleted_at`` for pre-existing rows. Orgs created by
+    the test are suspended too, so they cannot inflate a later test's
+    login-active tenant count.
     """
     async with app_engine.begin() as conn:
-        before = (await conn.execute(text("SELECT id, status FROM organisations"))).all()
-    before_ids = {org_id for org_id, _status in before}
+        before = (await conn.execute(text("SELECT id, status, deleted_at FROM organisations"))).all()
+    before_ids = {org_id for org_id, _status, _deleted_at in before}
     yield
     async with app_engine.begin() as conn:
-        for org_id, status in before:
+        for org_id, status, deleted_at in before:
             await conn.execute(
-                text("UPDATE organisations SET status = :status WHERE id = :id"),
-                {"status": status, "id": org_id},
+                text("UPDATE organisations SET status = :status, deleted_at = :deleted_at WHERE id = :id"),
+                {"status": status, "deleted_at": deleted_at, "id": org_id},
             )
         after_ids = (await conn.execute(text("SELECT id FROM organisations"))).all()
         for (org_id,) in after_ids:
@@ -149,13 +151,18 @@ async def _make_only_login_active_org(engine: AsyncEngine, org_id: uuid.UUID) ->
 
     The pre-auth tenant signal is "exactly one login-active org"; the shared
     integration database accumulates orgs from earlier tests, so the predicate
-    must be narrowed to the org under test. Suspension is non-destructive and
-    does not touch another test's rows beyond the ``status`` column.
+    must be narrowed to the org under test. Match the canonical login-active
+    predicate (active, not soft-deleted, excluding sentinel orgs) so sentinel
+    rows and already-deleted orgs are never touched.
     """
     async with engine.begin() as conn:
         await conn.execute(
-            text("UPDATE organisations SET status = 'suspended' WHERE id <> :id AND status = 'active'"),
-            {"id": str(org_id)},
+            text("UPDATE organisations SET status = 'suspended' WHERE id <> :id AND status = 'active' AND deleted_at IS NULL AND id NOT IN (:system_id, :registry_id)"),
+            {
+                "id": str(org_id),
+                "system_id": str(SYSTEM_ORG_ID),
+                "registry_id": str(REGISTRY_ORG_ID),
+            },
         )
 
 
