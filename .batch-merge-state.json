@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "5d8b5d5210114be2320c22217febc6b0832c09f3",
-  "batch_head_sha": "f293025884e29f0bd77c2656ae759d7908212c1f",
+  "batch_head_sha": "cb403f3ad3f5498d29c004107f744ea8ff6e9300",
   "batch_id": "1798790373-9c1a0df8",
   "branch": "batch/1798790373-9c1a0df8",
   "checkpointed_at": "2027-01-01T07:59:51Z",
@@ -162,13 +162,7 @@
       ],
       "number": 5053,
       "title": "fix(FAR-3798): return 503 with the initialisation cause when a discovery model backend failed hub init"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3679-definition-workspace",
       "head_sha": "ae2c6f185d9d0dec62d0698f616648df6e86fd65",
@@ -183,7 +177,13 @@
       ],
       "number": 5056,
       "title": "feat(FAR-3679) [partial]: workspace scoping for external agents, MCP servers, parameter schemas and composite templates"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3813-run-detail-metadata-rows",
       "head_sha": "78b4d61eacd6a49381c5067190da47a71163bd0d",
@@ -198,6 +198,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T07:59:54Z",
+  "updated_at": "2027-01-01T08:04:50Z",
   "version": 1
 }
