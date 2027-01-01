@@ -150,6 +150,57 @@
       "title": "chore(deps): update javascript dependencies"
     }
   ],
+  "failed_at": "2027-01-01T02:13:28Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 164341434113,
+      "name": "Validation: frontend unit parity (4 workers)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164341434299,
+      "name": "Validation: frontend unit (shard 1/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164341622085,
+      "name": "Validation: integration shard 3/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164348600755,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 164341434113,
+        "name": "Validation: frontend unit parity (4 workers)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164341434299,
+        "name": "Validation: frontend unit (shard 1/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164341622085,
+        "name": "Validation: integration shard 3/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164348600755,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 53072001236
+  },
   "included": [
     {
       "head_ref": "deliver/far-2086-tool-event-ingest",
@@ -209,7 +260,7 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -225,7 +276,8 @@
   ],
   "repair_commit": "508719a80546a117c7434c9fd9020a183a8a9c42",
   "run_id": 53072001236,
-  "updated_at": "2027-01-01T01:53:22Z",
+  "updated_at": "2027-01-01T02:13:28Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5052,
   "version": 1
 }
