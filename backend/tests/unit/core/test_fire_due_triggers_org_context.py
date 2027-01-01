@@ -1,21 +1,3 @@
-"""FAR-1484 — ``fire_due_triggers`` must attribute per-org tick ERRORs to that org.
-
-``fire_due_triggers`` is an org-less SYSTEM cron at the JOB level — the SAQ
-``before_process`` hook correctly binds ``None`` for it — but its loop scans
-ONE organisation per iteration, and every ERROR logged inside that iteration
-(``cron read failed (org ...)``, enqueue/advance/catch-up failures) has a
-resolvable org. Before FAR-1484 nothing bound ``org_id_var`` there, so those
-records were dropped with only a ``no_org_context`` WARNING.
-
-These tests drive the REAL ``fire_due_triggers`` (real scan/error handlers,
-real ``ErrorTrackingLogHandler``) and never set ``org_id_var`` themselves:
-
-1. a failed per-org cron read is forwarded with the org of the tick it
-   happened in, and the caller's context is clean afterwards;
-2. a failure BEFORE the loop (the org-less pause read) has no organisation —
-   it keeps the announced drop, pinning the bind at the resolution point.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -214,18 +196,11 @@ async def test_per_org_read_failure_is_attributed_to_that_org(
     assert org_id_var.get() is None
 
 
-async def test_pause_read_failure_before_the_loop_keeps_the_announced_drop(
+async def test_pause_read_failure_before_the_loop_retains_unattributed(
     capture: None,
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The org-collection/pause phase runs before ANY org tick — no org exists there.
-
-    ``_read_pause_by_org`` logs the failure at ERROR and re-raises (the tick
-    fails so the SAQ system cron retries). With no organisation resolved yet,
-    the record must be the announced drop — never attributed to a fabricated
-    org, never silent.
-    """
     session = _SeqSession(
         [
             _org_result([ORG]),
@@ -237,6 +212,7 @@ async def test_pause_read_failure_before_the_loop_keeps_the_announced_drop(
         await _drive_await(session)
     await _drain()
 
-    assert not sink.messages
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert sink.messages
+    assert sink.orgs == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None
