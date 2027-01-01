@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "5d8b5d5210114be2320c22217febc6b0832c09f3",
-  "batch_head_sha": "8fe522abb9f2147fafa30dd3c654f96258dc804a",
+  "batch_head_sha": "e8469bd809c61fb67582131a31a5f55bd4eac2ce",
   "batch_id": "1798790373-9c1a0df8",
   "branch": "batch/1798790373-9c1a0df8",
   "checkpointed_at": "2027-01-01T07:59:51Z",
@@ -207,7 +207,39 @@
       "message": "multiple Alembic migration heads detected: 0420_definition_workspace_scope (backend/src/farna/db/migrations/versions/0420_definition_workspace_scope.py), 0420_unattributed_preauth_errors (backend/src/farna/db/migrations/versions/0420_unattributed_preauth_errors.py); reconcile down_revision so exactly one head remains"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:migration_heads",
+      "group_total": 1,
+      "partial": false,
+      "sha": "e8469bd809c61fb67582131a31a5f55bd4eac2ce"
+    }
+  ],
+  "repair_commit": "e8469bd809c61fb67582131a31a5f55bd4eac2ce",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "migration_heads"
+        ],
+        "key": "preflight:migration_heads",
+        "kind": "preflight",
+        "paths": [
+          "backend/src/farna/db/migrations/versions/0420_definition_workspace_scope.py",
+          "backend/src/farna/db/migrations/versions/0420_unattributed_preauth_errors.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:migration_heads"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2027-01-01T08:05:35Z",
+  "updated_at": "2027-01-01T08:11:34Z",
   "version": 1
 }
