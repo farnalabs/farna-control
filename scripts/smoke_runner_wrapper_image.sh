@@ -39,6 +39,17 @@ fail() {
   exit 1
 }
 
+# 0. preinstalled Langfuse OpenCode trace plugin (FAR-3807): present at the
+# pinned path, expected package version, and importable without network access.
+PLUGIN_DIR="/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin"
+PLUGIN_FILE="$PLUGIN_DIR/dist/index.js"
+[[ -f "$PLUGIN_FILE" ]] || fail "preinstalled trace plugin missing at $PLUGIN_FILE"
+[[ -r "$PLUGIN_FILE" ]] || fail "preinstalled trace plugin not readable at $PLUGIN_FILE"
+PLUGIN_VERSION="$(node -p "require('$PLUGIN_DIR/package.json').version")"
+[[ "$PLUGIN_VERSION" == "0.7.0" ]] || fail "preinstalled trace plugin expected version 0.7.0, got $PLUGIN_VERSION"
+node --input-type=module -e "const mod = await import('file://$PLUGIN_FILE'); if (!mod.default) process.exit(1);" \
+  || fail "preinstalled trace plugin did not import as a module"
+
 # The checked-in fixture file carries a trailing layout newline; the canonical
 # bundle bytes never do. Normalise one copy for every smoke assertion.
 FIXTURE_RAW="$FIXTURE"
@@ -199,6 +210,7 @@ HARNESS_ENV_DUMP="$WORK/wrapper/harness-env.txt" \
 FARNA_CONTROL_AGENT_BUNDLE_PATH="$WORK/wrapper/staged-bundle.json" \
 FARNA_CONTROL_AGENT_BUNDLE_TOKEN="$TOKEN" \
 FARNA_CONTROL_URL="https://control.invalid" \
+OPENCODE_CONFIG_CONTENT='{"plugin":[["@langfuse/opencode-observability-plugin",{"tags":["farna:run_id=smoke"]}]]}' \
 FARNA_BOOTSTRAP_ERROR_PATH="$WORK/wrapper/bootstrap-error.json" \
   "$WRAPPER" --manifest "$WORK/wrapper/manifest.json" --command-file "$WORK/wrapper/command.sh" \
   >"$WORK/wrapper-run.log" 2>&1
@@ -209,6 +221,16 @@ grep -q "wrapper-harness-ok" "$WORK/wrapper-run.log" || fail "wrapper did not ru
 if grep -q "FARNA_CONTROL_AGENT_BUNDLE_TOKEN" "$WORK/wrapper/harness-env.txt"; then fail "wrapper leaked the bundle token to harness env"; fi
 if grep -q "FARNA_CONTROL_URL" "$WORK/wrapper/harness-env.txt"; then fail "wrapper leaked the control URL to harness env"; fi
 grep -q "OPENCODE_CONFIG=$WORK/wrapper/profile/opencode.jsonc" "$WORK/wrapper/harness-env.txt" || fail "wrapper did not point harness OPENCODE_CONFIG at generated profile"
+python3 - "$WORK/wrapper/harness-env.txt" "$PLUGIN_FILE" <<'PY'
+import json
+import pathlib
+import sys
+
+env = dict(line.split("=", 1) for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if "=" in line)
+config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+expected = [["file://" + sys.argv[2], {"tags": ["farna:run_id=smoke"]}]]
+assert config["plugin"] == expected, config
+PY
 
 # 6. wrapper digest tamper fails closed with a typed envelope, no harness run
 mkdir -p "$WORK/wrapper-tamper"

@@ -1,6 +1,6 @@
 # Agent trace reference
 
-> Last updated: 2026-12-31
+> Last updated: 2027-01-01
 >
 > Scope: the optional typed pointer a run keeps to the trace its agent harness wrote to the customer's own Langfuse instance. Decision record: `Repos/devtools/adr/080-agent-trace-reference.md` (ADR 080).
 
@@ -87,6 +87,8 @@ It returns `None` while the destination is off; a settings-read failure logs `sa
 - `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL`; the keys are sandbox-visible by design because the harness writes the trace with them.
 - a merged `OPENCODE_CONFIG_CONTENT` (`build_opencode_trace_config` in `core/opencode_trace_config.py`), applied after the egress-helper config so provider routing and the plugin both survive. The entry is `["@langfuse/opencode-observability-plugin", {"tags": [run_tag, node_tag, attempt_tag]}]`; existing keys and plugins are preserved and duplicates collapsed. Invalid existing JSON or a non-list `plugin` raises `OpenCodeTraceConfigError`, surfaced as `AgentTraceUnavailableError`.
 
+**Plugin resolution in the bundled runner.** The first-party runner image (`deploy/docker/runner-opencode.Dockerfile`) preinstalls the pinned plugin version (`LANGFUSE_OPENCODE_PLUGIN_VERSION`, currently `0.7.0`) into `/opt/farna-opencode-plugins` at build time with `--ignore-scripts`, and verifies the installed package version and `dist/index.js` at build time; no runtime npm install is needed. Before starting opencode, the runner wrapper (`core/bundled_runner/runner_wrapper.py`) rewrites the Langfuse plugin entries in `OPENCODE_CONFIG_CONTENT` — both the bare package spec and versioned `@langfuse/opencode-observability-plugin@<version>` spellings — to `file:///opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin/dist/index.js` when that file exists, preserving plugin options such as `tags` and unrelated plugin entries. When the preinstalled file is absent (for example a BYO or E2B image), the wrapper leaves the config unchanged and opencode resolves the package spec from npm as before; `OPENCODE_TRACE_PLUGIN_SPEC` in `core/opencode_trace_config.py` stays the package spec. Malformed `OPENCODE_CONFIG_CONTENT` is left unchanged by the rewrite.
+
 ### Trace-ref target on the Farna side
 
 `record_run_trace_refs` is called from the terminal finalize paths (`finalize_cost`, `salvage_cancelled_run_cost`, `_finalize_failed_run` in `core/cost_controller/finalize.py`). It resolves the target through `resolve_langfuse_target_for_org` (`core/trace_refs.py`), so the org `agent_trace` block is the source for host and project id. An explicitly stored block (enabled or disabled) is authoritative and never falls back to process environment; the `LANGFUSE_HOST` / `LANGFUSE_PROJECT_ID` env fallback (`resolve_langfuse_target`) applies only when no block was ever stored.
@@ -103,7 +105,8 @@ Recording is fail-open: it reads merged node telemetry (`agent_stdout` plus `att
 
 | Ticket | Limit / pending item |
 |---|---|
-| FAR-3802 | Verified against self-hosted Langfuse 4.108.0 and opencode 1.18.35 with plugin 0.7.0. OpenCode fetched the plugin from npm, honoured `OPENCODE_CONFIG_CONTENT` and loaded it. The plugin read `LANGFUSE_BASE_URL` (fallback `LANGFUSE_BASEURL`). All observations carried the exact tags `farna:run_id`, `farna:node_id`, `farna:attempt`, and `sessionId` equalled the opencode `sessionID` observed in the stream. The generation captured the prompt and the output including the model's reasoning ("thinking") block and `usage_details` with reasoning tokens; the plugin README and source confirm tool content is sent too. Remaining item: the Farna runner sandbox's ability to resolve the plugin (not preinstalled; no npm egress allowance found) is tracked as FAR-3807 and was not covered by the host verification. |
+| FAR-3802 | Verified against self-hosted Langfuse 4.108.0 and opencode 1.18.35 with plugin 0.7.0. OpenCode fetched the plugin from npm, honoured `OPENCODE_CONFIG_CONTENT` and loaded it. The plugin read `LANGFUSE_BASE_URL` (fallback `LANGFUSE_BASEURL`). All observations carried the exact tags `farna:run_id`, `farna:node_id`, `farna:attempt`, and `sessionId` equalled the opencode `sessionID` observed in the stream. The generation captured the prompt and the output including the model's reasoning ("thinking") block and `usage_details` with reasoning tokens; the plugin README and source confirm tool content is sent too. The host verification ran with npm access; the runner-sandbox resolution gap is addressed by FAR-3807 below. |
+| FAR-3807 | First-party runner image preinstalls plugin 0.7.0 at `/opt/farna-opencode-plugins` (`LANGFUSE_OPENCODE_PLUGIN_VERSION`) and the runner wrapper rewrites the trace plugin entry to its file URL when that file exists; BYO/E2B images without the preinstall keep package-spec resolution and still need npm access. Image smoke asserts the preinstalled file, installed version 0.7.0 and local module import, and that the wrapper emits the file URL. A live Farna end-to-end run with `agent_trace` enabled from the bundled runner was not run for this change. |
 | FAR-3803 | Confirmation read-back and sweep not built; `confirmed`, `pending`, `stale` and `absent` are reserved; no read credential exists. Read-back API finding: Langfuse 4.108 (events-only mode) returns 404 for the legacy `GET /api/public/traces` (list and by id: "This endpoint is not available on deployments running in Langfuse v4 events_only mode"). The v4 read API is `GET /api/public/v2/observations` (requires `fromStartTime`; the `sessionId` and `tags` filters were verified to return the trace's observations). FAR-3803 must target this v2 observations API, not the legacy traces endpoint. |
 | FAR-3804 | Settings UI not built; the block is configurable only through the settings API today. |
 | FAR-3805 | `farna:attempt` semantics decision and optional `farna:instance` tag (`farna:instance` not implemented). |
@@ -131,6 +134,8 @@ Paths are under `backend/src/farna/` unless noted.
 
 - `core/trace_refs.py`: contract, tags, link builder, status derivation, record/load.
 - `core/opencode_trace_config.py`: config merge, tags, capability check, `AgentTraceUnavailableError`.
+- `deploy/docker/runner-opencode.Dockerfile`: first-party runner image; preinstalls the pinned Langfuse trace plugin.
+- `core/bundled_runner/runner_wrapper.py`: runner bootstrap wrapper; resolves the trace plugin to the preinstalled file URL when present.
 - `core/pipeline_engine/node_sandbox_commands.py`: `_build_sandbox_envs`, `_resolve_agent_trace_payload`; callers in `core/pipeline_engine/sandbox_agent/execution.py` and `core/bundled_runner/runner_dispatch.py`.
 - `api/routes/observability.py`: settings API; `core/cost_controller/finalize.py`: ref persistence call sites.
 - `db/models/run_trace_ref.py`, `db/migrations/versions/0417_run_trace_refs.py`: table and migration; `api/routes/runs.py`, `api/mcp_tools/runs.py`: exposure.
