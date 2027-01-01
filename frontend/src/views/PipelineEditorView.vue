@@ -1703,6 +1703,24 @@
               </div>
             </dd>
           </div>
+          <NodeAgentVersionSection
+            v-if="selectedNodeData.node_type === 'sandbox_agent'"
+            :node-id="selectedNodeData.id"
+            :agent-id="selectedNodeData.agent_id ?? null"
+            :agent-version-id="selectedNodeData.agent_version_id ?? null"
+            :agents="agents"
+            :agent-catalog-loaded="agentCatalogLoaded"
+            :versions="selectedNodeAgentVersions"
+            :versions-loading="selectedNodeAgentVersionsLoading"
+            :versions-error="selectedNodeAgentVersionsError"
+            :read-only="graphReadOnly"
+            :pending-version-required="isAgentVersionPending(selectedNodeData)"
+            :validation-issues="graphValidationIssues"
+            :save-error="saveGraphError"
+            :run-error="runError"
+            @update:selection="setSelectedNodeAgentSelection"
+            @retry-versions="reloadSelectedNodeAgentVersions"
+          />
           <!-- Runner (sandbox_agent): template, command, env, context -->
           <NodeRunnerSection
             v-if="showNodeRunnerControl && (selectedNodeData.node_type === 'sandbox_agent' || selectedNodeData.node_type === 'composite')"
@@ -1717,6 +1735,8 @@
             :validation-issues="graphValidationIssues"
             :snapshot-pins="viewSnapshot?.environment_profile_pins_json ?? null"
             :profiles-error="environmentProfilesStore.error"
+            :show-agent-summary="selectedNodeData.node_type === 'sandbox_agent'"
+            :agent-label="selectedNodeAgentSummaryLabel"
             @update:environment-profile-id="setSelectedNodeEnvironmentProfile"
             @retry-profiles="retryEnvironmentProfiles"
           />
@@ -2538,7 +2558,15 @@ import PipelineGovernanceVisibility from '../components/pipeline/PipelineGoverna
 import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
 import PipelineQueuePriorityControl from '../components/pipeline/PipelineQueuePriorityControl.vue'
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
+import NodeAgentVersionSection from '../components/pipeline/NodeAgentVersionSection.vue'
 import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
+import {
+  isAgentVersionServerMessage,
+  messageNamesDifferentNode,
+  selectedVersionNumber,
+  type AgentSelectionUpdate,
+} from '../components/pipeline/nodeAgentVersion'
+import { useNodeAgentVersions } from '../components/pipeline/useNodeAgentVersions'
 import {
   type AgentRecord, type EditorEdge, type EditorNode, type PipelineRecord,
 } from './pipelineEditorTypes'
@@ -2700,6 +2728,43 @@ const {
   },
 })
 
+const selectedNodeAgentId = computed<string | null>(() => {
+  const node = selectedNodeData.value
+  if (!node || node.node_type !== 'sandbox_agent') return null
+  const raw = node.agent_id
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : null
+})
+const {
+  versions: selectedNodeAgentVersions,
+  loading: selectedNodeAgentVersionsLoading,
+  error: selectedNodeAgentVersionsError,
+  reload: reloadSelectedNodeAgentVersions,
+} = useNodeAgentVersions(selectedNodeAgentId)
+const selectedNodeAgent = computed(() => {
+  const agentId = selectedNodeAgentId.value
+  if (!agentId) return null
+  return agents.value.find((agent) => agent.id === agentId) ?? null
+})
+const selectedNodeAgentSummaryLabel = computed<string | null>(() => {
+  const node = selectedNodeData.value
+  if (!node || node.node_type !== 'sandbox_agent') return null
+  const agentId = selectedNodeAgentId.value
+  const agent = selectedNodeAgent.value
+  if (!agent) return agentId ? shortId(agentId) : null
+  const versionNo = selectedVersionNumber(selectedNodeAgentVersions.value, agent, node.agent_version_id)
+  if (versionNo !== null) {
+    return t('views.PipelineEditorView.node_agent_summary_label_versioned', {
+      agent: agent.name,
+      version: versionNo,
+    })
+  }
+  if (typeof node.agent_version_id === 'string' && node.agent_version_id.trim() !== '') {
+    return agent.name
+  }
+  return t('views.PipelineEditorView.node_agent_summary_label_unversioned', { agent: agent.name })
+})
 const showAgentPicker = ref(false)
 const showRevertDialog = ref(false)
 const showSaveAsComposite = ref(false)
@@ -2816,8 +2881,8 @@ const {
   openRunDialog,
   closeRunDialog,
   onRunDialogKeydown,
-  saveGraph,
-  triggerRun,
+  saveGraph: runFlowSaveGraph,
+  triggerRun: runFlowTriggerRun,
 } = usePipelineEditorRunFlow({
   pipelineId,
   pipeline,
@@ -3107,7 +3172,7 @@ const {
   edgeSaveError,
   onNodeClick,
   onEdgeClick,
-  saveEdgeConfig,
+  saveEdgeConfig: canvasSaveEdgeConfig,
   onPaneClick,
   onConnect,
 } = usePipelineEditorCanvasInteraction({
@@ -3139,6 +3204,41 @@ const {
   showSaveAsDropdown,
   loadGraph,
 })
+
+function pendingAgentVersionSaveMessage(): string | null {
+  const labels = pendingAgentVersionLabels()
+  if (labels.length === 0) return null
+  const message = t('views.PipelineEditorView.node_agent_version_required_save', {
+    nodes: labels.join(', '),
+  })
+  pendingAgentVersionSaveError.value = message
+  return message
+}
+
+async function saveGraph(): Promise<void> {
+  const pendingMessage = pendingAgentVersionSaveMessage()
+  if (pendingMessage) {
+    saveGraphError.value = pendingMessage
+    return
+  }
+  pendingAgentVersionSaveError.value = null
+  await runFlowSaveGraph()
+}
+
+async function triggerRun(): Promise<void> {
+  await runFlowTriggerRun()
+}
+
+async function saveEdgeConfig(): Promise<void> {
+  if (graphReadOnly.value) return
+  const pendingMessage = pendingAgentVersionSaveMessage()
+  if (pendingMessage) {
+    edgeSaveError.value = pendingMessage
+    return
+  }
+  pendingAgentVersionSaveError.value = null
+  await canvasSaveEdgeConfig()
+}
 
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
 
@@ -3536,6 +3636,31 @@ async function updateEnvironmentProfile(selected: unknown): Promise<void> {
 function setPipelineEnvironmentProfile(value: string | null) {
   if (pipeline.value) pipeline.value.environment_profile_id = value
 }
+const pendingAgentVersionNodes = ref<Record<string, boolean>>({})
+const pendingAgentVersionSaveError = ref<string | null>(null)
+function markAgentVersionPending(nodeId: string | null | undefined, pending: boolean): void {
+  if (!nodeId) return
+  const next = { ...pendingAgentVersionNodes.value }
+  if (pending) next[nodeId] = true
+  else delete next[nodeId]
+  pendingAgentVersionNodes.value = next
+}
+function isAgentVersionPending(node: EditorNode | null | undefined): boolean {
+  if (!node || node.node_type !== 'sandbox_agent') return false
+  if (typeof node.id !== 'string' || !node.id) return false
+  return Boolean(pendingAgentVersionNodes.value[node.id])
+}
+function pendingAgentVersionLabels(): string[] {
+  return rawNodes.value
+    .filter((node) => {
+      if (node.node_type !== 'sandbox_agent') return false
+      if (typeof node.id !== 'string' || !pendingAgentVersionNodes.value[node.id]) return false
+      const agentId = typeof node.agent_id === 'string' ? node.agent_id.trim() : ''
+      const versionId = typeof node.agent_version_id === 'string' ? node.agent_version_id.trim() : ''
+      return agentId.length > 0 && versionId.length === 0
+    })
+    .map((node) => node.label || shortId(node.id))
+}
 const pipelineDefaultEnvironmentProfileId = computed<string | null>(() => {
   if (isViewing.value) return viewSnapshot.value?.environment_profile_id ?? null
   return (pipeline.value as { environment_profile_id?: string | null } | null)?.environment_profile_id ?? null
@@ -3565,6 +3690,34 @@ function setSelectedNodeEnvironmentProfile(value: string | null) {
   graphValidationIssues.value = graphValidationIssues.value.filter((issue) => issue.node_id !== node.id)
   if (saveGraphError.value?.includes(node.id)) saveGraphError.value = null
   if (runError.value && isNodeRunnerServerMessage(runError.value)) {
+    runError.value = null
+    runErrorNeedsModelBackend.value = false
+  }
+}
+function setSelectedNodeAgentSelection(update: AgentSelectionUpdate) {
+  const node = selectedNodeData.value
+  if (!node || node.node_type !== 'sandbox_agent' || graphReadOnly.value) return
+  const agentId = typeof update.agentId === 'string' && update.agentId.trim() ? update.agentId.trim() : null
+  const versionId = typeof update.agentVersionId === 'string' && update.agentVersionId.trim()
+    ? update.agentVersionId.trim()
+    : null
+  node.agent_id = agentId
+  node.agent_version_id = versionId
+  markAgentVersionPending(node.id, update.pendingVersion)
+  if (pendingAgentVersionSaveError.value) {
+    const previousPendingError = pendingAgentVersionSaveError.value
+    if (saveGraphError.value === previousPendingError) saveGraphError.value = null
+    if (edgeSaveError.value === previousPendingError) edgeSaveError.value = null
+    pendingAgentVersionSaveError.value = null
+  }
+  if (!node.id) return
+  graphValidationIssues.value = graphValidationIssues.value.filter((issue) => issue.node_id !== node.id)
+  if (saveGraphError.value?.includes(node.id)) saveGraphError.value = null
+  if (
+    runError.value &&
+    (isAgentVersionServerMessage(runError.value) || isNodeRunnerServerMessage(runError.value)) &&
+    !messageNamesDifferentNode(runError.value, node.id)
+  ) {
     runError.value = null
     runErrorNeedsModelBackend.value = false
   }
