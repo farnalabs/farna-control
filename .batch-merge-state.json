@@ -1,5 +1,5 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "91513d4429d27ac46864c8b6d1a42d017b358d30",
   "batch_head_sha": "508719a80546a117c7434c9fd9020a183a8a9c42",
   "batch_id": "1798767815-7f70a21b",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2027-01-01T01:43:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "c38cc16f-df9e-47c5-b1de-2183fd61e871",
   "created_at": "2027-01-01T01:43:35Z",
-  "dispatched_at": null,
+  "dispatched_at": "2027-01-01T01:52:49Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -209,17 +208,8 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "pending_prs": [],
-  "phase": "preflight_failed",
-  "preflight_failures": [
-    {
-      "files": [
-        "core/guardrails/tool_event_ingest.py"
-      ],
-      "job": "lock_inventory",
-      "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: core/guardrails/tool_event_ingest.py"
-    }
-  ],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -233,25 +223,8 @@
     }
   ],
   "repair_commit": "508719a80546a117c7434c9fd9020a183a8a9c42",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "lock_inventory"
-        ],
-        "key": "preflight:lock_inventory",
-        "kind": "preflight",
-        "paths": [
-          "core/guardrails/tool_event_ingest.py"
-        ]
-      }
-    ],
-    "groups_done": [
-      "preflight:lock_inventory"
-    ],
-    "run_id": 0
-  },
-  "run_id": null,
-  "updated_at": "2027-01-01T01:52:41Z",
+  "run_id": 53072001236,
+  "updated_at": "2027-01-01T01:53:19Z",
+  "validation_pr_number": 5052,
   "version": 1
 }
