@@ -515,6 +515,11 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     env_vars: dict[str, str] | None = None
     context_files: dict[str, str] | None = None
     timeout_seconds: int | None = Field(default=None, ge=60, le=604800)
+    # FAR-3564: inline JSON Schema defining the node's input shape (API
+    # PipelineGraphNode twin). Declared here so the CLI does not reject a
+    # saved graph that carries it (extra="forbid") and so the mirror-field
+    # drift alarm in test_apply_models stays green.
+    input_schema_json: dict[str, Any] | None = None
     output_schema_json: dict[str, Any] | None = None
     # FAR-900: node-level schema translation profile (API PipelineGraphNode twin).
     # Absent/None = verbatim. Declared here so the CLI does not reject a saved

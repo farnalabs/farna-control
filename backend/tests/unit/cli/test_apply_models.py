@@ -689,6 +689,17 @@ class TestPipelineEntityContracts:
         api_fields = set(PipelineGraphNode.model_fields) - {"agent_id"}
         assert apply_fields == api_fields
 
+    def test_node_accepts_input_schema_json(self) -> None:
+        """FAR-3564: the apply node accepts ``input_schema_json`` like its API twin."""
+        node = ApplyGraphNode.model_validate(
+            {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "position": {"x": 0, "y": 0},
+                "input_schema_json": {"type": "object"},
+            }
+        )
+        assert node.input_schema_json == {"type": "object"}
+
     def test_node_type_vocabulary_mirrors_api_model(self) -> None:
         """Drift alarm: the apply ``node_type`` Literal must list exactly the
         API's members.
