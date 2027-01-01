@@ -61,6 +61,13 @@ def test_scope_of_returns_the_declared_scope() -> None:
     assert tenant_scope.scope_of("runs") is TenantScope.ORG_GLOBAL
 
 
+def test_tool_event_tables_are_declared_org_global() -> None:
+    """Migration 0413 tables declare an org_global scope with a written reason."""
+    for table in ("run_tool_events", "run_tool_event_streams"):
+        assert tenant_scope.scope_of(table) is TenantScope.ORG_GLOBAL
+        assert tenant_scope.justification_of(table)
+
+
 def test_registry_is_a_read_only_mapping() -> None:
     reg = tenant_scope.registry()
     assert reg["pipelines"].scope is TenantScope.TEAM
