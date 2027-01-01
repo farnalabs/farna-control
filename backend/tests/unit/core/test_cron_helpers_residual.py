@@ -2929,3 +2929,75 @@ async def test_run_poll_fire_foreign_snapshot_is_logged_and_skipped():
         )
     assert outcome == {"status": "skipped", "reason": "snapshot_pipeline_mismatch"}
     assert log_event.await_args.kwargs["result"] == "validation_failed"
+
+
+async def test_sweep_trace_refs_folds_counts_and_logs_transitions(caplog: pytest.LogCaptureFixture) -> None:
+    result = {
+        "orgs_checked": 1,
+        "orgs_skipped_no_read_key": 0,
+        "refs_checked": 2,
+        "confirmed": 1,
+        "pending": 0,
+        "absent": 1,
+        "stale": 0,
+        "unchanged": 0,
+        "transient_errors": 0,
+        "errors": 0,
+    }
+    factory = MagicMock()
+    summary: dict[str, Any] = {}
+    with (
+        patch.object(ch, "_open_system_factory", return_value=factory),
+        patch("farna.core.langfuse_readback.verify_trace_refs_sweep", new_callable=AsyncMock, return_value=result) as sweep,
+        caplog.at_level(logging.INFO, logger="farna.core.cron_helpers"),
+    ):
+        await ch._sweep_trace_refs(summary)
+    sweep.assert_awaited_once_with(factory)
+    assert summary["trace_refs_confirmed"] == 1
+    assert summary["trace_refs_refs_checked"] == 2
+    assert summary["trace_refs_orgs_checked"] == 1
+    assert any("dispatcher_reconcile.trace_refs_readback" in message for message in caplog.messages)
+
+
+async def test_sweep_trace_refs_quiet_when_nothing_changed(caplog: pytest.LogCaptureFixture) -> None:
+    result = {
+        "orgs_checked": 1,
+        "orgs_skipped_no_read_key": 0,
+        "refs_checked": 1,
+        "confirmed": 0,
+        "pending": 0,
+        "absent": 0,
+        "stale": 0,
+        "unchanged": 1,
+        "transient_errors": 0,
+        "errors": 0,
+    }
+    summary: dict[str, Any] = {}
+    with (
+        patch.object(ch, "_open_system_factory", return_value=MagicMock()),
+        patch("farna.core.langfuse_readback.verify_trace_refs_sweep", new_callable=AsyncMock, return_value=result),
+        caplog.at_level(logging.INFO, logger="farna.core.cron_helpers"),
+    ):
+        await ch._sweep_trace_refs(summary)
+    assert summary["trace_refs_unchanged"] == 1
+    assert not any("dispatcher_reconcile.trace_refs_readback" in message for message in caplog.messages)
+
+
+async def test_sweep_trace_refs_failure_is_swallowed(caplog: pytest.LogCaptureFixture) -> None:
+    summary: dict[str, Any] = {}
+    with (
+        patch.object(ch, "_open_system_factory", return_value=MagicMock()),
+        patch("farna.core.langfuse_readback.verify_trace_refs_sweep", new_callable=AsyncMock, side_effect=RuntimeError("boom")),
+        caplog.at_level(logging.WARNING, logger="farna.core.cron_helpers"),
+    ):
+        await ch._sweep_trace_refs(summary)
+    assert any("dispatcher_reconcile.trace_refs_readback_failed" in message for message in caplog.messages)
+
+
+async def test_sweep_trace_refs_reraises_cancellation() -> None:
+    with (
+        patch.object(ch, "_open_system_factory", return_value=MagicMock()),
+        patch("farna.core.langfuse_readback.verify_trace_refs_sweep", new_callable=AsyncMock, side_effect=asyncio.CancelledError),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await ch._sweep_trace_refs({})
