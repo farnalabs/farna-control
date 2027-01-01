@@ -2557,6 +2557,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "project_id": "contract-project",
             "has_public_key_ref": True,
             "has_secret_key_ref": True,
+            "has_read_public_key_ref": True,
+            "has_read_secret_key_ref": True,
         },
     },
     # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry

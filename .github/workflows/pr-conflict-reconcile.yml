@@ -1,4 +1,4 @@
-# PR Conflict Reconciler (FAR-805, FAR-3606)
+# PR Conflict Reconciler (FAR-805, FAR-3606, FAR-3825)
 #
 # WHY: When a PR becomes mergeable=CONFLICTING against a fast-moving main,
 # GitHub cannot build a merge commit, so NO pull_request workflows fire.
@@ -15,6 +15,38 @@
 # detection and Branch Fixer dispatch for conflicted PRs. The deterministic
 # lifecycle supervisor (FAR-3604/3605, built separately) is to stop dispatching
 # conflict fixes, leaving this workflow as the single dispatch path.
+#
+# OWNERSHIP SPLIT (FAR-3825) - defer a conflicting PR to Batch Merge ONLY when
+# it is APPROVED, has no label in HOLD_LABELS (currently manual-delivery), is
+# based directly on main, and is not itself the base branch of another open PR.
+# Do not widen that condition: Batch Merge excludes hold-labelled PRs and every
+# member of a stack (including a main-based stack root another open PR is based
+# on) when it is conflicting, so those cases must stay visible to this workflow.
+#   - APPROVED + CONFLICTING + main-base + no hold label + not a stack root:
+#     deferred to the Batch Merge conflict stage. Batch Merge selects approved
+#     PRs, merges them on a batch branch and resolves a conflict there (bounded
+#     attempts, then a drop notice). Dispatching here would duplicate that work:
+#     the fingerprint below varies with the tip of main, so such a PR was
+#     re-dispatched roughly hourly, and since FAR-3801 raised the Branch Fixer v3
+#     Conflict node budget to 3300s each duplicate attempt can burn about 50
+#     minutes.
+#   - Batch Merge deliberately unstacks a PR whose base branch head is already an
+#     ancestor of main (see _base_branch_is_main_based), and this workflow may
+#     dispatch that PR instead. That conservative overlap is accepted: it is a
+#     duplicate attempt, never a stranded PR.
+#   - All other conflicts, including approved stacked PRs, approved stack roots
+#     and approved PRs with a hold label, remain this workflow's: dispatch or
+#     notify as appropriate.
+#   - Not-yet-approved conflicts (reviewDecision CHANGES_REQUESTED /
+#     REVIEW_REQUIRED: Batch Merge will not select them because its selection
+#     requires APPROVED) are this workflow's, under a bounded per-PR cooldown
+#     (CONFLICT_DISPATCH_COOLDOWN_MINUTES): one Branch Fixer dispatch per PR
+#     head per cooldown window, recorded as an idempotent marker comment, so a
+#     PR that stays conflicted is not re-dispatched on every push to main. A new
+#     head SHA (the fixer or a human pushed) dispatches fresh immediately.
+#
+# The hourly cron is a bounded fallback, not a retry loop: with the cooldown a
+# stuck unapproved conflict costs at most one Branch Fixer attempt per window.
 #
 # Pattern: mirrors ci.yml notify-pr-failure job's webhook invocation for the Branch Fixer,
 # and the merge pipeline's cron/gh/jq conventions.
@@ -43,6 +75,15 @@ env:
   # commit history these workflows read; remove them then.
   BRANCH_FIXER_CANONICAL_COMMITTER: "Branch Fixer Bot"
   BRANCH_FIXER_LEGACY_COMMITTERS: "modulo-branch-fixer,Branch Fixer"
+  # FAR-3825: bounded per-PR conflict-dispatch cooldown, in minutes. The
+  # reconciler records a marker comment (head SHA + dispatch time) each time it
+  # dispatches the Branch Fixer for a conflict, and skips that PR for this window
+  # while the recorded head SHA is still the PR's head. 180m exceeds the Branch
+  # Fixer v3 Conflict node budget (3300s, FAR-3801) with room for the fix run to
+  # push (a push changes the head SHA, which dispatches fresh immediately), so a
+  # stuck conflict costs at most one fixer attempt per three hours instead of one
+  # per push to main.
+  CONFLICT_DISPATCH_COOLDOWN_MINUTES: "180"
 
 permissions:
   actions: write
@@ -99,7 +140,7 @@ jobs:
           # code instead of letting `set -e` fire.
           GH_RC=0
           gh pr list --repo farnalabs/farna-control --state open --limit 1000 \
-            --json number,headRefName,mergeable,isDraft,labels \
+            --json number,headRefName,baseRefName,mergeable,isDraft,labels,reviewDecision \
             > /tmp/open_prs.json 2>/tmp/gh_pr_list_stderr.txt || GH_RC=$?
 
           # Validate the API call succeeded (fail open loudly, FAR-528)
@@ -123,17 +164,62 @@ jobs:
             exit 0
           fi
 
-          # Split into: conflicting+not-draft+not-cant-autofix, then split by manual-delivery
-          # PRs WITHOUT manual-delivery → dispatch (cap 5, newest first)
-          # PRs WITH manual-delivery → notify (post comment + warning)
-          # PRs with cant-autofix → skip entirely
+          # Split conflicting non-draft PRs into four sets (FAR-3825):
+          #   DEFERRED → APPROVED + main base + no manual-delivery + not the base
+          #              of another open PR: the Batch Merge conflict stage can own
+          #              only these, so report them only. Batch Merge excludes
+          #              hold-labelled PRs, PRs based on another branch, and every
+          #              member of a stack (including a main-based stack root that
+          #              another open PR is based on) when it is conflicting.
+          #   NOT_DEFERRABLE → APPROVED + conflicting + non-draft but NOT
+          #              deferrable here (hold label, non-main base, or stack root):
+          #              reported separately; a non-held one still reaches DISPATCH.
+          #   DISPATCH → everything conflicting, non-draft, not cant-autofix,
+          #              not manual-delivery, and not deferrable (cap 5, newest first)
+          #   NOTIFY → manual-delivery conflicts that are not cant-autofix
+          #            (human path, regardless of review state)
+          # Drafts and PRs with cant-autofix → skip dispatch/notify.
 
-          DISPATCH=$(jq '[.[] |
-            select(.mergeable == "CONFLICTING") |
-            select(.isDraft == false) |
-            select([.labels // [] | .[].name] | index("cant-autofix") | not) |
-            select([.labels // [] | .[].name] | index("manual-delivery") | not)
-          ] | sort_by(-.number) | .[:5]' /tmp/open_prs.json)
+          DEFERRED=$(jq '
+            . as $all |
+            [ .[] |
+              select(.mergeable == "CONFLICTING") |
+              select(.isDraft == false) |
+              select(.reviewDecision == "APPROVED") |
+              select([.labels // [] | .[].name] | index("manual-delivery") | not) |
+              select(.baseRefName == "main") |
+              . as $pr |
+              select(([$all[] | select((.number != $pr.number) and (.baseRefName == $pr.headRefName))] | length) == 0)
+            ] | sort_by(-.number)' /tmp/open_prs.json)
+
+          NOT_DEFERRABLE=$(jq '
+            . as $all |
+            [ .[] |
+              select(.mergeable == "CONFLICTING") |
+              select(.isDraft == false) |
+              select(.reviewDecision == "APPROVED") |
+              . as $pr |
+              select(
+                ((($pr.baseRefName // "") != "main")
+                 or (([$pr.labels // [] | .[].name] | index("manual-delivery")) != null))
+                or (([$all[] | select((.number != $pr.number) and (.baseRefName == $pr.headRefName))] | length) > 0)
+              )
+            ] | sort_by(-.number)' /tmp/open_prs.json)
+
+          DISPATCH=$(jq '
+            . as $all |
+            [ .[] |
+              select(.mergeable == "CONFLICTING") |
+              select(.isDraft == false) |
+              select([.labels // [] | .[].name] | index("cant-autofix") | not) |
+              select([.labels // [] | .[].name] | index("manual-delivery") | not) |
+              . as $pr |
+              select(
+                (((($pr.reviewDecision == "APPROVED") and (($pr.baseRefName // "") == "main"))
+                  and (([$all[] | select((.number != $pr.number) and (.baseRefName == $pr.headRefName))] | length) == 0)))
+                | not
+              )
+            ] | sort_by(-.number) | .[:5]' /tmp/open_prs.json)
 
           NOTIFY=$(jq '[.[] |
             select(.mergeable == "CONFLICTING") |
@@ -142,9 +228,13 @@ jobs:
             select([.labels // [] | .[].name] | index("manual-delivery"))
           ] | sort_by(-.number)' /tmp/open_prs.json)
 
+          DEFERRED_COUNT=$(echo "$DEFERRED" | jq 'length')
+          NOT_DEFERRABLE_COUNT=$(echo "$NOT_DEFERRABLE" | jq 'length')
           DISPATCH_COUNT=$(echo "$DISPATCH" | jq 'length')
           NOTIFY_COUNT=$(echo "$NOTIFY" | jq 'length')
 
+          echo "deferred=$DEFERRED_COUNT"
+          echo "not_deferrable=$NOT_DEFERRABLE_COUNT"
           echo "dispatch=$DISPATCH_COUNT"
           echo "notify=$NOTIFY_COUNT"
           echo "api_failed=false" >> "${GITHUB_OUTPUT:-/dev/null}"
@@ -158,11 +248,33 @@ jobs:
             echo ""
             echo "| Category | Count |"
             echo "|----------|-------|"
-            echo "| Conflicted PRs (dispatch) | $DISPATCH_COUNT |"
-            echo "| Conflicted PRs (manual-delivery, notify only) | $NOTIFY_COUNT |"
+            echo "| Dispatched to Branch Fixer | $DISPATCH_COUNT |"
+            echo "| Notified (human — manual-delivery) | $NOTIFY_COUNT |"
+            echo "| Deferred to Batch Merge | $DEFERRED_COUNT |"
+            echo "| (breakdown) approved conflicts not deferrable here | $NOT_DEFERRABLE_COUNT |"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
+          if [ "$DEFERRED_COUNT" -gt 0 ]; then
+            {
+              echo "### Approved conflicts (owned by the Batch Merge conflict stage — NOT dispatched here):"
+              echo ""
+              echo "These PRs are APPROVED, based on main, carry no manual-delivery label and are not the base of another open PR: Batch Merge selects them and resolves the conflict on its batch branch, so the Branch Fixer is not dispatched for them from this workflow."
+              echo ""
+              echo "$DEFERRED" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"'
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$NOT_DEFERRABLE_COUNT" -gt 0 ]; then
+            {
+              echo "### Approved conflicts NOT deferrable to Batch Merge (hold label, non-main base, or stack root):"
+              echo ""
+              echo "Batch Merge cannot own these (it skips hold-labelled PRs and conflicting stack members, including a stack root another open PR is based on): the held ones go to the notify path and the rest to dispatch, except cant-autofix PRs which are skipped."
+              echo ""
+              echo "$NOT_DEFERRABLE" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"'
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ "$DISPATCH_COUNT" -gt 0 ]; then
             echo "### Dispatching Branch Fixer for:" >> "$GITHUB_STEP_SUMMARY"
             echo "$DISPATCH" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
@@ -171,7 +283,7 @@ jobs:
             echo "### Manual-delivery PRs (notify only):" >> "$GITHUB_STEP_SUMMARY"
             echo "$NOTIFY" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ "$DISPATCH_COUNT" -eq 0 ] && [ "$NOTIFY_COUNT" -eq 0 ]; then
+          if [ "$DEFERRED_COUNT" -eq 0 ] && [ "$NOT_DEFERRABLE_COUNT" -eq 0 ] && [ "$DISPATCH_COUNT" -eq 0 ] && [ "$NOTIFY_COUNT" -eq 0 ]; then
             echo "No conflicted PRs found." >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -196,6 +308,26 @@ jobs:
           SKIPPED=0
           FAILED=0
 
+          # FAR-3825: the bounded per-PR conflict-dispatch cooldown window, in
+          # seconds, from the workflow-level CONFLICT_DISPATCH_COOLDOWN_MINUTES.
+          # FAIL OPEN, LOUDLY: a missing or malformed value disables the cooldown
+          # (window 0) with a warning rather than blocking dispatch on a config
+          # typo; the enabled default lives in the workflow env. A leading zero is
+          # rejected too: bash arithmetic reads it as octal, so "090" would abort
+          # the step under `set -e` instead of being a plain minute count.
+          COOLDOWN_MINUTES="${CONFLICT_DISPATCH_COOLDOWN_MINUTES:-180}"
+          case "$COOLDOWN_MINUTES" in
+            ''|*[!0-9]*|0?*)
+              echo "::warning::CONFLICT_DISPATCH_COOLDOWN_MINUTES is not a whole number of minutes ('${COOLDOWN_MINUTES}'); proceeding without the per-PR conflict-dispatch cooldown so a bad value cannot block dispatch."
+              COOLDOWN_MINUTES=0
+              ;;
+            *) ;;
+          esac
+          COOLDOWN_SECONDS=$((COOLDOWN_MINUTES * 60))
+          # Prefix shared by the marker comment this step posts after a
+          # successful dispatch and the existence check below.
+          COOLDOWN_MARKER_PREFIX="<!-- pr-conflict-reconciler:dispatch-cooldown"
+
           # Tip of main, the volatile half of the dispatch fingerprint below.
           # The explicit REST path through the existing GH_TOKEN is the cheap
           # equivalent of `git ls-remote` (mirrors the /repos/... paths already
@@ -212,6 +344,7 @@ jobs:
           for i in $(seq 0 $((DISPATCH_COUNT - 1))); do
             PR_NUM=$(jq -r ".[$i].number" /tmp/dispatch_prs.json)
             BRANCH=$(jq -r ".[$i].headRefName" /tmp/dispatch_prs.json)
+            NOW_EPOCH=$(date +%s)
 
             # Dedup: check if the Branch Fixer was recently active on this PR.
             # The committer identity comes from the workflow-level env
@@ -244,7 +377,6 @@ jobs:
             fi
             if [ -n "$FIXER_DATE" ]; then
               FIXER_EPOCH=$(date -d "$FIXER_DATE" +%s 2>/dev/null || echo "0")
-              NOW_EPOCH=$(date +%s)
               AGE_MINUTES=$(( (NOW_EPOCH - FIXER_EPOCH) / 60 ))
               if [ "$AGE_MINUTES" -lt 30 ]; then
                 echo "Skipping PR #$PR_NUM (Branch Fixer committed ${AGE_MINUTES}m ago — within 30m recency window)"
@@ -288,6 +420,66 @@ jobs:
               ERR=$(head -c 300 /tmp/pr_head_sha_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
               echo "::warning::Could not resolve the head SHA for PR #$PR_NUM (rc=$SHA_RC) — dispatching without headSha, so this delivery will not coalesce.${ERR:+ gh api stderr: $ERR}"
               HEAD_SHA=""
+            fi
+
+            # FAR-3825: bounded per-PR cooldown. The fingerprint below varies with
+            # the tip of main, so without this a PR that stays conflicted was
+            # re-dispatched on every push to main (roughly hourly), and each
+            # Branch Fixer conflict attempt can now burn ~50 minutes. After a
+            # successful dispatch this step posts a marker comment recording the
+            # dispatched head SHA and the dispatch time; here that marker is read
+            # back and, while it names THIS head and is inside the cooldown
+            # window, the PR is skipped. A new head SHA (a push) has no matching
+            # marker and dispatches fresh immediately.
+            #
+            # FAIL OPEN, LOUDLY: a marker that cannot be read or parsed NEVER
+            # blocks the dispatch (a GET failure must not wedge conflict
+            # reconciliation the way FAR-528's silent skip did); it warns with
+            # this cycle's unknown cooldown state and dispatches as before. A
+            # marker timestamped in the future (clock skew or a forged comment)
+            # is ignored and warned about, so it can never suppress dispatch
+            # indefinitely.
+            if [ "$COOLDOWN_SECONDS" -gt 0 ] && [ -n "$HEAD_SHA" ]; then
+              COOLDOWN_READ_RC=0
+              COOLDOWN_ERR=$(mktemp)
+              COOLDOWN_COMMENTS=$(gh pr view "$PR_NUM" --repo farnalabs/farna-control --json comments 2>"$COOLDOWN_ERR") || COOLDOWN_READ_RC=$?
+              if [ "$COOLDOWN_READ_RC" -ne 0 ] || [ -z "$COOLDOWN_COMMENTS" ]; then
+                ERR=$(head -c 300 "$COOLDOWN_ERR" 2>/dev/null | tr '\n' ' ' || true)
+                echo "::warning::Could not read comments for PR #$PR_NUM (rc=${COOLDOWN_READ_RC}) to check the FAR-3825 dispatch-cooldown marker; dispatching without the cooldown guard rather than blocking dispatch.${ERR:+ gh pr view stderr: $ERR}"
+              else
+                COOLDOWN_EVAL=$(printf '%s' "$COOLDOWN_COMMENTS" | jq -r --arg sha "$HEAD_SHA" --arg prefix "${COOLDOWN_MARKER_PREFIX} " --argjson now "$NOW_EPOCH" '
+                  [ .comments[]
+                    | (.body // "")
+                    | select(contains($prefix))
+                    | capture("<!-- pr-conflict-reconciler:dispatch-cooldown head:(?<head>[0-9a-f]+) at:(?<at>[0-9]+) -->")
+                    | select(.head == $sha)
+                    | (.at | tonumber)
+                  ] as $ats
+                  | "\([$ats[] | select(. <= $now)] | max // 0) \([$ats[] | select(. > $now)] | length)"' 2>"$COOLDOWN_ERR") || COOLDOWN_READ_RC=$?
+                NEWEST_COOLDOWN_EPOCH=""
+                FUTURE_COOLDOWN_MARKERS=0
+                if [ "$COOLDOWN_READ_RC" -eq 0 ]; then
+                  read -r NEWEST_COOLDOWN_EPOCH FUTURE_COOLDOWN_MARKERS <<< "$COOLDOWN_EVAL" || true
+                fi
+                case "${FUTURE_COOLDOWN_MARKERS:-}" in
+                  ''|*[!0-9]*) FUTURE_COOLDOWN_MARKERS=0 ;;
+                  *) ;;
+                esac
+                if [ "$FUTURE_COOLDOWN_MARKERS" -gt 0 ]; then
+                  echo "::warning::PR #$PR_NUM: ignored ${FUTURE_COOLDOWN_MARKERS} future-dated FAR-3825 dispatch-cooldown marker(s) for head $HEAD_SHA (clock skew or forged); a future timestamp never suppresses dispatch."
+                fi
+                if [ "$COOLDOWN_READ_RC" -ne 0 ] || ! [[ "$NEWEST_COOLDOWN_EPOCH" =~ ^[0-9]+$ ]]; then
+                  ERR=$(head -c 300 "$COOLDOWN_ERR" 2>/dev/null | tr '\n' ' ' || true)
+                  echo "::warning::Could not evaluate the FAR-3825 dispatch-cooldown marker for PR #$PR_NUM (rc=${COOLDOWN_READ_RC}, value='${NEWEST_COOLDOWN_EPOCH}'); dispatching without the cooldown guard rather than blocking dispatch.${ERR:+ jq stderr: $ERR}"
+                elif [ "$NEWEST_COOLDOWN_EPOCH" -gt 0 ]; then
+                  COOLDOWN_AGE=$((NOW_EPOCH - NEWEST_COOLDOWN_EPOCH))
+                  if [ "$COOLDOWN_AGE" -lt "$COOLDOWN_SECONDS" ]; then
+                    echo "Skipping PR #$PR_NUM (FAR-3825 cooldown: a Branch Fixer conflict dispatch for head $HEAD_SHA was recorded $((COOLDOWN_AGE / 60))m ago, inside the ${COOLDOWN_MINUTES}m per-PR cooldown window)"
+                    SKIPPED=$((SKIPPED + 1))
+                    continue
+                  fi
+                fi
+              fi
             fi
 
             # Deterministic dedupe key for this conflict (mirrors ci.yml's
@@ -338,6 +530,25 @@ jobs:
             else
               DISPATCH_DELIVERED="true"
               DISPATCHED=$((DISPATCHED + 1))
+
+              # FAR-3825: record this dispatch as an idempotent marker comment
+              # (dispatched head SHA + dispatch time) so the cooldown check above
+              # can skip this exact head on later cycles. FAIL OPEN, LOUDLY: the
+              # dispatch has already happened, so a comment that cannot be posted
+              # never undoes or blocks it - it only means the next cycle has no
+              # cooldown record for this head and may re-dispatch it, which must
+              # be visible rather than silent.
+              COOLDOWN_MARKER="<!-- pr-conflict-reconciler:dispatch-cooldown head:${HEAD_SHA:-unknown} at:${NOW_EPOCH} -->"
+              COOLDOWN_BODY="${COOLDOWN_MARKER}
+            Branch Fixer dispatched to reconcile this PR's merge conflict with \`origin/main\` (head \`${HEAD_SHA:-unknown}\`). Run: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-farnalabs/farna-control}/actions/runs/${GITHUB_RUN_ID:-0}
+
+            The PR Conflict Reconciler will not re-dispatch the Branch Fixer for this PR head for ${COOLDOWN_MINUTES} minutes (FAR-3825)."
+              if gh pr comment "$PR_NUM" --repo farnalabs/farna-control --body "$COOLDOWN_BODY" > /dev/null 2>/tmp/dispatch_cooldown_marker_stderr.txt; then
+                echo "::notice::PR #$PR_NUM: recorded the FAR-3825 dispatch-cooldown marker for head ${HEAD_SHA:-unknown} (${COOLDOWN_MINUTES}m window)."
+              else
+                MARKER_COMMENT_ERR=$(head -c 300 /tmp/dispatch_cooldown_marker_stderr.txt 2>/dev/null | tr '\n' ' ' || true)
+                echo "::warning::PR #$PR_NUM: the Branch Fixer was dispatched, but the FAR-3825 dispatch-cooldown marker comment could not be posted${MARKER_COMMENT_ERR:+: $MARKER_COMMENT_ERR} — the next cycle has no cooldown record for this head and may re-dispatch it."
+              fi
             fi
 
             if [ "$DISPATCH_DELIVERED" = "false" ]; then

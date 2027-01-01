@@ -145,3 +145,75 @@ def test_edge_serialisation_round_trips_every_write_field() -> None:
 
     nodes = [{"id": str(node_id), "node_type": "agent", "agent_id": str(uuid.uuid4()), "position": {"x": 0, "y": 0}} for node_id in (source_id, target_id)]
     assert _validate_graph_update(nodes, serialized) is None
+
+
+def test_loop_edge_serialisation_round_trips_loop_fields() -> None:
+    """FAR-3651: an MCP graph read carries a loop edge's cap and exit target."""
+    source_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    exit_id = uuid.uuid4()
+    loop_edge = SimpleNamespace(
+        id=uuid.uuid4(),
+        source_node_id=source_id,
+        target_node_id=target_id,
+        edge_type="loop",
+        condition_expression=None,
+        hitl_review_config=None,
+        retry=None,
+        on_failure_target=None,
+        max_iterations=4,
+        default_target=str(exit_id),
+        source_port="out",
+        target_port="in",
+    )
+
+    serialized = _serialize_edges([loop_edge])
+
+    assert serialized[0]["edge_type"] == "loop"
+    assert serialized[0]["max_iterations"] == 4
+    assert serialized[0]["default_target"] == str(exit_id)
+    nodes = [{"id": str(node_id), "node_type": "agent", "agent_id": str(uuid.uuid4()), "position": {"x": 0, "y": 0}} for node_id in (source_id, target_id, exit_id)]
+    assert _validate_graph_update(nodes, serialized) is None
+
+
+def test_mcp_rejects_loop_edge_with_unknown_default_target() -> None:
+    source_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    exit_id = uuid.uuid4()
+    nodes = [{"id": str(node_id), "node_type": "agent", "agent_id": str(uuid.uuid4()), "position": {"x": 0, "y": 0}} for node_id in (source_id, target_id)]
+    edges = [
+        {
+            "source_node_id": str(source_id),
+            "target_node_id": str(target_id),
+            "edge_type": "loop",
+            "max_iterations": 2,
+            "default_target": str(exit_id),
+        }
+    ]
+
+    error = _validate_graph_update(nodes, edges)
+
+    assert error is not None
+    assert error["error"] == "validation_failed"
+    assert "default_target" in error["detail"]
+    assert str(exit_id) in error["detail"]
+
+
+def test_mcp_rejects_loop_edge_without_default_target() -> None:
+    source_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    nodes = [{"id": str(node_id), "node_type": "agent", "agent_id": str(uuid.uuid4()), "position": {"x": 0, "y": 0}} for node_id in (source_id, target_id)]
+    edges = [
+        {
+            "source_node_id": str(source_id),
+            "target_node_id": str(target_id),
+            "edge_type": "loop",
+            "max_iterations": 2,
+        }
+    ]
+
+    error = _validate_graph_update(nodes, edges)
+
+    assert error is not None
+    assert error["error"] == "validation_failed"
+    assert "requires default_target" in error["detail"]

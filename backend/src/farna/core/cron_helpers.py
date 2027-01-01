@@ -11585,6 +11585,22 @@ async def _sweep_agent_bundle_grants(summary: dict[str, Any]) -> None:
         _log.warning("dispatcher_reconcile.agent_bundle_grant_sweep_failed", exc_info=True)
 
 
+async def _sweep_trace_refs(summary: dict[str, Any]) -> None:
+    """Best-effort Langfuse read-back sweep for reserved trace-ref statuses."""
+    try:
+        from farna.core.langfuse_readback import verify_trace_refs_sweep
+
+        result = await verify_trace_refs_sweep(_open_system_factory())
+        for key, value in result.items():
+            summary[f"trace_refs_{key}"] = value
+        if result.get("confirmed") or result.get("absent") or result.get("stale") or result.get("errors"):
+            _log.info("dispatcher_reconcile.trace_refs_readback", extra=result)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("dispatcher_reconcile.trace_refs_readback_failed", exc_info=True)
+
+
 async def _sweep_rollback_thresholds(summary: dict[str, Any]) -> None:
     """Best-effort rollback-threshold evaluation sweep.
 
@@ -11754,6 +11770,7 @@ async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates
     await _sweep_audit_chain_continuity(redis_client, summary)
     await _sweep_run_api_keys(summary)
     await _sweep_agent_bundle_grants(summary)
+    await _sweep_trace_refs(summary)
     await _sweep_tool_event_streams(summary)
     await _sweep_rollback_thresholds(summary)
     await _sweep_runner_dispatch_markers(summary)

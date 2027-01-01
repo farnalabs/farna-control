@@ -1703,6 +1703,24 @@
               </div>
             </dd>
           </div>
+          <NodeAgentVersionSection
+            v-if="selectedNodeData.node_type === 'sandbox_agent'"
+            :node-id="selectedNodeData.id"
+            :agent-id="selectedNodeData.agent_id ?? null"
+            :agent-version-id="selectedNodeData.agent_version_id ?? null"
+            :agents="agents"
+            :agent-catalog-loaded="agentCatalogLoaded"
+            :versions="selectedNodeAgentVersions"
+            :versions-loading="selectedNodeAgentVersionsLoading"
+            :versions-error="selectedNodeAgentVersionsError"
+            :read-only="graphReadOnly"
+            :pending-version-required="isAgentVersionPending(selectedNodeData)"
+            :validation-issues="graphValidationIssues"
+            :save-error="saveGraphError"
+            :run-error="runError"
+            @update:selection="setSelectedNodeAgentSelection"
+            @retry-versions="reloadSelectedNodeAgentVersions"
+          />
           <!-- Runner (sandbox_agent): template, command, env, context -->
           <NodeRunnerSection
             v-if="showNodeRunnerControl && (selectedNodeData.node_type === 'sandbox_agent' || selectedNodeData.node_type === 'composite')"
@@ -1717,6 +1735,8 @@
             :validation-issues="graphValidationIssues"
             :snapshot-pins="viewSnapshot?.environment_profile_pins_json ?? null"
             :profiles-error="environmentProfilesStore.error"
+            :show-agent-summary="selectedNodeData.node_type === 'sandbox_agent'"
+            :agent-label="selectedNodeAgentSummaryLabel"
             @update:environment-profile-id="setSelectedNodeEnvironmentProfile"
             @retry-profiles="retryEnvironmentProfiles"
           />
@@ -2538,7 +2558,9 @@ import PipelineGovernanceVisibility from '../components/pipeline/PipelineGoverna
 import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
 import PipelineQueuePriorityControl from '../components/pipeline/PipelineQueuePriorityControl.vue'
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
+import NodeAgentVersionSection from '../components/pipeline/NodeAgentVersionSection.vue'
 import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
+import { usePipelineEditorAgentVersion } from '../composables/usePipelineEditorAgentVersion'
 import {
   type AgentRecord, type EditorEdge, type EditorNode, type PipelineRecord,
 } from './pipelineEditorTypes'
@@ -2816,8 +2838,8 @@ const {
   openRunDialog,
   closeRunDialog,
   onRunDialogKeydown,
-  saveGraph,
-  triggerRun,
+  saveGraph: runFlowSaveGraph,
+  triggerRun: runFlowTriggerRun,
 } = usePipelineEditorRunFlow({
   pipelineId,
   pipeline,
@@ -3107,7 +3129,7 @@ const {
   edgeSaveError,
   onNodeClick,
   onEdgeClick,
-  saveEdgeConfig,
+  saveEdgeConfig: canvasSaveEdgeConfig,
   onPaneClick,
   onConnect,
 } = usePipelineEditorCanvasInteraction({
@@ -3138,6 +3160,36 @@ const {
   },
   showSaveAsDropdown,
   loadGraph,
+})
+
+const {
+  selectedNodeAgentVersions,
+  selectedNodeAgentVersionsLoading,
+  selectedNodeAgentVersionsError,
+  reloadSelectedNodeAgentVersions,
+  selectedNodeAgentSummaryLabel,
+  isAgentVersionPending,
+  setSelectedNodeAgentSelection,
+  saveGraph,
+  triggerRun,
+  saveEdgeConfig,
+} = usePipelineEditorAgentVersion({
+  pipeline,
+  agents,
+  rawNodes,
+  selectedNodeData,
+  graphReadOnly,
+  canRunPipeline,
+  canEditGraph,
+  isViewing: () => isViewing.value,
+  graphValidationIssues,
+  saveGraphError,
+  edgeSaveError,
+  runError,
+  runErrorNeedsModelBackend,
+  saveGraphImpl: runFlowSaveGraph,
+  triggerRunImpl: runFlowTriggerRun,
+  saveEdgeConfigImpl: canvasSaveEdgeConfig,
 })
 
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')

@@ -113,10 +113,11 @@ class ModelResponseObserver:
 
 
 class ModelCallRecorder:
-    def __init__(self, *, run_id: str, org_id: str | None, node_id: str | None) -> None:
+    def __init__(self, *, run_id: str, org_id: str | None, node_id: str | None, endpoint_profile: str | None = None) -> None:
         self._run_id = run_id
         self._org_id = org_id
         self._node_id = node_id
+        self._endpoint_profile = endpoint_profile
         self._call_id = uuid.uuid4().hex
         self._started_at = datetime.now(UTC)
         self._started = time.monotonic()
@@ -164,6 +165,8 @@ class ModelCallRecorder:
         }
         if self._node_id:
             payload["node_id"] = self._node_id
+        if self._endpoint_profile:
+            payload["endpoint_profile"] = self._endpoint_profile
         if self._observer is not None:
             payload.update(self._observer.tokens)
             if self._observer.served_model_id is not None:

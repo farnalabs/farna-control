@@ -12,7 +12,6 @@ to a database server (the alignment tests use a throwaway SQLite file).
 import asyncio
 import logging
 import uuid
-from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,22 +33,6 @@ from tests.unit.api.mock_session import configure_rls_preamble
 # helper replaces the seam with an AsyncMock (FAR-3349 tests exercise the real
 # wiring against a SQLite database).
 _REAL_ALIGNMENT_REPORT = main._alignment_report
-
-
-@pytest.fixture(autouse=True)
-def _restore_root_logging() -> Iterator[None]:
-    from farna.core.logging_config import ErrorTrackingLogHandler
-
-    root = logging.getLogger()
-    handlers = list(root.handlers)
-    level = root.level
-    yield
-    for handler in list(root.handlers):
-        root.removeHandler(handler)
-    for handler in handlers:
-        root.addHandler(handler)
-    root.setLevel(level)
-    ErrorTrackingLogHandler._last_write_time.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -610,6 +610,8 @@ async def test_saved_edge_rows_are_mapped_to_the_validator_shape() -> None:
         edge.hitl_review_config = None
         edge.retry = None
         edge.on_failure_target = None
+        edge.max_iterations = None
+        edge.default_target = None
         edge.source_port = source_port
         edge.target_port = target_port
         return edge
@@ -636,6 +638,8 @@ async def test_saved_edge_rows_are_mapped_to_the_validator_shape() -> None:
             "hitl_review_config": None,
             "retry": None,
             "on_failure_target": None,
+            "max_iterations": None,
+            "default_target": None,
             "source_port": "out",
             "target_port": "in",
         },
@@ -647,6 +651,8 @@ async def test_saved_edge_rows_are_mapped_to_the_validator_shape() -> None:
             "hitl_review_config": None,
             "retry": None,
             "on_failure_target": None,
+            "max_iterations": None,
+            "default_target": None,
             "source_port": "out",
             "target_port": "in",
         },
