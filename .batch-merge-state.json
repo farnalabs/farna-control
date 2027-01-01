@@ -146,6 +146,67 @@
       "title": "feat: FAR-3806 - build/runs"
     }
   ],
+  "failed_at": "2027-01-01T12:23:33Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 164542152872,
+      "name": "Validation: frontend unit (shard 2/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164542153054,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164542153076,
+      "name": "Validation: frontend unit (shard 1/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164542153122,
+      "name": "Validation: frontend unit parity (4 workers)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164548665154,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 164542152872,
+        "name": "Validation: frontend unit (shard 2/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164542153054,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164542153076,
+        "name": "Validation: frontend unit (shard 1/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164542153122,
+        "name": "Validation: frontend unit parity (4 workers)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164548665154,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 53135774456
+  },
   "included": [
     {
       "head_ref": "dist/far-3529-pipeline-picker",
@@ -207,10 +268,11 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 53135774456,
-  "updated_at": "2027-01-01T12:04:10Z",
+  "updated_at": "2027-01-01T12:23:33Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5072,
   "version": 1
 }
