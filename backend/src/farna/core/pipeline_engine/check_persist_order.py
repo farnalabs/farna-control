@@ -326,10 +326,11 @@ def _compute_check_result(
     on_check_result: Callable[[CheckDefDTO, EngineCheckResult], None] | None,
     resolved_judge: Any = _UNRESOLVED,
     changed_set: Any = None,
+    resolved_target: Any = _UNRESOLVED,
 ) -> EngineCheckResult:
     """Phase 1 — compute the check result (never raises ``CheckBlockedError``)."""
     judge = resolve_model_judge(check_def) if resolved_judge is _UNRESOLVED else resolved_judge
-    check_target = resolve_check_target(check_def)
+    check_target = resolve_check_target(check_def) if resolved_target is _UNRESOLVED else resolved_target
     check_result = engine.evaluate_result(
         check_target,
         check_def,  # type: ignore[arg-type]  # CheckDefDTO duck-types CheckDefinition
@@ -352,6 +353,7 @@ async def _compute_check_result_async(
     judge: Any,
     on_check_result: Callable[[CheckDefDTO, EngineCheckResult], None] | None,
     changed_set: Any = None,
+    resolved_target: Any = _UNRESOLVED,
 ) -> EngineCheckResult:
     """Phase 1 for an async-capable judge — awaited on the caller's own loop.
 
@@ -359,7 +361,7 @@ async def _compute_check_result_async(
     an async judge needs no sync bridge and no worker thread. A judge without
     ``ajudge`` never reaches here (the loop keeps the sync path).
     """
-    check_target = resolve_check_target(check_def)
+    check_target = resolve_check_target(check_def) if resolved_target is _UNRESOLVED else resolved_target
     check_result = await engine.evaluate_result_async(
         check_target,
         check_def,  # type: ignore[arg-type]  # CheckDefDTO duck-types CheckDefinition
@@ -639,6 +641,7 @@ async def _compute_check_outcome(
     resolve_model_judge: Callable[[CheckDefDTO], ModelJudgeCallable | None],
     on_check_result: Callable[[CheckDefDTO, EngineCheckResult], None] | None,
     changed_set: Any = None,
+    resolved_target: Any = _UNRESOLVED,
 ) -> EngineCheckResult:
     resolved_judge = resolve_model_judge(check_def)
     if hasattr(resolved_judge, "ajudge"):
@@ -650,6 +653,7 @@ async def _compute_check_outcome(
             judge=resolved_judge,
             on_check_result=on_check_result,
             changed_set=changed_set,
+            resolved_target=resolved_target,
         )
     return _compute_check_result(
         check_def,
@@ -660,6 +664,7 @@ async def _compute_check_outcome(
         on_check_result=on_check_result,
         resolved_judge=resolved_judge,
         changed_set=changed_set,
+        resolved_target=resolved_target,
     )
 
 
@@ -817,9 +822,10 @@ async def run_checks_persist_before_decide(
 
         diff_policy_context: DiffPolicyCheckContext | None = None
         changed_set: Any = None
+        resolved_target: Any = _UNRESOLVED
         if str(check_def.check_type) == "diff_policy":
-            diff_policy_output = resolve_check_target(check_def)
-            diff_policy_context = await changed_set_resolver(check_def, diff_policy_output)
+            resolved_target = resolve_check_target(check_def)
+            diff_policy_context = await changed_set_resolver(check_def, resolved_target)
             changed_set = diff_policy_context.resolved if diff_policy_context is not None else None
 
         check_result = await _compute_check_outcome(
@@ -830,6 +836,7 @@ async def run_checks_persist_before_decide(
             resolve_model_judge=resolve_model_judge,
             on_check_result=on_check_result,
             changed_set=changed_set,
+            resolved_target=resolved_target,
         )
         results[check_def.name] = check_result
 

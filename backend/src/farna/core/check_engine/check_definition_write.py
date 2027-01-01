@@ -191,8 +191,13 @@ def validate_diff_policy_request(
 ) -> None:
     if check_type != "diff_policy":
         return
+    if config_json is not None and not isinstance(config_json, dict):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"diff_policy config must be an object, got {type(config_json).__name__}",
+        )
     try:
-        DiffPolicyConfig.from_mapping(config_json if isinstance(config_json, dict) else {})
+        DiffPolicyConfig.from_mapping(config_json if config_json is not None else {})
     except DiffPolicyConfigError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

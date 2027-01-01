@@ -1109,6 +1109,42 @@ async def test_check_loop_fails_closed_when_no_changed_set_is_available(monkeypa
     assert not evidence_rows
 
 
+async def test_check_loop_resolves_the_check_target_once_for_diff_policy(monkeypatch: Any) -> None:
+    session = _recording_session()
+    monkeypatch.setattr(check_persist_order, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(check_persist_order, "set_rls_execution_context", AsyncMock())
+
+    async def _resolver(_check_def: CheckDefDTO, _output: Any) -> DiffPolicyCheckContext | None:
+        return await build_diff_policy_check_context(
+            output={"changed_files": ["src/a.py"]},
+            observation_payload=None,
+            owner_team_id=OWNER,
+            hub=None,
+        )
+
+    check_def = _diff_policy_def()
+    targets = iter([{"changed_files": ["src/a.py"]}])
+
+    def _resolve(_def: CheckDefDTO) -> Any:
+        try:
+            return next(targets)
+        except StopIteration:
+            raise AssertionError("resolve_check_target called more than once") from None
+
+    results = await run_checks_persist_before_decide(
+        check_defs=[check_def],
+        resolve_check_target=_resolve,
+        resolve_model_judge=lambda _def: None,
+        run_id=uuid.uuid4(),
+        org_id=check_def.org_id,
+        session_factory=_factory(session),
+        node_id=check_def.node_id,
+        resolve_changed_set=_resolver,
+    )
+
+    assert results["diff-policy-check"].passed is True
+
+
 async def test_check_loop_uses_the_default_resolver_when_none_is_injected(monkeypatch: Any) -> None:
     session = _recording_session()
     monkeypatch.setattr(check_persist_order, "set_rls_org", AsyncMock())

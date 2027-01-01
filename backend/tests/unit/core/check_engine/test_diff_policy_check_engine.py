@@ -196,3 +196,23 @@ class TestDiffPolicyWriteValidation:
         from farna.core.check_engine.check_definition_write import validate_diff_policy_request
 
         assert validate_diff_policy_request(check_type="diff_policy", config_json=None) is None
+
+    def test_unknown_config_keys_are_rejected_with_422(self) -> None:
+        from fastapi import HTTPException
+
+        from farna.core.check_engine.check_definition_write import validate_diff_policy_request
+
+        with pytest.raises(HTTPException) as exc_info:
+            validate_diff_policy_request(check_type="diff_policy", config_json={"forbiden": ["infra/**"]})
+        assert exc_info.value.status_code == 422
+        assert "unknown key" in str(exc_info.value.detail)
+
+    def test_non_object_config_is_rejected_with_422(self) -> None:
+        from fastapi import HTTPException
+
+        from farna.core.check_engine.check_definition_write import validate_diff_policy_request
+
+        with pytest.raises(HTTPException) as exc_info:
+            validate_diff_policy_request(check_type="diff_policy", config_json=["allow"])
+        assert exc_info.value.status_code == 422
+        assert "must be an object" in str(exc_info.value.detail)

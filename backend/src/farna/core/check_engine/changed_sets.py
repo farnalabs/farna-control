@@ -233,6 +233,9 @@ def resolve_changed_set(
     return ResolvedChangedSet(observed=observed, reported=reported, evaluated=evaluated)
 
 
+DIFF_POLICY_CONFIG_KEYS: Final[frozenset[str]] = frozenset({"allow", "deny", "forbidden", "flag_agent_config", "agent_config_is_violation"})
+
+
 @dataclass(frozen=True, slots=True)
 class DiffPolicyConfig:
     """A declarative ``diff_policy`` over the resolved changed set.
@@ -262,6 +265,11 @@ class DiffPolicyConfig:
         Raises :class:`DiffPolicyConfigError` on any malformed value so a bad
         definition fails closed instead of silently checking nothing.
         """
+        if not isinstance(config, Mapping):
+            raise DiffPolicyConfigError(f"diff_policy config must be an object, got {type(config).__name__}")
+        unknown = sorted(set(config) - DIFF_POLICY_CONFIG_KEYS)
+        if unknown:
+            raise DiffPolicyConfigError(f"diff_policy config has unknown key(s): {', '.join(str(key) for key in unknown)}")
 
         def _globs(key: str) -> tuple[str, ...]:
             raw = config.get(key, ())

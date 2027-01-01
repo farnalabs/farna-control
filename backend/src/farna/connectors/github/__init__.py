@@ -1591,7 +1591,7 @@ class GitHubConnector(ConnectorBase):
         owner_repo: str,
         commit_sha: str,
         resource: str,
-    ) -> tuple[dict[str, str], bool, httpx.Response]:
+    ) -> tuple[dict[str, tuple[str, str]], bool, httpx.Response]:
         commit_r = await self._call_api("GET", f"/repos/{owner_repo}/git/commits/{commit_sha}")
         commit_body = self._parse_json_object(commit_r)
         tree = commit_body.get("tree")
@@ -1609,7 +1609,7 @@ class GitHubConnector(ConnectorBase):
             entries = []
         if not isinstance(entries, list):
             raise ValueError(f"GitHub {resource} tree response 'tree' is not a list")
-        paths: dict[str, str] = {}
+        paths: dict[str, tuple[str, str]] = {}
         for entry in entries:
             if not isinstance(entry, dict):
                 raise ValueError(f"GitHub {resource} tree entry is not an object")
@@ -1622,7 +1622,10 @@ class GitHubConnector(ConnectorBase):
             sha = entry.get("sha")
             if not isinstance(sha, str) or not sha:
                 raise ValueError(f"GitHub {resource} tree entry has no sha")
-            paths[path] = sha
+            mode = entry.get("mode")
+            if mode is not None and not isinstance(mode, str):
+                raise ValueError(f"GitHub {resource} tree entry has an invalid mode")
+            paths[path] = (mode or "", sha)
         return paths, tree_body.get("truncated") is True, tree_r
 
     async def _query_compare_files(self, q: ConnectorQuery) -> ConnectorResult:

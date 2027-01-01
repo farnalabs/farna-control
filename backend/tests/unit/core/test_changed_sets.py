@@ -240,6 +240,16 @@ def test_config_rejects_non_string_glob_entry() -> None:
         DiffPolicyConfig.from_mapping({"forbidden": ["ok/**", 7]})
 
 
+def test_config_rejects_unknown_keys() -> None:
+    with pytest.raises(DiffPolicyConfigError, match="unknown key"):
+        DiffPolicyConfig.from_mapping({"forbiden": ["infra/**"], "deny_paths": ["**/*.secret"]})
+
+
+def test_config_rejects_non_mapping_input() -> None:
+    with pytest.raises(DiffPolicyConfigError, match="must be an object"):
+        DiffPolicyConfig.from_mapping(["allow"])
+
+
 # ---------------------------------------------------------------------------
 # DiffPolicy evaluation
 # ---------------------------------------------------------------------------

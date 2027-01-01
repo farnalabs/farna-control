@@ -74,7 +74,7 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 
 ## Behaviors
 
-- [x] Six check types: `model_judge` (LLM-as-judge via ModelBackendHub),
+- [x] Seven check types: `model_judge` (LLM-as-judge via ModelBackendHub),
       `regex` (pattern match against an output field), `json_schema` (validate
       output against JSON Schema), `custom_function` (user-defined function or
       a shipped built-in deterministic operator resolved by name, such as
