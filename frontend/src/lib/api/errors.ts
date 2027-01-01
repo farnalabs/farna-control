@@ -59,7 +59,11 @@ function throwErrorResult(result: { data?: unknown; error?: unknown; response?: 
       const detail = typeof result.error === 'object' && result.error !== null && 'detail' in result.error
         ? (result.error as { detail?: unknown }).detail
         : undefined
-      throw { status: 503, detail: typeof detail === 'string' ? detail : 'Service unavailable' }
+      const message = typeof detail === 'string' ? detail : 'Service unavailable'
+      const failure = new Error(message) as Error & { status: number; detail: string }
+      failure.status = 503
+      failure.detail = message
+      throw failure
     }
     return throwOnError(result)
   }

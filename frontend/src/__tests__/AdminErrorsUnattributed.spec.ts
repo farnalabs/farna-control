@@ -131,6 +131,15 @@ function answerWith(handler: (path: string, init?: Record<string, unknown>) => u
   })
 }
 
+async function rejectionOf(promise: Promise<unknown>): Promise<Error & { status?: number; detail?: string }> {
+  try {
+    await promise
+  } catch (error) {
+    return error as Error & { status?: number; detail?: string }
+  }
+  throw new Error('expected the promise to reject')
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   setActivePinia(createPinia())
@@ -250,15 +259,27 @@ describe('unattributed error API helpers (FAR-3815)', () => {
 
   it('maps a 503 without a string detail to a Service unavailable error carrying the status', async () => {
     answerWith(() => ({ data: undefined, error: { title: 'down' }, response: { status: 503 } }))
-    await expect(fetchInstanceErrorGroups({ scope: 'unattributed' })).rejects.toEqual({ status: 503, detail: 'Service unavailable' })
+    const failure = await rejectionOf(fetchInstanceErrorGroups({ scope: 'unattributed' }))
+    expect(failure.message).toBe('Service unavailable')
+    expect(failure.status).toBe(503)
+    expect(failure.detail).toBe('Service unavailable')
   })
 
   it('maps a 503 with a non-string detail or string payload to a Service unavailable error', async () => {
     answerWith(() => ({ data: undefined, error: { detail: 123 }, response: { status: 503 } }))
-    await expect(fetchInstanceErrorGroups({ scope: 'unattributed' })).rejects.toEqual({ status: 503, detail: 'Service unavailable' })
+    const first = await rejectionOf(fetchInstanceErrorGroups({ scope: 'unattributed' }))
+    expect(first.message).toBe('Service unavailable')
 
     answerWith(() => ({ data: undefined, error: 'plain failure', response: { status: 503 } }))
-    await expect(fetchInstanceErrorGroups({ scope: 'unattributed' })).rejects.toEqual({ status: 503, detail: 'Service unavailable' })
+    const second = await rejectionOf(fetchInstanceErrorGroups({ scope: 'unattributed' }))
+    expect(second.message).toBe('Service unavailable')
+  })
+
+  it('keeps the backend detail on a 503 that names the missing system database role', async () => {
+    answerWith(() => UNCONFIGURED_503)
+    const failure = await rejectionOf(fetchInstanceErrorGroups({ scope: 'unattributed' }))
+    expect(failure.detail).toBe('System database role is not configured; unattributed error reads unavailable.')
+    expect(isUnconfiguredSystemDatabaseError(failure)).toBe(true)
   })
 
   it('keeps the standard thrown error for a non-503 failure with a response', async () => {
