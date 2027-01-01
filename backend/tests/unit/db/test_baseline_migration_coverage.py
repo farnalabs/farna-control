@@ -96,6 +96,8 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "typed_judge_backends",
         "run_trace_refs",
         "guardrail_evasion_measurements",
+        "run_tool_events",
+        "run_tool_event_streams",
     }
 )
 

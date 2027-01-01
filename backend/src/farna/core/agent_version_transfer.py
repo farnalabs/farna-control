@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +26,7 @@ from farna.core.agent_composition import (
     AGENT_KINDS,
     CAPABILITY_RE,
     HARNESS_TARGETS,
+    MAX_EXTENDS_DEPTH,
     AgentCompositionError,
     AgentVersionInput,
     FileOperation,
@@ -60,7 +61,10 @@ from farna.db.models.snippet import Snippet, SnippetVersion
 
 __all__ = [
     "AgentVersionImportPlan",
+    "PlannedParentVersion",
     "apply_agent_version_plan",
+    "collect_imported_agent_slugs",
+    "derive_imported_agent_slug",
     "ensure_imported_agent_slug",
     "export_agent_version_fields",
     "is_versioned_agent_entry",
@@ -103,6 +107,32 @@ class AgentVersionImportPlan:
     mcp_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     secret_ref_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     is_executable: bool | None = None
+    effective_harness: str | None = None
+    effective_model_class: str | None = None
+    snippet_inputs: Mapping[str, SnippetVersionInput] = field(default_factory=dict)
+    composition_ancestors: Mapping[str, AgentVersionInput] = field(default_factory=dict)
+    parent_snippet_inputs: Mapping[str, SnippetVersionInput] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PlannedParentVersion:
+    version_id: uuid.UUID
+    agent_id: uuid.UUID
+    slug: str
+    version_no: int
+    kind: str
+    published: bool
+    effective_harness: str | None
+    effective_model_class: str | None
+    parent_version_id: uuid.UUID | None
+    version_fields: Mapping[str, Any]
+    snippet_rows: tuple[dict[str, Any], ...]
+    snippet_inputs: Mapping[str, SnippetVersionInput]
+    file_rows: tuple[dict[str, Any], ...]
+    mcp_rows: tuple[dict[str, Any], ...]
+    secret_rows: tuple[dict[str, Any], ...]
+    composition_ancestors: Mapping[str, AgentVersionInput]
+    parent_snippet_inputs: Mapping[str, SnippetVersionInput]
 
 
 def is_versioned_agent_entry(ad: Mapping[str, Any]) -> bool:
@@ -180,12 +210,7 @@ def _parse_parent_version_id(value: Any, agent_name: str) -> uuid.UUID:
         raise ValueError(f"Agent '{agent_name}' parent_version_id must be a UUID") from None
 
 
-async def _parent_version_id_from_extends(
-    session: AsyncSession,
-    org_id: uuid.UUID,
-    agent_name: str,
-    raw_extends: Any,
-) -> uuid.UUID:
+def _parse_extends_target(agent_name: str, raw_extends: Any) -> tuple[str, int]:
     if not isinstance(raw_extends, Mapping):
         raise ValueError(f"Agent '{agent_name}' extends must be an object with agent and version")
     unknown = set(raw_extends) - {"agent", "version"}
@@ -199,6 +224,38 @@ async def _parent_version_id_from_extends(
     except AgentCompositionError as exc:
         raise ValueError(f"Agent '{agent_name}' extends parent slug is invalid: {exc.detail}") from None
     parent_version_no = _positive_int(raw_extends.get("version"), field_name="extends version", agent_name=agent_name)
+    return parent_slug, parent_version_no
+
+
+def _planned_parent_by_id(
+    planned_parents: Mapping[tuple[str, int], PlannedParentVersion] | None,
+    parent_version_id: uuid.UUID | None,
+) -> PlannedParentVersion | None:
+    if not planned_parents or parent_version_id is None:
+        return None
+    for planned in planned_parents.values():
+        if planned.version_id == parent_version_id:
+            return planned
+    return None
+
+
+def _validated_planned_parent_id(planned: PlannedParentVersion, *, kind: str) -> uuid.UUID:
+    if not planned.published:
+        raise ValueError("agent_version_unpublished: parent_version_id must reference a published agent version")
+    if planned.kind != kind:
+        raise ValueError("agent_kind_mismatch: parent version has a different kind")
+    if len(planned.composition_ancestors) + 1 > MAX_EXTENDS_DEPTH:
+        raise ValueError("agent_parent_depth_exceeded: extends chain exceeds the depth cap")
+    return planned.version_id
+
+
+async def _parent_version_id_from_extends(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent_name: str,
+    raw_extends: Any,
+) -> uuid.UUID:
+    parent_slug, parent_version_no = _parse_extends_target(agent_name, raw_extends)
     parent_agent_id = (
         await session.execute(
             select(Agent.id).where(
@@ -231,13 +288,22 @@ async def _resolve_parent_version_id(
     ad: Mapping[str, Any],
     *,
     kind: str,
+    planned_parents: Mapping[tuple[str, int], PlannedParentVersion] | None = None,
 ) -> uuid.UUID | None:
     raw_extends = ad.get("extends")
     raw_parent = ad.get("parent_version_id")
     if raw_extends is not None:
+        if planned_parents:
+            parent_slug, parent_version_no = _parse_extends_target(agent_name, raw_extends)
+            planned = planned_parents.get((parent_slug, parent_version_no))
+            if planned is not None:
+                return _validated_planned_parent_id(planned, kind=kind)
         parent_id = await _parent_version_id_from_extends(session, org_id, agent_name, raw_extends)
     elif raw_parent is not None:
         parent_id = _parse_parent_version_id(raw_parent, agent_name)
+        planned = _planned_parent_by_id(planned_parents, parent_id)
+        if planned is not None:
+            return _validated_planned_parent_id(planned, kind=kind)
     else:
         return None
     return await avs._validate_parent_chain(
@@ -253,9 +319,13 @@ async def _effective_parent_model_fields(
     session: AsyncSession,
     org_id: uuid.UUID,
     parent_version_id: uuid.UUID | None,
+    planned_parents: Mapping[tuple[str, int], PlannedParentVersion] | None = None,
 ) -> tuple[str | None, str | None]:
     if parent_version_id is None:
         return None, None
+    planned = _planned_parent_by_id(planned_parents, parent_version_id)
+    if planned is not None:
+        return planned.effective_harness, planned.effective_model_class
     parent_row = await get_agent_version(session, parent_version_id, org_id=org_id)
     if parent_row is None:
         raise ValueError(f"parent_version_id '{parent_version_id}' does not resolve to an agent version in this organisation")
@@ -954,13 +1024,45 @@ def _validation_version_input(
     )
 
 
+async def _planned_parent_composition_context(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    planned: PlannedParentVersion,
+) -> tuple[dict[str, AgentVersionInput], dict[str, SnippetVersionInput]]:
+    servers = await _load_mcp_servers_for_validation(session, org_id, planned.slug, list(planned.mcp_rows))
+    parent_input = AgentVersionInput(
+        id=str(planned.version_id),
+        agent_id=str(planned.agent_id),
+        organisation_id=str(org_id),
+        version_no=planned.version_no,
+        status="published",
+        kind=planned.kind,
+        parent_version_id=str(planned.parent_version_id) if planned.parent_version_id is not None else None,
+        harness=planned.effective_harness,
+        model_class=planned.effective_model_class,
+        snippets=_composition_snippet_ops(list(planned.snippet_rows)),
+        files=_composition_file_ops(list(planned.file_rows)),
+        mcp_servers=tuple(_composition_mcp_operations(list(planned.mcp_rows), servers)),
+        secret_refs=_composition_secret_ops(list(planned.secret_rows)),
+        permissions=_field_permissions(planned.version_fields),
+        required_environment_capabilities=tuple(str(item) for item in planned.version_fields.get("required_environment_capabilities") or ()),
+    )
+    ancestors = {**dict(planned.composition_ancestors), parent_input.id: parent_input}
+    snippets = {**dict(planned.parent_snippet_inputs), **dict(planned.snippet_inputs)}
+    return ancestors, snippets
+
+
 async def _parent_composition_context(
     session: AsyncSession,
     org_id: uuid.UUID,
     parent_version_id: uuid.UUID | None,
+    planned_parents: Mapping[tuple[str, int], PlannedParentVersion] | None = None,
 ) -> tuple[dict[str, AgentVersionInput], dict[str, SnippetVersionInput]]:
     if parent_version_id is None:
         return {}, {}
+    planned = _planned_parent_by_id(planned_parents, parent_version_id)
+    if planned is not None:
+        return await _planned_parent_composition_context(session, org_id, planned)
     parent_row = await get_agent_version(session, parent_version_id, org_id=org_id)
     if parent_row is None:
         raise ValueError(f"parent_version_id '{parent_version_id}' does not resolve to an agent version in this organisation")
@@ -985,14 +1087,18 @@ async def _validate_composition_contract(
     file_rows: list[dict[str, Any]],
     mcp_rows: list[dict[str, Any]],
     secret_rows: list[dict[str, Any]],
-) -> None:
+    *,
+    planned_parents: Mapping[tuple[str, int], PlannedParentVersion] | None = None,
+    snippet_inputs: Mapping[str, SnippetVersionInput] | None = None,
+) -> tuple[dict[str, AgentVersionInput], dict[str, SnippetVersionInput]]:
     """Validate the resolved-composition contract exactly as publish would."""
-    snippet_inputs = _composition_snippet_inputs(agent_name, snippet_rows, snippet_state)
+    if snippet_inputs is None:
+        snippet_inputs = _composition_snippet_inputs(agent_name, snippet_rows, snippet_state)
     servers = await _load_mcp_servers_for_validation(session, org_id, agent_name, mcp_rows)
     mcp_ops = _composition_mcp_operations(mcp_rows, servers)
     parent_version_id = fields.get("parent_version_id")
     parent_id = parent_version_id if isinstance(parent_version_id, uuid.UUID) else None
-    ancestors, parent_snippets = await _parent_composition_context(session, org_id, parent_id)
+    ancestors, parent_snippets = await _parent_composition_context(session, org_id, parent_id, planned_parents)
     validation_version = _validation_version_input(
         org_id,
         version_no,
@@ -1007,6 +1113,7 @@ async def _validate_composition_contract(
         resolve_composition(validation_version, ancestors, snippets={**parent_snippets, **snippet_inputs})
     except AgentCompositionError as exc:
         raise ValueError(f"Agent '{agent_name}' composition is invalid: {exc.code}: {exc.detail}") from None
+    return ancestors, parent_snippets
 
 
 def _snippet_definitions_have_secret_refs(raw_definitions: Any) -> bool:
@@ -1090,6 +1197,7 @@ async def plan_agent_version_import(
     created_by: uuid.UUID | None,
     resolved_agent_fields: Mapping[str, Any] | None = None,
     secret_use_allowed: bool = False,
+    planned_parents: Mapping[tuple[str, int], PlannedParentVersion] | None = None,
 ) -> AgentVersionImportPlan | None:
     """Validate one agent entry and return its write-ready version plan.
 
@@ -1112,10 +1220,10 @@ async def plan_agent_version_import(
         raise ValueError(f"Agent '{agent_name}' declares an invalid agent_version_source")
     publish = _plan_publish_flag(ad, kind, agent_name)
     fields = _validated_version_fields(ad, agent_name=agent_name, kind=kind, resolved_agent_fields=resolved_agent_fields)
-    parent_version_id = await _resolve_parent_version_id(session, org_id, agent_name, ad, kind=kind)
+    parent_version_id = await _resolve_parent_version_id(session, org_id, agent_name, ad, kind=kind, planned_parents=planned_parents)
     fields["parent_version_id"] = parent_version_id
-    inherited_harness, inherited_model_class = await _effective_parent_model_fields(session, org_id, parent_version_id)
-    effective_fields = {
+    inherited_harness, inherited_model_class = await _effective_parent_model_fields(session, org_id, parent_version_id, planned_parents)
+    effective_fields: dict[str, Any] = {
         "harness": fields.get("harness") if fields.get("harness") is not None else inherited_harness,
         "model_class": fields.get("model_class") if fields.get("model_class") is not None else inherited_model_class,
         "parent_version_id": parent_version_id,
@@ -1138,7 +1246,8 @@ async def plan_agent_version_import(
         "harness": effective_fields["harness"],
         "model_class": effective_fields["model_class"],
     }
-    await _validate_composition_contract(
+    snippet_inputs = _composition_snippet_inputs(agent_name, snippet_rows, snippet_state)
+    composition_ancestors, parent_snippet_inputs = await _validate_composition_contract(
         session,
         org_id,
         agent_name,
@@ -1149,6 +1258,8 @@ async def plan_agent_version_import(
         file_rows,
         mcp_rows,
         secret_rows,
+        planned_parents=planned_parents,
+        snippet_inputs=snippet_inputs,
     )
     return AgentVersionImportPlan(
         version_no=version_no,
@@ -1163,7 +1274,55 @@ async def plan_agent_version_import(
         mcp_rows=tuple(mcp_rows),
         secret_ref_rows=tuple(secret_rows),
         is_executable=is_executable,
+        effective_harness=effective_fields["harness"],
+        effective_model_class=effective_fields["model_class"],
+        snippet_inputs=snippet_inputs,
+        composition_ancestors=composition_ancestors,
+        parent_snippet_inputs=parent_snippet_inputs,
     )
+
+
+async def collect_imported_agent_slugs(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    exclude_agent_id: uuid.UUID | None = None,
+) -> set[str]:
+    """Return the slugs already assigned to live agents in ``org_id``."""
+    stmt = select(Agent.slug).where(
+        Agent.organisation_id == org_id,
+        Agent.slug.is_not(None),
+    )
+    if exclude_agent_id is not None:
+        stmt = stmt.where(Agent.id != exclude_agent_id)
+    return {str(slug) for slug in (await session.execute(stmt)).scalars().all()}
+
+
+def derive_imported_agent_slug(agent_name: str, declared_slug: Any, taken_slugs: Collection[str]) -> str:
+    """Return the org-unique slug an imported agent is assigned.
+
+    Shared by :func:`ensure_imported_agent_slug` (the write path) and library
+    preflight's planned-parent resolution so both agree on the slug an install
+    will actually assign, including the ``-2``/``-3`` org-collision suffix.
+    """
+    slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in agent_name.lower()).strip("-")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    slug = slug[:64].strip("-") or "agent"
+    chosen = slug
+    if isinstance(declared_slug, str) and declared_slug:
+        with contextlib.suppress(AgentCompositionError):
+            chosen = validate_identifier(declared_slug, "agent slug")
+    if chosen in taken_slugs:
+        suffix = 2
+        while True:
+            stem = chosen[: 64 - len(str(suffix)) - 1].rstrip("-")
+            trial = f"{stem}-{suffix}"
+            if trial not in taken_slugs:
+                chosen = trial
+                break
+            suffix += 1
+    return chosen
 
 
 async def ensure_imported_agent_slug(
@@ -1173,39 +1332,12 @@ async def ensure_imported_agent_slug(
     declared_slug: Any,
 ) -> str:
     """Assign a valid, org-unique slug to an imported agent before publishing."""
-    base = str(getattr(agent, "name", "") or "")
-    slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in base.lower()).strip("-")
-    while "--" in slug:
-        slug = slug.replace("--", "-")
-    slug = slug[:64].strip("-") or "agent"
-    candidates: list[str] = []
-    if isinstance(declared_slug, str) and declared_slug:
-        with contextlib.suppress(AgentCompositionError):
-            candidates.append(validate_identifier(declared_slug, "agent slug"))
-    candidates.append(slug)
-    existing = set(
-        (
-            await session.execute(
-                select(Agent.slug).where(
-                    Agent.organisation_id == org_id,
-                    Agent.slug.is_not(None),
-                    Agent.id != getattr(agent, "id", None),
-                )
-            )
-        )
-        .scalars()
-        .all()
+    taken = await collect_imported_agent_slugs(
+        session,
+        org_id,
+        exclude_agent_id=getattr(agent, "id", None),
     )
-    chosen = candidates[0]
-    if chosen in existing:
-        suffix = 2
-        while True:
-            stem = chosen[: 64 - len(str(suffix)) - 1].rstrip("-")
-            trial = f"{stem}-{suffix}"
-            if trial not in existing:
-                chosen = trial
-                break
-            suffix += 1
+    chosen = derive_imported_agent_slug(str(getattr(agent, "name", "") or ""), declared_slug, taken)
     agent.slug = chosen
     await session.flush()
     return chosen

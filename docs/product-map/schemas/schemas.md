@@ -5,7 +5,7 @@ adr: []
 code:
   - backend/src/farna/api/routes/schemas.py
   - backend/src/farna/api/routes/parameter_schemas.py
-  - backend/src/farna/db/migrations/versions/0419_definition_workspace_scope.py
+  - backend/src/farna/db/migrations/versions/0420_definition_workspace_scope.py
   - backend/src/farna/core/schema_registry
 unit-tests:
   - backend/tests/unit/api/test_schemas_endpoint.py

@@ -11708,6 +11708,38 @@ async def _sweep_budget_reservations(summary: dict[str, Any]) -> None:
         _log.warning("dispatcher_reconcile.budget_reservation_sweep_failed", exc_info=True)
 
 
+async def _sweep_tool_event_streams(summary: dict[str, Any]) -> None:
+    """Best-effort periodic absence sweep for reported tool-event streams."""
+    try:
+        from farna.core.guardrails.tool_event_ingest import sweep_tool_event_stream_absence
+
+        result = await sweep_tool_event_stream_absence(_open_system_factory(), engine=_get_engine())
+        summary["tool_event_streams_scanned"] = result.get("scanned", 0)
+        summary["tool_event_streams_marked_unavailable"] = result.get("marked", 0)
+        summary["tool_event_streams_notified"] = result.get("notified", 0)
+        summary["tool_event_streams_notify_failed"] = result.get("notify_failed", 0)
+        summary["tool_event_streams_errors"] = result.get("errors", 0)
+        if result.get("marked") or result.get("errors"):
+            _log.info(
+                "dispatcher_reconcile.tool_event_stream_sweep",
+                extra={
+                    "scanned": result.get("scanned", 0),
+                    "marked": result.get("marked", 0),
+                    "notified": result.get("notified", 0),
+                    "errors": result.get("errors", 0),
+                },
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        summary["tool_event_streams_scanned"] = 0
+        summary["tool_event_streams_marked_unavailable"] = 0
+        summary["tool_event_streams_notified"] = 0
+        summary["tool_event_streams_notify_failed"] = 0
+        summary["tool_event_streams_errors"] = 1
+        _log.warning("dispatcher_reconcile.tool_event_stream_sweep_failed", exc_info=True)
+
+
 async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates each arm
     redis_client: AsyncRedis, summary: dict[str, Any]
 ) -> None:
@@ -11721,6 +11753,7 @@ async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates
     await _sweep_audit_chain_continuity(redis_client, summary)
     await _sweep_run_api_keys(summary)
     await _sweep_agent_bundle_grants(summary)
+    await _sweep_tool_event_streams(summary)
     await _sweep_rollback_thresholds(summary)
     await _sweep_runner_dispatch_markers(summary)
     await _sweep_schema_enforcement_facts(summary)

@@ -25,7 +25,7 @@ BLOCKING_INDEX_ACCEPTANCES: dict[str, str] = {
     "0413_workspaces": "the single-transaction migration cannot build concurrently; pipelines is small and the new index backs the explicit workspace foreign key",
     "0414_pipeline_run_queue_priority": "the single-transaction migration cannot build concurrently; the atomic same-name replacement of the reconcile candidate-page index rebuilds one bounded index on runs",
     "0416_run_budget_reservations_terminal_prune_index": "the single-transaction migration cannot build concurrently; the partial terminal-state prune index is bounded by the 90-day retention window and the single-transaction build matches the house pattern",
-    "0419_definition_workspace_scope": "the single-transaction migration cannot build concurrently; the definition tables are small, the four workspace_id indexes back the containment foreign key, and the two ix_*_owner_team_id indexes back the team-owner foreign keys",
+    "0420_definition_workspace_scope": "the single-transaction migration cannot build concurrently; the definition tables are small, the four workspace_id indexes back the containment foreign key, and the two ix_*_owner_team_id indexes back the team-owner foreign keys",
 }
 
 

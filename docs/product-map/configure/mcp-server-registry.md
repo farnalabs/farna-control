@@ -9,7 +9,7 @@ code:
   - backend/src/farna/db/models/mcp_server.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
   - backend/src/farna/db/migrations/versions/0351_baseline_rls.py
-  - backend/src/farna/db/migrations/versions/0419_definition_workspace_scope.py
+  - backend/src/farna/db/migrations/versions/0420_definition_workspace_scope.py
   - backend/src/farna/auth/permissions.py
   - backend/src/farna/auth/secret_storage.py
   - backend/src/farna/api/team_scope.py
@@ -56,7 +56,7 @@ S2 (tool-definition pinning).
       is stamped as `owner_account_id`, and the model enforces the transport /
       approval-status / visibility vocabulary plus `owner_team_id NOT NULL`
       whenever `visibility = 'team'` (`db/models/mcp_server.py`,
-      `0350_baseline_schema.py`, `0419_definition_workspace_scope.py`).
+      `0350_baseline_schema.py`, `0420_definition_workspace_scope.py`).
       <!-- behaviour: mcp-server-registry-02 | tests: backend/tests/unit/api/routes/test_far1692_registry_routes.py::test_create_mcp_server_rejects_out_of_shape_requests, backend/tests/unit/api/routes/test_far1692_registry_routes.py::test_create_mcp_server_applies_defaults_and_stamps_owner -->
 - [x] A supplied credential is encrypted at rest with Fernet through the shared
       `encrypt_stored_secret` helper and is never returned: the response carries

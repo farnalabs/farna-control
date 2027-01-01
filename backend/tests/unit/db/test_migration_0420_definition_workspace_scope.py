@@ -1,4 +1,4 @@
-"""Migration 0419 scopes the definition item slice to workspaces, expand-only (FAR-3679)."""
+"""Migration 0420 scopes the definition item slice to workspaces, expand-only (FAR-3679)."""
 
 from __future__ import annotations
 
@@ -22,13 +22,13 @@ from sqlalchemy.engine import make_url
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0419_definition_workspace_scope.py"
-_PG_URL_ENV = "FARNA_0419_TEST_PG_URL"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0420_definition_workspace_scope.py"
+_PG_URL_ENV = "FARNA_0420_TEST_PG_URL"
 _TABLES = ("external_agents", "mcp_servers", "parameter_schemas", "composite_templates")
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0419_definition_workspace_scope", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0420_definition_workspace_scope", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -38,15 +38,15 @@ def _load_migration() -> ModuleType:
 
 
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0419_definition_workspace_scope"
+    assert assert_single_linear_head(script_directory()) == "0420_definition_workspace_scope"
     assert not classify_file(_MIGRATION_PATH)
 
 
 def test_migration_adds_workspace_and_visibility_columns_and_verifies() -> None:
     source = _MIGRATION_PATH.read_text(encoding="utf-8")
     module = _load_migration()
-    assert module.revision == "0419_definition_workspace_scope"
-    assert module.down_revision == "0418_guardrail_evasion_measurements"
+    assert module.revision == "0420_definition_workspace_scope"
+    assert module.down_revision == "0419_tool_event_ingest"
     assert module._WORKSPACE_TABLES == _TABLES
     assert module._NEW_VISIBILITY_TABLES == ("parameter_schemas", "composite_templates")
     assert "'Default', 'Default workspace', 'org'" in source
@@ -296,7 +296,7 @@ def pg_url() -> Iterator[str]:
 def engine(pg_url: str) -> Iterator[sa.Engine]:
     base_url = make_url(pg_url)
     admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
-    database = f"m0419_{uuid.uuid4().hex[:12]}"
+    database = f"m0420_{uuid.uuid4().hex[:12]}"
     with admin.connect() as conn:
         conn.exec_driver_sql(f'CREATE DATABASE "{database}"')
     test_engine = sa.create_engine(base_url.set(database=database))
@@ -380,7 +380,7 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
     }
     with engine.begin() as conn:
         conn.exec_driver_sql(_PRE_0419_DDL)
-        migrate_owner = f"m0419_owner_{uuid.uuid4().hex[:10]}"
+        migrate_owner = f"m0420_owner_{uuid.uuid4().hex[:10]}"
         conn.exec_driver_sql(f'CREATE ROLE "{migrate_owner}" NOSUPERUSER NOLOGIN BYPASSRLS')
         for table in module._FORCE_RLS_TABLES:
             conn.exec_driver_sql(f'ALTER TABLE public.{table} OWNER TO "{migrate_owner}"')
@@ -441,8 +441,8 @@ def test_upgrade_works_under_non_bypass_owner_role(pg_url: str) -> None:
     module = _load_migration()
     base_url = make_url(pg_url)
     admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
-    database = f"m0419_owner_{uuid.uuid4().hex[:12]}"
-    role = f"m0419_owner_{uuid.uuid4().hex[:10]}"
+    database = f"m0420_owner_{uuid.uuid4().hex[:12]}"
+    role = f"m0420_owner_{uuid.uuid4().hex[:10]}"
     test_engine: sa.Engine | None = None
     with admin.connect() as conn:
         conn.exec_driver_sql(f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER NOBYPASSRLS')
@@ -505,9 +505,9 @@ def test_upgrade_rejects_non_superuser_owner_split_with_clear_precondition(pg_ur
     module = _load_migration()
     base_url = make_url(pg_url)
     admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
-    database = f"m0419_split_{uuid.uuid4().hex[:12]}"
-    owner_role = f"m0419_app_{uuid.uuid4().hex[:10]}"
-    split_role = f"m0419_migrate_{uuid.uuid4().hex[:10]}"
+    database = f"m0420_split_{uuid.uuid4().hex[:12]}"
+    owner_role = f"m0420_app_{uuid.uuid4().hex[:10]}"
+    split_role = f"m0420_migrate_{uuid.uuid4().hex[:10]}"
     owner_engine: sa.Engine | None = None
     with admin.connect() as conn:
         conn.exec_driver_sql(f"CREATE ROLE \"{owner_role}\" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'pw'")
