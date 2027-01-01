@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "91513d4429d27ac46864c8b6d1a42d017b358d30",
-  "batch_head_sha": "3cfd4abed89f5ff86615fe308b1a26796b3a2d66",
+  "batch_head_sha": "71d408b082817fbab3e52670bbc2a93ef3ba68fa",
   "batch_id": "1798767815-7f70a21b",
   "branch": "batch/1798767815-7f70a21b",
   "checkpointed_at": "2027-01-01T01:43:49Z",
@@ -165,13 +165,7 @@
       ],
       "number": 5005,
       "title": "feat(FAR-2086): authenticated tool-event ingest on the run-scoped credential (reported provenance)"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3797-api-error-guard",
       "head_sha": "07c14676dd8bb92700897f3b85c985a0724407dc",
@@ -211,8 +205,22 @@
       "title": "fix(FAR-2874, FAR-2877): retire purchase-side delayed start and document zero-value fulfilment"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "core/guardrails/tool_event_ingest.py"
+      ],
+      "job": "lock_inventory",
+      "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: core/guardrails/tool_event_ingest.py"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2027-01-01T01:47:37Z",
+  "updated_at": "2027-01-01T01:48:38Z",
   "version": 1
 }
