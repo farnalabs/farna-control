@@ -123,6 +123,7 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
         "core/cost_controller/__init__.py",
         "core/cost_controller/finalize.py",
         "core/cron_helpers.py",
+        "core/guardrails/tool_event_ingest.py",
         "core/hitl_manager/__init__.py",
         "core/lifecycle_map/service.py",
         "core/mcp_setup_handoff/__init__.py",

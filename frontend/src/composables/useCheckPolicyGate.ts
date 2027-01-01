@@ -160,14 +160,27 @@ export function useCheckPolicyGate({
       disabled_at?: string | null
     } | null = null
     try {
-      const res = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
+      const { data, error, response } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
         params: { path: { check_id: checkId } },
       })
       // openapi-fetch resolves non-2xx as { data: undefined, error } — it never
       // throws, so the envelope error (404 etc.) must be handled here, not in a catch.
-      gate = res.data ?? null
-    } catch {
-      // Network-level failure only — treat as "no gate known".
+      if (error) {
+        const status = response?.status ?? (error as { status?: number }).status
+        if (status !== 404) {
+          console.warn(
+            '[check-policy-gate] could not load the policy gate; treating it as no gate known',
+            formatApiError(error),
+          )
+        }
+      } else {
+        gate = data ?? null
+      }
+    } catch (err) {
+      console.warn(
+        '[check-policy-gate] could not load the policy gate; treating it as no gate known',
+        formatApiError(err),
+      )
       gate = null
     }
     if (gate && typeof gate.action === 'string' && isKnownPolicyGateAction(gate.action)) {

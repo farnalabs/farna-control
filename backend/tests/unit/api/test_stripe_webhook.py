@@ -29,6 +29,7 @@ from farna.core.license import (
     parse_and_verify,
     set_public_key,
 )
+from farna.core.license_signing import _add_months
 from farna.core.registry.crypto import generate_keypair
 from farna.core.stripe_fulfilment import FulfilmentInProgressError, LicenceNotDeliveredError, _processed_event_ids
 from farna.settings import Settings, get_settings
@@ -425,7 +426,7 @@ class TestWebhookDisabled:
 
 
 # ---------------------------------------------------------------------------
-# FAR-2146 — the customer-chosen licence start
+# FAR-2874 — a first purchase always starts at the payment instant
 # ---------------------------------------------------------------------------
 
 
@@ -438,7 +439,7 @@ def _invoice_event_with_starts_at(
     """An ``invoice.paid`` event carrying ``starts_at`` where Stripe would put it.
 
     Stripe exposes metadata on different objects depending on how the purchase
-    was created, so the route must read all of the supported locations.
+    was created; the route ignores it in all of them.
     """
     event = _invoice_event(event_id)
     obj = event["data"]["object"]
@@ -457,41 +458,87 @@ def _future_date(days_ahead: int) -> str:
     return (datetime.now(UTC) + timedelta(days=days_ahead)).date().isoformat()
 
 
-class TestChosenStartsAt:
-    """The metadata date is validated at the boundary and reaches the minted key."""
+def _first_purchase_event(event_id: str, *, created: int) -> dict:
+    """A plain first-purchase ``invoice.paid`` with no starts_at metadata."""
+    event = _invoice_event(event_id)
+    event["created"] = created
+    event["data"]["object"]["billing_reason"] = "subscription_create"
+    return event
+
+
+def _assert_starts_at_payment_instant(mock_send: MagicMock, paid_at: datetime) -> None:
+    data = parse_and_verify(_minted_key(mock_send)).license_data
+    assert data is not None
+    assert data.starts_at == paid_at.isoformat()
+    assert datetime.fromisoformat(data.expires_at) == _add_months(paid_at, 12)
+
+
+class TestFirstPurchaseStartsAtPaymentInstant:
+    """The metadata date is ignored: the licence starts when the payment was made."""
 
     @pytest.mark.parametrize("location", ["metadata", "subscription_details", "parent"])
-    def test_the_chosen_start_is_read_from_every_supported_metadata_location(self, client: TestClient, location: str) -> None:
-        starts_at = _future_date(60)
-        body = json.dumps(_invoice_event_with_starts_at("evt_start", starts_at, location=location)).encode()
-
-        with patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")) as mock_fulfil:
-            resp = _post(client, body, _sign(body))
-
-        assert resp.status_code == 200, resp.text
-        mock_fulfil.assert_awaited_once()
-        assert mock_fulfil.await_args.kwargs["starts_at"] == starts_at
-
-    def test_absent_metadata_dispatches_with_no_start(self, client: TestClient) -> None:
-        body = json.dumps(_invoice_event("evt_no_start")).encode()
-
-        with patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")) as mock_fulfil:
-            resp = _post(client, body, _sign(body))
-
-        assert resp.status_code == 200, resp.text
-        assert mock_fulfil.await_args.kwargs["starts_at"] is None
-
-    def test_a_late_chosen_start_fulfils_and_starts_now(self, fulfilment_client: TestClient) -> None:
-        """FAR-2876: an invoice paid days after the chosen start is not refused.
-
-        The webhook validates with ``on_past="start_now"``, so the past choice is
-        snapped to the payment instant and the email says the licence is active now.
-        """
+    def test_a_future_starts_at_does_not_delay_the_licence(self, fulfilment_client: TestClient, location: str) -> None:
         paid_at = (datetime.now(UTC) - timedelta(days=5)).replace(microsecond=0)
-        chosen = (paid_at - timedelta(days=3)).date().isoformat()
-        event = _invoice_event_with_starts_at("evt_late_start", chosen)
+        future = (paid_at + timedelta(days=60)).date().isoformat()
+        event = _invoice_event_with_starts_at(f"evt_future_{location}", future, location=location)
         event["created"] = int(paid_at.timestamp())
         event["data"]["object"]["billing_reason"] = "subscription_create"
+
+        resp, mock_send = _post_with_mail(fulfilment_client, event)
+
+        assert resp.status_code == 200, resp.text
+        _assert_starts_at_payment_instant(mock_send, paid_at)
+        _recipients, _subject, _html, text = _sent(mock_send)
+        assert "It is active now." in text
+        assert future not in text
+
+    @pytest.mark.parametrize(
+        ("starts_at", "label"),
+        [(_future_date(120), "far"), ("next spring", "malformed")],
+        ids=["far-future", "malformed"],
+    )
+    def test_a_far_or_malformed_starts_at_is_ignored_and_mints(
+        self,
+        fulfilment_client: TestClient,
+        starts_at: str,
+        label: str,
+    ) -> None:
+        paid_at = (datetime.now(UTC) - timedelta(hours=2)).replace(microsecond=0)
+        event = _invoice_event_with_starts_at(f"evt_bad_{label}", starts_at)
+        event["created"] = int(paid_at.timestamp())
+        event["data"]["object"]["billing_reason"] = "subscription_create"
+
+        resp, mock_send = _post_with_mail(fulfilment_client, event)
+
+        assert resp.status_code == 200, resp.text
+        _assert_starts_at_payment_instant(mock_send, paid_at)
+
+    def test_absent_starts_at_still_starts_at_the_payment_instant(self, fulfilment_client: TestClient) -> None:
+        paid_at = (datetime.now(UTC) - timedelta(minutes=30)).replace(microsecond=0)
+        event = _first_purchase_event("evt_no_start", created=int(paid_at.timestamp()))
+
+        resp, mock_send = _post_with_mail(fulfilment_client, event)
+
+        assert resp.status_code == 200, resp.text
+        _assert_starts_at_payment_instant(mock_send, paid_at)
+
+
+class TestZeroValueFirstInvoice:
+    """FAR-2877: a fully discounted subscription still buys its 12-month term."""
+
+    def test_a_zero_value_first_invoice_still_mints_its_twelve_month_key(self, fulfilment_client: TestClient) -> None:
+        paid_at = (datetime.now(UTC) - timedelta(minutes=10)).replace(microsecond=0)
+        event = _first_purchase_event("evt_zero_value", created=int(paid_at.timestamp()))
+        event["data"]["object"].update(
+            {
+                "amount_paid": 0,
+                "amount_due": 0,
+                "subtotal": 0,
+                "total": 0,
+                "currency": "gbp",
+                "parent": _subscription_parent("sub_zero_value"),
+            }
+        )
 
         resp, mock_send = _post_with_mail(fulfilment_client, event)
 
@@ -499,83 +546,8 @@ class TestChosenStartsAt:
         data = parse_and_verify(_minted_key(mock_send)).license_data
         assert data is not None
         assert data.starts_at == paid_at.isoformat()
-        _recipients, _subject, _html, text = _sent(mock_send)
-        assert "It is active now." in text
-        assert chosen not in text
-
-    def test_a_start_beyond_ninety_days_is_rejected_with_its_own_reason(self, client: TestClient) -> None:
-        body = json.dumps(_invoice_event_with_starts_at("evt_far", _future_date(120))).encode()
-
-        with patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")) as mock_fulfil:
-            resp = _post(client, body, _sign(body))
-
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["code"] == "starts_at_too_far_ahead"
-        assert "90 days ahead" in resp.json()["detail"]
-        mock_fulfil.assert_not_awaited()
-
-    def test_a_malformed_start_is_rejected_as_malformed(self, client: TestClient) -> None:
-        body = json.dumps(_invoice_event_with_starts_at("evt_bad", "next spring")).encode()
-
-        with patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")) as mock_fulfil:
-            resp = _post(client, body, _sign(body))
-
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["code"] == "starts_at_malformed"
-        mock_fulfil.assert_not_awaited()
-
-    def test_a_non_dict_parent_subscription_details_dispatches_with_no_start(self, client: TestClient) -> None:
-        """The newer Invoice shape is optional; an unexpected one must not crash the read."""
-        event = _invoice_event("evt_odd_parent")
-        event["data"]["object"]["parent"] = {"subscription_details": "not-a-dict"}
-        body = json.dumps(event).encode()
-
-        with patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")) as mock_fulfil:
-            resp = _post(client, body, _sign(body))
-
-        assert resp.status_code == 200, resp.text
-        assert mock_fulfil.await_args.kwargs["starts_at"] is None
-
-    @pytest.mark.parametrize("raw", ["   ", 123])
-    def test_a_blank_or_non_string_starts_at_metadata_value_is_absent(self, client: TestClient, raw: object) -> None:
-        """Only a non-blank string states a start; anything else mints from now."""
-        event = _invoice_event("evt_odd_start")
-        event["data"]["object"]["metadata"] = {"starts_at": raw}
-        body = json.dumps(event).encode()
-
-        with patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")) as mock_fulfil:
-            resp = _post(client, body, _sign(body))
-
-        assert resp.status_code == 200, resp.text
-        assert mock_fulfil.await_args.kwargs["starts_at"] is None
-
-    def test_real_fulfilment_mints_a_key_carrying_the_chosen_start(self, fulfilment_client: TestClient) -> None:
-        starts_at = _future_date(60)
-        body = json.dumps(_invoice_event_with_starts_at("evt_real_start", starts_at)).encode()
-
-        with patch(
-            "farna.core.stripe_fulfilment.send_email",
-            new=MagicMock(return_value=True),
-        ) as mock_send:
-            resp = _post(fulfilment_client, body, _sign(body))
-
-        assert resp.status_code == 200, resp.text
-        data = parse_and_verify(_minted_key(mock_send)).license_data
-        assert data is not None
-        assert data.starts_at == f"{starts_at}T00:00:00+00:00"
-        assert datetime.fromisoformat(data.expires_at) > datetime.fromisoformat(data.starts_at)
-
-    @pytest.mark.parametrize("days_ahead", [91, 90, 0])
-    def test_every_edge_the_checkout_accepts_is_accepted_at_fulfilment(self, fulfilment_client: TestClient, days_ahead: int) -> None:
-        """FAR-2876: the checkout's window ``[UTC_today - 1, UTC_today + 91]`` survives fulfilment."""
-        starts_at = _future_date(days_ahead)
-        body = json.dumps(_invoice_event_with_starts_at(f"evt_edge_{days_ahead}", starts_at)).encode()
-
-        with patch("farna.core.stripe_fulfilment.send_email", new=MagicMock(return_value=True)) as mock_send:
-            resp = _post(fulfilment_client, body, _sign(body))
-
-        assert resp.status_code == 200, resp.text
-        mock_send.assert_called_once()
+        assert datetime.fromisoformat(data.expires_at) == _add_months(paid_at, 12)
+        assert data.renewal_mode == RENEWAL_MODE_AUTO
 
 
 # ---------------------------------------------------------------------------
@@ -766,33 +738,33 @@ class TestRenewalInvoice:
         assert f"a {billing_reason} invoice is not treated as buying a new term" in text
 
     @pytest.mark.parametrize("billing_reason", ["subscription_create", "manual", "quote_accept", "subscription", 7])
-    def test_first_purchase_date_checks_still_apply(self, client: TestClient, billing_reason: object) -> None:
-        event = _invoice_event_with_starts_at("evt_first_far", _future_date(120))
-        event["created"] = int(time.time())
-        event["data"]["object"]["billing_reason"] = billing_reason
-        body = json.dumps(event).encode()
-
-        with patch(_FULFIL_MODULE, new=AsyncMock()) as mock_fulfil:
-            resp = _post(client, body, _sign(body))
-
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["code"] == "starts_at_too_far_ahead"
-        mock_fulfil.assert_not_awaited()
-
-    def test_a_redelivered_first_purchase_is_judged_at_payment_time(self, fulfilment_client: TestClient) -> None:
-        """A start of "today" must survive a retry that arrives days later."""
-        paid_at = datetime.now(UTC) - timedelta(days=2)
-        event = _invoice_event_with_starts_at("evt_retried_first", paid_at.date().isoformat())
+    def test_a_first_purchase_billing_reason_starts_at_the_payment_instant(
+        self,
+        fulfilment_client: TestClient,
+        billing_reason: object,
+    ) -> None:
+        paid_at = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0)
+        event = _invoice_event_with_starts_at("evt_first_purchase", _future_date(120))
         event["created"] = int(paid_at.timestamp())
-        event["data"]["object"]["billing_reason"] = "subscription_create"
+        event["data"]["object"]["billing_reason"] = billing_reason
 
         resp, mock_send = _post_with_mail(fulfilment_client, event)
 
         assert resp.status_code == 200, resp.text
-        mock_send.assert_called_once()
+        _assert_starts_at_payment_instant(mock_send, paid_at)
+
+    def test_a_redelivered_first_purchase_starts_at_the_payment_instant(self, fulfilment_client: TestClient) -> None:
+        """A retry that arrives days later still starts at the payment instant."""
+        paid_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
+        event = _first_purchase_event("evt_retried_first", created=int(paid_at.timestamp()))
+
+        resp, mock_send = _post_with_mail(fulfilment_client, event)
+
+        assert resp.status_code == 200, resp.text
+        _assert_starts_at_payment_instant(mock_send, paid_at)
 
     @pytest.mark.parametrize("created", [None, True, 0, "1800000000"])
-    def test_an_unusable_created_time_judges_the_start_against_now(self, created: object) -> None:
+    def test_an_unusable_created_time_is_absent(self, created: object) -> None:
         assert stripe_webhook._purchased_at({"created": created}) is None
 
     def test_a_future_created_time_is_clamped_to_now(self) -> None:
@@ -1452,14 +1424,16 @@ class TestOperatorAlerts:
         assert resp.status_code == 200
         mock_send.assert_not_called()
 
-    def test_a_refused_starts_at_still_alerts_the_operator(self, alert_client: TestClient) -> None:
+    def test_a_refused_renewal_period_still_alerts_the_operator(self, alert_client: TestClient) -> None:
         """A paid invoice whose licence was REFUSED is the loudest case.
 
         The 422 response drops a queued background task, so the alert is
         delivered on the error path; the subject marks it as needing action so
         it never reads as a completed sale.
         """
-        body = json.dumps(_live(_invoice_event_with_starts_at("evt_refused", _future_date(120)))).encode()
+        event, _start, _end = _renewal_event("evt_refused")
+        event["data"]["object"]["lines"] = None
+        body = json.dumps(_live(event)).encode()
 
         with (
             patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")) as mock_fulfil,
@@ -1473,13 +1447,15 @@ class TestOperatorAlerts:
         assert subject.startswith("[Farna Control Billing] ACTION REQUIRED Invoice paid, no licence delivered")
         assert "Note: The licence was NOT issued" in text
 
-    def test_a_refused_starts_at_does_not_wait_for_a_hung_smtp_server(self, alert_client: TestClient) -> None:
+    def test_a_refused_renewal_period_does_not_wait_for_a_hung_smtp_server(self, alert_client: TestClient) -> None:
         """The inline error-path alert is bounded, so the 422 always returns.
 
         A slow/retrying SMTP server must not hold the response open: the bound
         abandons the send and logs it, leaving the refusal visible in Stripe.
         """
-        body = json.dumps(_live(_invoice_event_with_starts_at("evt_refused_hang", _future_date(120)))).encode()
+        event, _start, _end = _renewal_event("evt_refused_hang")
+        event["data"]["object"]["lines"] = None
+        body = json.dumps(_live(event)).encode()
 
         async def _hang(*_args: object, **_kwargs: object) -> None:
             await asyncio.sleep(10)
