@@ -24,8 +24,8 @@ Drops the two columns and restores the three-value predicate. **REFUSES** (as
 any CHECK re-validation does) if a ``loop`` edge row was written after this
 migration - delete those rows before downgrading.
 
-Revision ID: 0418_pipeline_edge_loop_fields
-Revises: 0417_run_trace_refs
+Revision ID: 0419_pipeline_edge_loop_fields
+Revises: 0418_guardrail_evasion_measurements
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0418_pipeline_edge_loop_fields"
-down_revision: str | None = "0417_run_trace_refs"
+revision: str = "0419_pipeline_edge_loop_fields"
+down_revision: str | None = "0418_guardrail_evasion_measurements"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

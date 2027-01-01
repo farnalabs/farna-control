@@ -51,6 +51,7 @@ from farna.db.crud.template import (
     get_template,
     list_templates,
 )
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -436,12 +437,19 @@ async def create_pipeline_from_template_endpoint(
                 principal.organisation_id,
             )
 
+            workspace = await ensure_default_workspace(
+                session,
+                org_id=principal.organisation_id,
+                created_by=principal.account_id,
+            )
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
                 name=f"{template.name} (from template)",
                 account_id=principal.account_id,
                 description=template.description or f"Created from template: {template.name}",
+                workspace_id=workspace.id,
+                org_role=principal.org_role,
             )
 
             pipeline.graph_nodes_json = resolved_nodes

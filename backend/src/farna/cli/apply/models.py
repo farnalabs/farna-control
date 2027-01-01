@@ -805,12 +805,28 @@ class PipelineEntity(BaseModel):
     the org — or a directory a credential cannot read — BLOCKS the pipeline
     at plan time (exit 1) with a specific reason; it is never silently
     nulled.
+
+    ``workspace`` (ADR 077 §10): the target workspace is an explicit,
+    REQUIRED declaration on every pipeline — a workspace name (matched
+    case-insensitively against GET /api/v1/workspaces) or a workspace UUID.
+    The executor resolves it at plan time and blocks the pipeline when it does
+    not resolve; the resolved id is hashed into the managed view and sent as
+    ``workspace_id`` on CREATE. A pipeline never moves workspace: a declared
+    workspace that differs from the live pipeline's workspace blocks the
+    entity rather than pretending an update can relocate it.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
+    workspace: str = Field(
+        min_length=1,
+        max_length=255,
+        description=(
+            "Target workspace, declared by workspace NAME (case-insensitive) or UUID. REQUIRED: ADR 077 §10 requires an explicit workspace on pipeline create; the executor resolves it via GET /api/v1/workspaces and sends workspace_id on create. A live pipeline's workspace never moves via apply."
+        ),
+    )
     max_concurrent_runs: int = Field(default=5, ge=1)
     queue_priority: int = Field(
         default=5,
@@ -1015,6 +1031,21 @@ class PipelineEntity(BaseModel):
     def _name_must_not_contain_separator(cls, value: str) -> str:
         return _reject_composite_separator("pipeline name", value)
 
+    @field_validator("workspace", mode="before")
+    @classmethod
+    def _normalise_workspace(cls, value: Any) -> str:
+        if value is None:
+            msg = "workspace is required: declare the target workspace by name or UUID"
+            raise ValueError(msg)
+        if not isinstance(value, str):
+            msg = "workspace must be a workspace name or UUID string"
+            raise ValueError(msg)
+        stripped = value.strip()
+        if not stripped:
+            msg = "workspace must not be empty or whitespace-only"
+            raise ValueError(msg)
+        return stripped
+
     @field_validator("max_autonomy_level")
     @classmethod
     def _validate_max_autonomy_level(cls, v: str | None) -> str | None:
@@ -1044,6 +1075,7 @@ class PipelineEntity(BaseModel):
         graph: dict[str, Any] | None = None,
         business_owner_id: str | None = None,
         reliability_owner_id: str | None = None,
+        workspace_id: str | None = None,
     ) -> dict[str, Any]:
         """Canonical managed-field view used for hashing.
 
@@ -1056,6 +1088,10 @@ class PipelineEntity(BaseModel):
         passed in the same way as the graph) so the desired side hashes in
         the same id-space the API returns. Both keys are ALWAYS present:
         omission means null (declarative clear).
+
+        ``workspace_id`` is the RESOLVED workspace id for the required
+        ``workspace`` declaration (ADR 077 §10) — hashed in the same
+        id-space the API returns so drift and plan parity compare it.
 
         Secret-shaped graph entries (values the server masks on read — e.g. a
         credential in a node's ``env_vars``/``context_files``) are REDACTED
@@ -1071,6 +1107,7 @@ class PipelineEntity(BaseModel):
         """
         view: dict[str, Any] = {
             "description": self.description,
+            "workspace_id": workspace_id,
             "max_concurrent_runs": self.max_concurrent_runs,
             "queue_priority": self.queue_priority,
             "stdout_retention_config": self.stdout_retention_config,

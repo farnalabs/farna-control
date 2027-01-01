@@ -179,6 +179,7 @@ from farna.db.crud.rating import (
     submit_rating,
     update_primitive_ratings_aggregate,
 )
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.agent import _VALID_SCHEMA_PROFILES, AGENT_KINDS, Agent
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -3541,12 +3542,19 @@ async def create_pipeline_from_template_endpoint(
                 graph_nodes,
                 principal.organisation_id,
             )
+            workspace = await ensure_default_workspace(
+                session,
+                org_id=principal.organisation_id,
+                created_by=principal.account_id,
+            )
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
                 name=name,
                 account_id=principal.account_id,
                 description=description,
+                workspace_id=workspace.id,
+                org_role=principal.org_role,
                 run_context_defaults={"library_source_id": str(primitive_id), "library_template_name": primitive.name},
             )
             # FAR-889: reject manual nodes without output schemas at write time.

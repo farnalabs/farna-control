@@ -437,6 +437,7 @@ def test_probe_contract_runs_the_shared_argv_and_parse_for_each_platform(tmp_pat
     assert not mac_summary["capability_argv"]
     assert "capability_exit" not in mac_summary
     assert mac_summary["execution_exit"] == 0
+    assert mac_summary["tier"] == "seatbelt"
     assert len(calls) == 1
     assert calls[0][0] == "--config"
     assert mac_out.read_bytes() == b"MXC_PROBE_OK"

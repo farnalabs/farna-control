@@ -25,7 +25,7 @@ def test_revision_continues_the_single_linear_head() -> None:
     module = _load_migration()
     assert module.revision == "0402_agent_version_purge_triggers"
     assert module.down_revision == "0401_farna_agent_backfill"
-    assert assert_single_linear_head(script_directory()) == "0418_pipeline_edge_loop_fields"
+    assert assert_single_linear_head(script_directory()) == "0419_pipeline_edge_loop_fields"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:

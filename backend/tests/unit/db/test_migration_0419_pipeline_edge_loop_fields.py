@@ -22,11 +22,11 @@ from farna.db.models.pipeline_edge import PipelineEdge
 from farna.migration_gate import classify_stop
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0418_pipeline_edge_loop_fields.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0419_pipeline_edge_loop_fields.py"
 
 
 def _load_migration() -> Any:
-    spec = importlib.util.spec_from_file_location("migration_0418_pipeline_edge_loop_fields", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0419_pipeline_edge_loop_fields", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -37,9 +37,9 @@ def _load_migration() -> Any:
 def test_revision_continues_the_current_head() -> None:
     migration = _load_migration()
 
-    assert migration.revision == "0418_pipeline_edge_loop_fields"
-    assert migration.down_revision == "0417_run_trace_refs"
-    assert assert_single_linear_head(script_directory()) == "0418_pipeline_edge_loop_fields"
+    assert migration.revision == "0419_pipeline_edge_loop_fields"
+    assert migration.down_revision == "0418_guardrail_evasion_measurements"
+    assert assert_single_linear_head(script_directory()) == "0419_pipeline_edge_loop_fields"
 
 
 def test_classifies_as_a_constraint_replacement_stop() -> None:
@@ -47,7 +47,7 @@ def test_classifies_as_a_constraint_replacement_stop() -> None:
 
     assert impact is not None
     assert "constraint-replacement" in impact.kind
-    assert impact.revision == "0418_pipeline_edge_loop_fields"
+    assert impact.revision == "0419_pipeline_edge_loop_fields"
 
 
 def test_upgrade_widens_the_check_and_adds_nullable_columns(monkeypatch: pytest.MonkeyPatch) -> None:

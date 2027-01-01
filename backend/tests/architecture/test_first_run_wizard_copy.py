@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from farna.api.routes import onboarding_reference
+from farna.core.capability_manifest.provenance import ProvenanceClass, ProvenanceRecord
 from farna.core.first_run.readiness import RunnerReadiness
 from farna.core.first_run.reference_stack_wizard import (
     STEP_LABELS,
@@ -24,7 +25,9 @@ from farna.core.first_run.reference_stack_wizard import (
     build_receipt_provenance,
     build_reference_stack_preflight,
     check_reference_stack_run_requirements,
+    repository_probe_declined_error,
 )
+from farna.core.repository_probe import ProbeOutcome, RepositoryProbeResult
 from tests.architecture.test_agents_catalogue_copy import EXCLUDED_BUYER_TERMS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -41,6 +44,7 @@ ROUTE_MODULE_PATH = REPO_ROOT / "backend" / "src" / "farna" / "api" / "routes" /
 WIZARD_MODULE_PATH = REPO_ROOT / "backend" / "src" / "farna" / "core" / "first_run" / "reference_stack_wizard.py"
 SCHEMA_MODEL_NAMES = (
     "ReferenceStackStep",
+    "ReferenceStackStopState",
     "ReferenceStackPreflight",
     "ReferenceStackSnapshotIdentity",
     "ReferenceStackPolicyDecision",
@@ -94,6 +98,7 @@ REFUSAL_CODES = (
     "first_run.reference_stack.wizard_pipeline_conflict",
     "first_run.reference_stack.wizard_pipeline_archived",
     "first_run.reference_stack.wizard_pipeline_paused",
+    "first_run.reference_stack.repository_probe_declined",
 )
 
 
@@ -302,6 +307,16 @@ def _refusal_copy() -> str:
         with pytest.raises(ReferenceStackRunRefusedError) as excinfo:
             builder(_UnsupportedRow(), object())
         parts.append(f"{excinfo.value.code} {excinfo.value.message} {excinfo.value.remedy}")
+    decline = RepositoryProbeResult(
+        outcome=ProbeOutcome.DECLINE,
+        stack_id="python-uv-pytest",
+        stack_name="Python with uv and pytest",
+        reason_code="repository_unrecognised",
+        reason="The repository has no pyproject.toml, so it does not match the Python with uv and pytest stack.",
+        evidence=(ProvenanceRecord(field="repository.pyproject", provenance_class=ProvenanceClass.OBSERVED, value="pyproject.toml not present"),),
+    )
+    probe_error = repository_probe_declined_error(decline)
+    parts.append(f"{probe_error.code} {probe_error.message} {probe_error.remedy}")
     return "\n".join(parts)
 
 
