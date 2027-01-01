@@ -226,11 +226,6 @@ def test_loop_edge_multiple_issues_collected():
     }.issubset(codes)
 
 
-# ---------------------------------------------------------------------------
-# validate_edge_max_iterations
-# ---------------------------------------------------------------------------
-
-
 def test_validate_edge_max_iterations_accepts_none_and_non_negative_ints():
     assert validate_edge_max_iterations(None) is None
     assert validate_edge_max_iterations(0) == 0

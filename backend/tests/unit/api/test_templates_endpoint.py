@@ -717,7 +717,6 @@ def _live_field_template_content(*, triggers: list[dict[str, object]] | None = N
                 "condition_expression": "status == 'ok'",
                 # FAR-2927: failure policy must survive template materialisation.
                 "retry": {"max_attempts": 2, "backoff": 1.0, "on": ["error"]},
-                # FAR-3651: loop metadata survives and default_target remaps.
                 "max_iterations": 4,
                 "default_target": "router",
             },

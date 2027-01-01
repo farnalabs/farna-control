@@ -860,15 +860,12 @@ async def test_loop_edge_fields_round_trip_through_rest_and_snapshot(
         assert get_edges[_LOOP_EDGE_ID]["max_iterations"] == 3
         assert get_edges[_LOOP_EDGE_ID]["default_target"] == str(_MANUAL_ID)
 
-        # Persisted ORM row carries both loop fields.
         async with async_sessionmaker(engine, expire_on_commit=False)() as s:
             rows = {str(e.id): e for e in (await s.execute(select(PipelineEdge).where(PipelineEdge.pipeline_id == _PIPELINE_ID))).scalars()}
         assert rows[_LOOP_EDGE_ID].edge_type == "loop"
         assert rows[_LOOP_EDGE_ID].max_iterations == 3
         assert rows[_LOOP_EDGE_ID].default_target == str(_MANUAL_ID)
 
-        # The edit snapshot carries both fields, so a run (and a rollback
-        # replay) compiles the same loop cap and exit target the live graph has.
         async with async_sessionmaker(engine, expire_on_commit=False)() as s:
             snaps = list((await s.execute(select(PipelineSnapshot).where(PipelineSnapshot.pipeline_id == _PIPELINE_ID).order_by(PipelineSnapshot.snapshot_version))).scalars())
         assert snaps, "edit snapshot not created"
