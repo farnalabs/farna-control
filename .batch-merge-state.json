@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "2d8614dc6e34ad46461759ba0abafd36117d91cd",
-  "batch_head_sha": "52ca46d07b027a2e03c238eda5d90c529d72ae51",
+  "batch_head_sha": "9c2b36f029b822b10c1027e3c2f64fca94fabc91",
   "batch_id": "1798813594-7c87575f",
   "branch": "batch/1798813594-7c87575f",
   "checkpointed_at": "2027-01-01T14:26:56Z",
@@ -155,13 +155,7 @@
       ],
       "number": 5038,
       "title": "test(FAR-3766): prove trace reference end to end from harness stream to API and MCP"
-    }
-  ],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "ticket-far-3806",
       "head_sha": "888e32273b48230a7fd35a456510fd7ac5b640ac",
@@ -194,7 +188,13 @@
       ],
       "number": 5074,
       "title": "feat(FAR-3803): confirm trace refs via Langfuse read-back and sweep"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3807-langfuse-plugin",
       "head_sha": "4bd783bd42346df2654eff469d035a5cc0bb45ad",
@@ -225,6 +225,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T14:31:00Z",
+  "updated_at": "2027-01-01T14:33:26Z",
   "version": 1
 }
