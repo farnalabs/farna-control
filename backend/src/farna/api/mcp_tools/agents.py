@@ -19,7 +19,7 @@ from this module (the test suite's stated patch contract).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy.exc import ProgrammingError
@@ -156,7 +156,7 @@ async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch v
         parsed_output_schema_id = parsed_ids["output_schema_id"]
         parsed_parameter_schema_id = parsed_ids["parameter_schema_id"]
         parsed_template_id = parsed_ids["template_id"]
-        parsed_workspace_id = parsed_ids["workspace_id"]
+        parsed_workspace_id = cast("UUID", parsed_ids["workspace_id"])
         if kind is not None and kind not in ("inline_llm", "harness"):
             return {"error": "validation_failed", "field": "kind", "detail": "kind must be inline_llm or harness"}
         if slug is not None:
