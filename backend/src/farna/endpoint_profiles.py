@@ -31,6 +31,11 @@ from farna.model_endpoint_capabilities import OPENAI_COMPATIBLE_PROVIDERS
 
 DIRECT_PROVIDER_PROFILE: Final[str] = "direct_provider"
 GATEWAY_PROFILE: Final[str] = "gateway"
+#: The pipeline ``config_json`` member that selects the run's model-endpoint
+#: profile. The API, GraphValidator and run-binding mint all read it through
+#: :func:`endpoint_profile_from_pipeline_config` so bind-time and mint-time
+#: validation cannot drift.
+ENDPOINT_PROFILE_CONFIG_KEY: Final[str] = "endpoint_profile"
 ENDPOINT_PROFILES: Final[tuple[str, ...]] = (DIRECT_PROVIDER_PROFILE, GATEWAY_PROFILE)
 
 DIRECT_PROVIDER_ENDPOINT_BINDING: Final[str] = "direct-provider-endpoint"
@@ -125,16 +130,27 @@ def profile_for_binding(binding: str) -> str:
     return profile
 
 
+def permitted_networks_for_endpoint(base_url: str) -> tuple[str, ...] | None:
+    """Return the private CIDR allowlist the endpoint URL is permitted to reach.
+
+    Only loopback endpoints get an explicit, tenant-scoped allowlist (the
+    loopback ranges); every other host passes ``None`` and is governed by the
+    shared SSRF floor. The profile validator, the endpoint adapter and the
+    egress broker proxy all call this ONE function so a URL accepted at bind
+    time is reachable at connect time (and vice versa).
+    """
+    try:
+        host = (urlsplit(base_url.strip()).hostname or "").strip("[]").lower()
+    except ValueError:
+        return None
+    return _LOOPBACK_NETWORKS if host in _LOOPBACK_HOSTS else None
+
+
 def _validate_endpoint_url(value: str, field: str) -> str:
     candidate = value.strip()
+    allow_networks = permitted_networks_for_endpoint(candidate)
     try:
-        host = (urlsplit(candidate).hostname or "").strip("[]").lower()
-    except ValueError:
-        host = ""
-    loopback = host in _LOOPBACK_HOSTS
-    allow_networks = _LOOPBACK_NETWORKS if loopback else None
-    try:
-        validated = validate_base_url(candidate, allow_insecure_http=loopback, allow_networks=allow_networks)
+        validated = validate_base_url(candidate, allow_insecure_http=allow_networks is not None, allow_networks=allow_networks)
     except BaseUrlValidationError as exc:
         raise EndpointProfileConfigurationError(ERROR_INVALID_ENDPOINT, f"{field}: {exc}") from exc
     return validated.rstrip("/")
@@ -214,6 +230,19 @@ def endpoint_profile_from_config(config: Mapping[str, Any]) -> dict[str, Any]:
     return validate_endpoint_profile_configuration(profile, config)
 
 
+def endpoint_profile_from_pipeline_config(config_json: Any) -> dict[str, Any] | None:
+    """Return the validated, normalised endpoint-profile selection declared in a pipeline ``config_json``.
+
+    ``None`` means no profile is selected (the member is absent or the config is
+    not a mapping). A present member is validated fail-closed, so an invalid
+    declaration raises :class:`EndpointProfileConfigurationError` rather than
+    silently falling back to the default provider table.
+    """
+    if not isinstance(config_json, Mapping) or ENDPOINT_PROFILE_CONFIG_KEY not in config_json:
+        return None
+    return endpoint_profile_from_config(config_json[ENDPOINT_PROFILE_CONFIG_KEY])
+
+
 def resolve_upstream_base_url(credential_name: str, endpoint_profile: Mapping[str, Any] | None, provider_upstream_urls: Mapping[str, str]) -> str:
     """Resolve the upstream base URL for a mediated model call.
 
@@ -235,6 +264,7 @@ __all__ = [
     "ENDPOINT_BINDING_PROFILES",
     "ENDPOINT_PROFILES",
     "ENDPOINT_PROFILE_BINDINGS",
+    "ENDPOINT_PROFILE_CONFIG_KEY",
     "ERROR_INVALID_CONFIGURATION",
     "ERROR_INVALID_ENDPOINT",
     "ERROR_PROVIDER_NOT_SUPPORTED",
@@ -247,6 +277,8 @@ __all__ = [
     "endpoint_profile_configuration_schema",
     "endpoint_profile_configuration_schemas",
     "endpoint_profile_from_config",
+    "endpoint_profile_from_pipeline_config",
+    "permitted_networks_for_endpoint",
     "profile_for_binding",
     "resolve_upstream_base_url",
     "validate_binding_configuration",

@@ -142,22 +142,34 @@ def test_minted_token_is_redeemed_and_host_credential_injected(monkeypatch: pyte
 
 
 @pytest.mark.parametrize(
-    ("endpoint_profile", "expected_url"),
+    ("endpoint_profile", "expected_url", "expected_networks", "expected_timeout"),
     [
         (
             {"profile": "gateway", "base_url": "https://gateway.example.test/"},
             "https://gateway.example.test/v1/chat/completions",
+            None,
+            egress_route._UPSTREAM_TIMEOUT_SECONDS,
         ),
         (
-            {"profile": "direct_provider", "provider": "groq", "base_url": "https://direct.example.test/v1/"},
+            {"profile": "direct_provider", "provider": "groq", "base_url": "https://direct.example.test/v1/", "timeout_seconds": 30},
             "https://direct.example.test/v1/chat/completions",
+            None,
+            30.0,
+        ),
+        (
+            {"profile": "gateway", "base_url": "http://127.0.0.1:8080"},
+            "http://127.0.0.1:8080/v1/chat/completions",
+            ("127.0.0.1/32", "::1/128"),
+            egress_route._UPSTREAM_TIMEOUT_SECONDS,
         ),
     ],
 )
 def test_sealed_endpoint_profile_routes_upstream_and_records_its_name(
     monkeypatch: pytest.MonkeyPatch,
-    endpoint_profile: dict[str, str],
+    endpoint_profile: dict[str, Any],
     expected_url: str,
+    expected_networks: tuple[str, ...] | None,
+    expected_timeout: float,
 ) -> None:
     broker = _clone_broker()
     _use_broker(monkeypatch, broker)
@@ -170,13 +182,44 @@ def test_sealed_endpoint_profile_routes_upstream_and_records_its_name(
         now=_NOW,
     )
     fake_client = _FakeClient()
-    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+    pinned = AsyncMock(return_value=fake_client)
+    monkeypatch.setattr(egress_route, "pinned_async_client", pinned)
 
     response = TestClient(app).post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
 
     assert response.status_code == 200
     assert fake_client.requests[0]["url"] == expected_url
     assert fake_client.requests[0]["headers"]["Authorization"] == f"Bearer {_PROVIDER_SECRET}"
+    assert pinned.await_args.kwargs["allow_networks"] == expected_networks
+    assert pinned.await_args.kwargs["timeout"] == expected_timeout
+
+
+@pytest.mark.transport_allow_live_http
+def test_loopback_gateway_profile_reaches_the_loopback_target_through_the_ssrf_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The validator accepts a loopback gateway URL, so the broker proxy must
+    pass the same permitted networks to the pinned client; without that the
+    SSRF floor refuses the validated profile at connect time (502)."""
+    from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
+
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    with LocalModelEndpointTarget() as target:
+        issued = broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            org_id=_ORG_ID,
+            host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+            endpoint_profile={"profile": "gateway", "base_url": target.base_url},
+            now=_NOW,
+        )
+        response = TestClient(app).post(
+            _BROKER_URL,
+            headers={"Authorization": f"Bearer {issued.token}"},
+            content=b'{"model":"demo","messages":[{"role":"user","content":"hello"}]}',
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["choices"][0]["message"]["content"]
 
 
 async def test_route_records_the_sealed_endpoint_profile_name(
@@ -657,7 +700,7 @@ async def test_route_records_observed_model_call_metadata_for_json_response(
     assert payload["total_tokens"] == 13
     assert payload["status"] == "succeeded"
     assert payload["node_id"] == "node-4"
-    assert payload["endpoint_profile"] == "direct_provider"
+    assert "endpoint_profile" not in payload
     assert payload["run_id"] == _RUN_ID
     assert _PROVIDER_SECRET not in str(payload)
     assert token not in str(payload)

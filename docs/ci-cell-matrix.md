@@ -185,7 +185,6 @@ Limitations:
 
 - runtime: The live target is the local-process runtime binding executing a real subprocess on the local host; no external sandbox, container or external network is exercised.
 - gateway: The live target is a loopback HTTP model-endpoint service started in-process on 127.0.0.1 with an ephemeral port; no external model provider, external network or credential is exercised.
-- gateway: The live target is a loopback HTTP model-endpoint service started in-process on 127.0.0.1 with an ephemeral port; no external model provider, external network or credential is exercised.
 
 ### Low-risk captured-wire fixture replay results
 

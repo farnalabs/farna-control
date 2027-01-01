@@ -45,7 +45,7 @@ from farna.core.egress_broker import (
 )
 from farna.core.model_call_capture import ModelCallRecorder
 from farna.core.ssrf import pinned_async_client
-from farna.endpoint_profiles import DIRECT_PROVIDER_PROFILE, EndpointProfileConfigurationError, resolve_upstream_base_url
+from farna.endpoint_profiles import EndpointProfileConfigurationError, permitted_networks_for_endpoint, resolve_upstream_base_url
 
 if TYPE_CHECKING:
     from starlette.types import Receive, Scope, Send
@@ -153,14 +153,27 @@ def _inject_provider_credential(
     return forwarded
 
 
+def _endpoint_profile_timeout(endpoint_profile: Mapping[str, Any] | None) -> float:
+    """Return the timeout for the upstream call: the sealed profile's value when set."""
+    if endpoint_profile and isinstance(endpoint_profile.get("timeout_seconds"), int | float):
+        return float(endpoint_profile["timeout_seconds"])
+    return _UPSTREAM_TIMEOUT_SECONDS
+
+
 async def _send_upstream_request(
     *,
     method: str,
     upstream_url: str,
     headers: Mapping[str, str],
     body: bytes,
+    request_timeout: float = _UPSTREAM_TIMEOUT_SECONDS,
+    allow_networks: tuple[str, ...] | None = None,
 ) -> tuple[Any, Any]:
-    client = await pinned_async_client(upstream_url, timeout=_UPSTREAM_TIMEOUT_SECONDS)
+    # The pinned client applies the SSRF floor; allow_networks carries the same
+    # loopback permit the endpoint-profile validator granted (None for the
+    # public default provider table) so a validated self-hosted loopback
+    # gateway is reachable at connect time instead of refused.
+    client = await pinned_async_client(upstream_url, timeout=request_timeout, allow_networks=allow_networks)
     try:
         upstream_request = client.build_request(method, upstream_url, content=body, headers=dict(headers))
         upstream_response = await client.send(upstream_request, stream=True)
@@ -211,10 +224,11 @@ async def proxy_model_egress(
             detail="egress.broker_unavailable: requested provider credential is not bound to this token",
         )
     credential_name = credential_env
-    upstream_url = _upstream_url_for(credential_name, upstream_path, query=request.url.query, endpoint_profile=claims.endpoint_profile or None)
+    endpoint_profile = claims.endpoint_profile or None
+    upstream_url = _upstream_url_for(credential_name, upstream_path, query=request.url.query, endpoint_profile=endpoint_profile)
     headers = _inject_provider_credential(request.headers, credential_name, credential_value)
     body = await request.body()
-    endpoint_profile_name = str(claims.endpoint_profile.get("profile") or DIRECT_PROVIDER_PROFILE) if claims.endpoint_profile else DIRECT_PROVIDER_PROFILE
+    endpoint_profile_name = str(endpoint_profile["profile"]) if endpoint_profile else None
     recorder = ModelCallRecorder(
         run_id=claims.run_id,
         org_id=claims.org_id,
@@ -227,6 +241,8 @@ async def proxy_model_egress(
             upstream_url=upstream_url,
             headers=headers,
             body=body,
+            request_timeout=_endpoint_profile_timeout(endpoint_profile),
+            allow_networks=permitted_networks_for_endpoint(upstream_url),
         )
     except (HTTPException, asyncio.CancelledError):
         recorder.finish(completed=False)

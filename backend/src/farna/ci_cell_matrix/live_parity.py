@@ -941,7 +941,16 @@ def render_live_evidence_block(
     lines: list[str] = [LIVE_PARITY_EVIDENCE_BEGIN, ""]
     lines.extend(_live_parity_table(live_results))
     lines.extend(["", "Limitations:", ""])
-    lines.extend(f"- {result.seam}: {result.limitation}" for result in live_results)
+    # Two live parity rows can share one seam (the gateway seam records both
+    # endpoint-profile bindings against the same live target); its target
+    # limitation is stated once.
+    seen_limitations: set[tuple[str, str]] = set()
+    for result in live_results:
+        key = (result.seam, result.limitation)
+        if key in seen_limitations:
+            continue
+        seen_limitations.add(key)
+        lines.append(f"- {result.seam}: {result.limitation}")
     lines.append("")
     lines.extend(_captured_wire_table(wire_results))
     lines.extend(

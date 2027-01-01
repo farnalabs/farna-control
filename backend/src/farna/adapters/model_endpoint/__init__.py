@@ -27,6 +27,7 @@ from farna.endpoint_profiles import (
     DIRECT_PROVIDER_PROFILE,
     GATEWAY_ENDPOINT_BINDING,
     GATEWAY_PROFILE,
+    permitted_networks_for_endpoint,
     validate_endpoint_profile_configuration,
 )
 from farna.port_contracts import Port
@@ -132,7 +133,7 @@ class HttpModelEndpointAdapter:
         self._base_url = base_url.rstrip("/")
         self._timeout_seconds = _resolve_timeout(timeout_seconds, DEFAULT_TIMEOUT_SECONDS)
         self._headers = dict(headers) if headers is not None else {}
-        self._allow_networks = ("127.0.0.1/32", "::1/128") if parsed.hostname in {"127.0.0.1", "::1", "localhost"} else None
+        self._allow_networks = permitted_networks_for_endpoint(base_url)
         self._ssl_context: ssl.SSLContext | None = None
         self._completion_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 

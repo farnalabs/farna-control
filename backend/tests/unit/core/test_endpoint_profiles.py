@@ -38,6 +38,8 @@ from farna.endpoint_profiles import (
     endpoint_profile_configuration_schema,
     endpoint_profile_configuration_schemas,
     endpoint_profile_from_config,
+    endpoint_profile_from_pipeline_config,
+    permitted_networks_for_endpoint,
     profile_for_binding,
     resolve_upstream_base_url,
     validate_binding_configuration,
@@ -156,6 +158,35 @@ def test_resolve_upstream_base_url_uses_profile_or_direct_provider_table() -> No
     assert resolve_upstream_base_url("OPENAI_API_KEY", None, PROVIDER_UPSTREAM_URLS) == PROVIDER_UPSTREAM_URLS["OPENAI_API_KEY"]
     with pytest.raises(EndpointProfileConfigurationError, match=ERROR_UNKNOWN_PROFILE):
         resolve_upstream_base_url("MYSTERY_KEY", None, PROVIDER_UPSTREAM_URLS)
+
+
+def test_permitted_networks_for_endpoint_matches_the_validator_contract() -> None:
+    assert permitted_networks_for_endpoint("https://api.openai.com/v1") is None
+    assert permitted_networks_for_endpoint("not-a-url") is None
+    assert permitted_networks_for_endpoint("http://127.0.0.1:8080") == ("127.0.0.1/32", "::1/128")
+    assert permitted_networks_for_endpoint("http://localhost:8080") == ("127.0.0.1/32", "::1/128")
+    assert permitted_networks_for_endpoint("http://[::1]:8080") == ("127.0.0.1/32", "::1/128")
+    # The URL the validator accepts is covered by the same permitted networks
+    # the broker proxy and adapter pass to the pinned client.
+    loopback_url = "http://127.0.0.1:8080"
+    validated = validate_endpoint_profile_configuration(GATEWAY_PROFILE, {"profile": GATEWAY_PROFILE, "base_url": loopback_url})
+    assert permitted_networks_for_endpoint(validated["base_url"]) == ("127.0.0.1/32", "::1/128")
+
+
+def test_endpoint_profile_from_pipeline_config_validates_and_normalizes_selection() -> None:
+    assert endpoint_profile_from_pipeline_config(None) is None
+    assert endpoint_profile_from_pipeline_config({}) is None
+    assert endpoint_profile_from_pipeline_config(["not", "a", "mapping"]) is None
+    assert endpoint_profile_from_pipeline_config({"endpoint_profile": {"profile": DIRECT_PROVIDER_PROFILE, "provider": "OpenAI", "timeout_seconds": 5}}) == {
+        "profile": DIRECT_PROVIDER_PROFILE,
+        "provider": "openai",
+        "base_url": PROVIDER_BASE_URLS["openai"].rstrip("/"),
+        "timeout_seconds": 5.0,
+    }
+    with pytest.raises(EndpointProfileConfigurationError, match=ERROR_UNKNOWN_PROFILE):
+        endpoint_profile_from_pipeline_config({"endpoint_profile": {"profile": "mystery"}})
+    with pytest.raises(EndpointProfileConfigurationError, match=ERROR_INVALID_CONFIGURATION):
+        endpoint_profile_from_pipeline_config({"endpoint_profile": None})
 
 
 @pytest.mark.parametrize(

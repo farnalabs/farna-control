@@ -30,10 +30,6 @@ _ENDPOINT_PROFILE_ADAPTERS: dict[str, Callable[[Mapping[str, Any]], HttpModelEnd
     DIRECT_PROVIDER_PROFILE: DirectProviderEndpointAdapter,
     GATEWAY_PROFILE: GatewayEndpointAdapter,
 }
-_ENDPOINT_PROFILE_BINDINGS: dict[str, str] = {
-    DIRECT_PROVIDER_PROFILE: DIRECT_PROVIDER_ENDPOINT_BINDING,
-    GATEWAY_PROFILE: GATEWAY_ENDPOINT_BINDING,
-}
 
 
 def build_model_endpoint_adapter(
