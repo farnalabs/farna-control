@@ -15,6 +15,7 @@
       "pr_number": 4958
     }
   ],
+  "continuation_run_id": "4620f5a9-cf03-47a2-87fc-5c324478decc",
   "created_at": "2027-01-01T14:26:34Z",
   "dispatched_at": null,
   "excluded": [
@@ -224,6 +225,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T14:30:57Z",
+  "updated_at": "2027-01-01T14:31:00Z",
   "version": 1
 }
