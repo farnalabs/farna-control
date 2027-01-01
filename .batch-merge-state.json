@@ -221,7 +221,7 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "validated",
   "previous_run_ids": [
     53072001236,
     53077124949
@@ -294,7 +294,10 @@
   ],
   "repair_commit": "9ff6aab994c4c60eb504998ae4d500209951c3de",
   "run_id": 53080566295,
-  "updated_at": "2027-01-01T03:12:40Z",
+  "updated_at": "2027-01-01T03:40:07Z",
+  "validated_at": "2027-01-01T03:40:07Z",
+  "validated_run_id": 53080566295,
+  "validation_conclusion": "success",
   "validation_pr_number": 5052,
   "version": 1
 }
