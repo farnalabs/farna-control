@@ -17,10 +17,13 @@ import traceback as tb_module
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pythonjsonlogger.json import JsonFormatter
 from sqlalchemy.exc import ProgrammingError
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 correlation_id_var: ContextVar[str | None] = ContextVar("correlation_id", default=None)
 #: Organisation whose context an ERROR record is attributed to. Set ONLY at
@@ -154,6 +157,17 @@ def record_unattributed_outcome(outcome: str, *, logger: logging.Logger, event: 
         logger.debug(event, exc_info=True, extra={"error_tracking_skip": True})
 
 
+def _get_unattributed_session_factory() -> "async_sessionmaker[AsyncSession]":
+    """Return the system session factory for unattributed error persistence.
+
+    A seam so the unit suite can refuse a real system-database connection
+    without replacing the general system session factory used by routes.
+    """
+    from farna.api.dependencies import get_or_create_system_session_factory
+
+    return get_or_create_system_session_factory()
+
+
 async def persist_unattributed_error(
     *,
     logger: logging.Logger,
@@ -164,7 +178,7 @@ async def persist_unattributed_error(
     payload: UnattributedErrorPayload,
 ) -> bool:
     global _unattributed_system_role_warned
-    from farna.api.dependencies import get_or_create_system_session_factory, system_engine_is_fallback
+    from farna.api.dependencies import system_engine_is_fallback
     from farna.db.crud.error_tracking import record_unattributed_error, unattributed_dedupe_key
 
     dedupe_key = unattributed_dedupe_key(payload.route, payload.status_code, payload.error_class)
@@ -185,7 +199,7 @@ async def persist_unattributed_error(
         return False
 
     try:
-        factory = get_or_create_system_session_factory()
+        factory = _get_unattributed_session_factory()
         async with factory() as session, session.begin():
             aggregate = await record_unattributed_error(
                 session,

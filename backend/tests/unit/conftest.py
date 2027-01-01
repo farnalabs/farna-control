@@ -220,10 +220,9 @@ def _provisioned_system_engine(request: pytest.FixtureRequest, monkeypatch: pyte
     initialises the engine factory itself, so an un-provisioned reading would
     503 every trigger delivery here. With a provisioned URL the flag reads
     False exactly as in production; the created engine is lazy and never
-    connects. The system session factory is replaced with a refusal guard, so
-    any unit path that unexpectedly opens a system session, including the
-    FAR-3752 unattributed error-persistence path in ``logging_config.py``, fails
-    loudly instead of dialling the configured URL.
+    connects. The unattributed error-persistence path's session-factory seam is
+    replaced with a refusal guard, so that path fails loudly instead of dialling
+    the configured URL.
 
     This fixture is registered in the UNIT conftest rather than
     ``tests/unit/api/conftest.py`` (it lived there, FAR-523): pytest keys an
@@ -255,10 +254,11 @@ def _provisioned_system_engine(request: pytest.FixtureRequest, monkeypatch: pyte
     if not _verify_identity_patch_needed(request):
         return
     from farna.api import dependencies as _deps
-    from tests.helpers.system_session import install_system_session_guard
+    from farna.core import logging_config as _logging_config
+    from tests.helpers.unattributed_persistence_guard import install_unattributed_persistence_guard
 
     monkeypatch.setattr(_deps, "get_settings", lambda: _ProvisionedSystemSettings())
-    install_system_session_guard(monkeypatch, _deps)
+    install_unattributed_persistence_guard(monkeypatch, _logging_config)
 
 
 #: The module whose import constructs the FastAPI application singleton
