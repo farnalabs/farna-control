@@ -123,12 +123,17 @@ of these hold (FAR-3769):
 * human approval is present for THIS PR - the per-PR GitHub label
   ``read-credential-addition-approved`` read from the trusted event payload at
   ``GITHUB_EVENT_PATH`` (``pull_request.labels[].name``) for a
-  ``pull_request``/``pull_request_target`` event or a payload carrying a
-  ``pull_request`` object, or the explicit merge-validation caller input
-  supplied through ``RATCHET_READ_CREDENTIAL_ADDITION_APPROVED`` (the exact
-  label or ``true``; absent/``false`` is unapproved). The approval is NEVER a
-  field in the allowlist file, so a diff cannot approve itself. An unreadable
-  or malformed payload/marker fails closed;
+  ``pull_request``/``pull_request_target`` event, bound to the event's
+  ``pull_request.number`` (a payload without a positive PR number fails
+  closed; any other event name is never approval-bearing), or the explicit
+  merge-validation caller input supplied through
+  ``RATCHET_READ_CREDENTIAL_ADDITION_APPROVED``: a JSON array of
+  ``{"pr": <positive int>, "routes": ["<METHOD> <path>", ...]}`` objects that
+  binds each approved ``(method, path)`` entry to its owning PR (absent,
+  empty or ``false`` is unapproved; the former branch-wide boolean/``true``
+  form is malformed and fails closed). The approval is NEVER a field in the
+  allowlist file, so a diff cannot approve itself. An unreadable or malformed
+  payload/marker fails closed;
 * the added entry's kind is ``jwt_only`` (a ``shared_secret`` route outside
   SCIM always fails, even with approval); and
 * the entry is five fields with a non-empty reason and a non-empty named
@@ -136,9 +141,14 @@ of these hold (FAR-3769):
   naming the missing owner.
 
 An approved addition is printed as evidence (``ALLOWED ADDED jwt_only GET
-<path> via PR approval label read-credential-addition-approved; owner
-<owner>``). Removing the label reverts to shrink-only, so the same added entry
-fails; a label applied to a different PR does not approve this diff.
+<path> via PR approval label read-credential-addition-approved for PR #<number>;
+owner <owner>`` on the PR event path, or ``... via
+RATCHET_READ_CREDENTIAL_ADDITION_APPROVED approval marker for PR #<number>;
+owner <owner>`` on the merge-validation path - the env path never claims a PR
+label was read). Removing the label reverts to shrink-only, so the same added
+entry fails; a label applied to a different PR does not approve this diff, and
+the merge-validation marker approves only the exact routes it names for their
+owning PR.
 
 The entry's ``kind`` (``jwt_only`` or ``shared_secret``) describes which
 non-``mk_`` credential the route trusts, so a KIND change on an existing route
@@ -342,9 +352,11 @@ _READ_CREDENTIAL_ALLOWLIST = "backend/tests/unit/api/read_credential_jwt_only_al
 #: entry (FAR-3769). Never a field in the allowlist file.
 READ_CREDENTIAL_APPROVAL_LABEL = "read-credential-addition-approved"
 
-#: Merge-validation caller approval input (set from the reusable workflow input
-#: ONLY when the source PR carries the approval label; default false).
+#: Merge-validation caller approval marker: a JSON array of
+#: ``{"pr": <positive int>, "routes": ["<METHOD> <path>", ...]}`` objects, each
+#: naming the owning PR and the exact added routes it approves (default empty).
 READ_CREDENTIAL_APPROVAL_ENV_VAR = "RATCHET_READ_CREDENTIAL_ADDITION_APPROVED"
+_READ_CREDENTIAL_ENV_APPROVAL_KEYS = frozenset({"pr", "routes"})
 _GITHUB_PR_EVENT_NAMES = frozenset({"pull_request", "pull_request_target"})
 
 #: The SCIM protocol mount prefix. New shared-secret routes under it are a
@@ -1140,16 +1152,40 @@ class ReadCredentialAllowlist:
 
 @dataclass(frozen=True)
 class ReadCredentialApproval:
-    """Whether a justified added ``jwt_only`` read-credential entry is approved.
+    """A human approval for justified ADDED ``jwt_only`` read-credential entries.
 
-    ``evidence`` names the approval provenance and is empty when unapproved.
+    An approval is never a branch-wide yes/no: it is bound to the owning PR and,
+    on the merge-validation path, to the exact ``(method, path)`` entries it
+    authorises.
+
+    * ``pr_number`` is the owning PR for a single-PR event-payload approval
+      (``0`` when unapproved). The validated diff of that event IS the PR, so
+      the approval covers only the additions in that PR's own diff.
+    * ``route_pr`` maps each explicitly approved ``(method, path)`` key to its
+      owning PR number for the merge-validation marker (empty for the event
+      path).
+    * ``evidence`` names the approval provenance and is empty when unapproved.
     """
 
-    approved: bool
-    evidence: str
+    pr_number: int = 0
+    route_pr: dict[tuple[str, str], int] = dataclass_field(default_factory=dict)
+    evidence: str = ""
+
+    @property
+    def approved(self) -> bool:
+        return self.pr_number > 0 or bool(self.route_pr)
+
+    def provenance(self, key: tuple[str, str]) -> str:
+        """The provenance string for *key*, or ``""`` when it is not approved."""
+        owner = self.route_pr.get(key)
+        if owner is not None:
+            return f"{self.evidence} for PR #{owner}"
+        if self.pr_number:
+            return f"{self.evidence} for PR #{self.pr_number}"
+        return ""
 
 
-_NO_READ_CREDENTIAL_APPROVAL = ReadCredentialApproval(False, "")
+_NO_READ_CREDENTIAL_APPROVAL = ReadCredentialApproval()
 
 
 # ---------------------------------------------------------------------------
@@ -1761,48 +1797,33 @@ def _complexity_budget_loosenings(base: dict[str, dict[str, int]], current: dict
     return findings
 
 
-def _fail_closed_pr_event(claims_pr: bool, message: str, cause: BaseException | None = None) -> None:
-    """Raise for a PR event; a non-PR payload failure yields no approval."""
-    if not claims_pr:
-        return
-    if cause is None:
-        raise RatchetError(message)
-    raise RatchetError(message) from cause
-
-
-def _load_event_payload(event_name: str, event_path: str, claims_pr: bool) -> dict[str, Any] | None:
-    """Load the event payload, failing closed for a claimed PR event.
-
-    Returns None when the event is not a PR event and the payload is absent,
-    unreadable, invalid or lacks a ``pull_request`` object.
-    """
+def _load_pr_event_payload(event_name: str, event_path: str) -> dict[str, Any]:
+    """Load the trusted PR event payload, failing closed on any problem."""
     if not event_path:
-        _fail_closed_pr_event(claims_pr, f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} is a PR event but GITHUB_EVENT_PATH is not set")
-        return None
+        raise RatchetError(f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} is a PR event but GITHUB_EVENT_PATH is not set")
     try:
         text = Path(event_path).read_text(encoding="utf-8")
     except OSError as exc:
-        _fail_closed_pr_event(claims_pr, f"read-credential approval: could not read GITHUB_EVENT_PATH {event_path!r}: {exc}", cause=exc)
-        return None
+        raise RatchetError(f"read-credential approval: could not read GITHUB_EVENT_PATH {event_path!r}: {exc}") from exc
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
-        _fail_closed_pr_event(claims_pr, f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} is not valid JSON: {exc}", cause=exc)
-        return None
+        raise RatchetError(f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} is not valid JSON: {exc}") from exc
     if not isinstance(payload, dict):
-        _fail_closed_pr_event(claims_pr, f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} must contain a JSON object")
-        return None
+        raise RatchetError(f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} must contain a JSON object")
     if "pull_request" not in payload:
-        _fail_closed_pr_event(claims_pr, f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} payload has no 'pull_request' object")
-        return None
+        raise RatchetError(f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} payload has no 'pull_request' object")
     return payload
 
 
-def _read_pull_request_labels(payload: dict[str, Any]) -> list[str]:
-    """Validate and return the label names from a ``pull_request`` payload."""
+def _read_pull_request_approval_payload(payload: dict[str, Any]) -> tuple[int, list[str]]:
+    """Validate the ``pull_request`` object and return its number and label names."""
     pull_request = payload["pull_request"]
     if not isinstance(pull_request, dict):
         raise RatchetError(f"read-credential approval: event payload 'pull_request' must be an object, got {type(pull_request).__name__}")
+    number = pull_request.get("number")
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        raise RatchetError(f"read-credential approval: event payload 'pull_request.number' must be a positive integer, got {number!r}")
     labels = pull_request.get("labels")
     if not isinstance(labels, list):
         raise RatchetError("read-credential approval: event payload 'pull_request.labels' must be a list")
@@ -1811,43 +1832,70 @@ def _read_pull_request_labels(payload: dict[str, Any]) -> list[str]:
         if not isinstance(label, dict) or not isinstance(label.get("name"), str):
             raise RatchetError("read-credential approval: every pull_request label must be an object with a string 'name'")
         names.append(label["name"])
-    return names
+    return number, names
 
 
 def _read_credential_event_approval(event_name: str, event_path: str) -> ReadCredentialApproval:
     """Read the per-PR approval label from the trusted GitHub event payload.
 
-    A ``pull_request``/``pull_request_target`` event - or any valid payload
-    carrying a ``pull_request`` object - is read strictly: a missing path,
-    unreadable file, invalid JSON, non-object payload, malformed
-    ``pull_request``/``labels`` or label entry fails closed. A non-PR payload
-    without a ``pull_request`` object yields no approval. Absent label means
-    unapproved.
+    Only a ``pull_request``/``pull_request_target`` event is approval-bearing; a
+    ``push`` or other event name never yields approval, whatever its payload.
+    For a PR event the payload is read strictly: a missing path, unreadable
+    file, invalid JSON, non-object payload, missing/malformed
+    ``pull_request.number``, ``labels`` or label entry fails closed. The
+    approval is bound to the event's PR number. Absent label means unapproved.
     """
-    claims_pr = event_name in _GITHUB_PR_EVENT_NAMES
-    payload = _load_event_payload(event_name, event_path, claims_pr)
-    if payload is None:
+    if event_name not in _GITHUB_PR_EVENT_NAMES:
         return _NO_READ_CREDENTIAL_APPROVAL
-    names = _read_pull_request_labels(payload)
+    payload = _load_pr_event_payload(event_name, event_path)
+    number, names = _read_pull_request_approval_payload(payload)
     if READ_CREDENTIAL_APPROVAL_LABEL in names:
-        return ReadCredentialApproval(True, f"PR approval label {READ_CREDENTIAL_APPROVAL_LABEL}")
+        return ReadCredentialApproval(pr_number=number, evidence=f"PR approval label {READ_CREDENTIAL_APPROVAL_LABEL}")
     return _NO_READ_CREDENTIAL_APPROVAL
 
 
-def _read_credential_env_approval(value: str) -> ReadCredentialApproval:
-    """Validate the merge-validation caller approval input.
+def _merge_env_approval_entry(entry: Any, route_pr: dict[tuple[str, str], int], raw_value: str) -> None:
+    """Validate one ``{"pr", "routes"}`` marker entry and record its routes."""
+    if not isinstance(entry, dict) or set(entry) != _READ_CREDENTIAL_ENV_APPROVAL_KEYS:
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {raw_value!r}: each approval must be an object with exactly 'pr' and 'routes'")
+    pr_number = entry["pr"]
+    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {raw_value!r}: 'pr' must be a positive integer, got {pr_number!r}")
+    routes = entry["routes"]
+    if not isinstance(routes, list) or not routes:
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {raw_value!r}: 'routes' must be a non-empty list of 'METHOD /path' strings")
+    for route in routes:
+        key = _normalize_route_rename_key(route, source=f"read-credential approval: {READ_CREDENTIAL_APPROVAL_ENV_VAR} approval")
+        previous = route_pr.get(key)
+        if previous is not None and previous != pr_number:
+            raise RatchetError(f"read-credential approval: route {key[0]} {key[1]} is approved for more than one PR (#{previous} and #{pr_number})")
+        route_pr[key] = pr_number
 
-    Absent, empty or ``false`` is unapproved; the exact label or ``true`` is
-    approved; any other value is a malformed marker and fails closed.
+
+def _read_credential_env_approval(value: str) -> ReadCredentialApproval:
+    """Validate the explicit merge-validation caller approval marker.
+
+    Absent, empty or ``false`` is unapproved. Otherwise the value must be a
+    JSON array of ``{"pr": <positive int>, "routes": ["<METHOD> <path>", ...]}``
+    objects; the approval covers only those exact routes, each bound to its
+    owning PR. The former branch-wide ``true``/label form is malformed and
+    fails closed, as does any other shape.
     """
     normalized = value.strip()
     if not normalized or normalized == "false":
         return _NO_READ_CREDENTIAL_APPROVAL
-    if normalized == READ_CREDENTIAL_APPROVAL_LABEL:
-        return ReadCredentialApproval(True, f"{READ_CREDENTIAL_APPROVAL_ENV_VAR}={READ_CREDENTIAL_APPROVAL_LABEL}")
-    if normalized == "true":
-        return ReadCredentialApproval(True, f"{READ_CREDENTIAL_APPROVAL_ENV_VAR} approval input for PR label {READ_CREDENTIAL_APPROVAL_LABEL}")
-    raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {value!r} (expected {READ_CREDENTIAL_APPROVAL_LABEL!r}, 'true', 'false' or absent)")
+    try:
+        payload = json.loads(normalized)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {value!r} (expected a JSON array of {{'pr', 'routes'}} approvals, 'false' or absent): {exc}") from exc
+    if not isinstance(payload, list):
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {value!r} (expected a JSON array of {{'pr', 'routes'}} approvals)")
+    route_pr: dict[tuple[str, str], int] = {}
+    for entry in payload:
+        _merge_env_approval_entry(entry, route_pr, value)
+    if not route_pr:
+        return _NO_READ_CREDENTIAL_APPROVAL
+    return ReadCredentialApproval(route_pr=route_pr, evidence=f"{READ_CREDENTIAL_APPROVAL_ENV_VAR} approval marker")
 
 
 def _read_credential_addition_approval() -> ReadCredentialApproval:
@@ -1894,7 +1942,8 @@ def _read_credential_loosenings_with_approval(
         if kind != "jwt_only":
             findings.append(f"ADDED {kind} {method} {path}: route not in the base allowlist, and a new shared_secret route outside {_SCIM_ROUTE_PREFIX} cannot be approved even with the PR approval label {READ_CREDENTIAL_APPROVAL_LABEL}; widen the route instead")
             continue
-        if not approval.approved:
+        provenance = approval.provenance(key)
+        if not provenance:
             findings.append(
                 f"ADDED jwt_only {method} {path}: route not in the base allowlist (a new non-mk_ read is a loosening). "
                 f"Widen the route to accept an mk_ key, or for a genuinely new human-only admin read add a 5-field "
@@ -1910,7 +1959,7 @@ def _read_credential_loosenings_with_approval(
         if not owner:
             findings.append(f"ADDED jwt_only {method} {path}: approved addition is missing the named owner (5th tab-separated field); add the owner to the entry")
             continue
-        evidence.append(f"ALLOWED ADDED jwt_only {method} {path} via {approval.evidence}; owner {owner}")
+        evidence.append(f"ALLOWED ADDED jwt_only {method} {path} via {provenance}; owner {owner}")
     findings.extend(
         f"CHANGED {key[0]} {key[1]}: kind {base.entries[key]} -> {current.entries[key]} (a credential-surface change needs a human decision; the PR approval label {READ_CREDENTIAL_APPROVAL_LABEL} does not authorize a kind change)"
         for key in sorted(base.entries.keys() & current.entries.keys())

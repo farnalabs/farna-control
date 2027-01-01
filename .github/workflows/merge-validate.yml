@@ -139,15 +139,18 @@ on:
         default: true
       approved_read_credential_addition:
         description: >-
-          Fail-closed approval marker for a justified ADDED jwt_only entry in
-          read_credential_jwt_only_allowlist.txt. Set true ONLY when the source
-          PR carries the human-applied GitHub label
-          `read-credential-addition-approved`; default false keeps the ratchet
-          shrink-only. Passed to the guard as
+          Fail-closed approval marker for justified ADDED jwt_only entries in
+          read_credential_jwt_only_allowlist.txt, bound per PR and per route. A
+          JSON array of {"pr": <positive int>, "routes": ["<METHOD> <path>",
+          ...]} objects; include an entry ONLY for a source PR that carries the
+          human-applied GitHub label `read-credential-addition-approved` and
+          ONLY the routes that PR adds. Default empty keeps the ratchet
+          shrink-only; a branch-wide boolean or bare label is rejected as
+          malformed. Passed to the guard as
           RATCHET_READ_CREDENTIAL_ADDITION_APPROVED.
         required: false
-        type: boolean
-        default: false
+        type: string
+        default: ""
     secrets:
       SECRET_KEY:
         required: false
@@ -192,14 +195,17 @@ on:
         default: true
       approved_read_credential_addition:
         description: >-
-          Fail-closed approval marker for a justified ADDED jwt_only entry in
-          read_credential_jwt_only_allowlist.txt. Set true ONLY when the source
-          PR carries the human-applied GitHub label
-          `read-credential-addition-approved`; default false keeps the ratchet
-          shrink-only.
+          Fail-closed approval marker for justified ADDED jwt_only entries in
+          read_credential_jwt_only_allowlist.txt, bound per PR and per route. A
+          JSON array of {"pr": <positive int>, "routes": ["<METHOD> <path>",
+          ...]} objects; include an entry ONLY for a source PR that carries the
+          human-applied GitHub label `read-credential-addition-approved` and
+          ONLY the routes that PR adds. Default empty keeps the ratchet
+          shrink-only; a branch-wide boolean or bare label is rejected as
+          malformed.
         required: false
-        type: boolean
-        default: false
+        type: string
+        default: ""
 
 env:
   # Fixed, non-production test fallbacks (same shape as ci.yml / bdd.yml): a
@@ -572,11 +578,13 @@ jobs:
       - name: Fail on a loosened shrink-only baseline
         # The base is named explicitly: this runs on a train branch, so
         # GITHUB_BASE_REF is empty and the resolver would fall through to HEAD^.
-        # The read-credential approval input defaults false (shrink-only); a
-        # caller must set it true ONLY when the source PR carries the
-        # `read-credential-addition-approved` label. The input is passed
-        # verbatim; the guard validates it and fails closed on a malformed
-        # value.
+        # The read-credential approval marker defaults empty (shrink-only); a
+        # caller must supply a JSON array of {"pr", "routes"} objects, each
+        # binding an approved (method, path) route to its owning source PR,
+        # and only for a PR carrying the `read-credential-addition-approved`
+        # label. The input is passed verbatim; the guard parses it strictly
+        # and fails closed on a malformed value (including a branch-wide
+        # boolean).
         working-directory: .
         shell: bash
         env:
