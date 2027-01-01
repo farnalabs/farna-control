@@ -9,6 +9,18 @@
   "compose_checkpoints": [],
   "continuation_run_id": "31bdae35-65a9-4782-880c-e8b5a60eb390",
   "created_at": "2027-01-01T01:43:35Z",
+  "deterministic_repair": {
+    "at": "2027-01-01T02:14:04Z",
+    "attempt": 1,
+    "attempted_transforms": [],
+    "changed_paths": [],
+    "commands": [],
+    "outcome": "inapplicable",
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: frontend unit parity (4 workers)')",
+    "run_id": 53072001236,
+    "status": "fallback",
+    "transforms": []
+  },
   "dispatched_at": "2027-01-01T01:52:49Z",
   "excluded": [
     {
@@ -275,8 +287,60 @@
     }
   ],
   "repair_commit": "508719a80546a117c7434c9fd9020a183a8a9c42",
+  "repair_retries": {
+    "53072001236::file:backend/tests/integration/test_tool_event_ingest.py": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "ype\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798769876079,\"sessionID\":\"ses_d30f6a771ffehLyzl8u2ZDqW1d\",\"part\":{\"id\":\"prt_2cf0a1a44001lGXJ3vRodvM1jl\",\"messageID\":\"msg_2cf0a0ed0001uF1VB09DxNjlmg\",\"sessionID\":\"ses_d30f6a771ffehLyzl8u2ZDqW1d\",\"type\":\"text\",\"text\":\"Fixed the integration test fixture in `backend/tests/integration/test_tool_event_ingest.py:48`: the `pipelines` INSERT now supplies `workspace_id` via `test_default_workspace(:oid)`, satisfying `ck_pipelines_workspace_id_required` (FAR-3678 workspace constraint) that caused all 18 failures.\\n\\nChecks: `git diff --check` and `python3 -m py_compile` passed; ruff not available. Integration tests were not executed because they require Docker/Testcontainers, which fall outside the permitted bounded checks.\",\"time\":{\"start\":1798769875524,\"end\":1798769876024}}}\n{\"type\":\"step_finish\",\"timestamp\":1798769876079,\"sessionID\":\"ses_d30f6a771ffehLyzl8u2ZDqW1d\",\"part\":{\"id\":\"prt_2cf0a1c3d001rfY6obSsF7U8CZ\",\"reason\":\"stop\",\"messageID\":\"msg_2cf0a0ed0001uF1VB09DxNjlmg\",\"sessionID\":\"ses_d30f6a771ffehLyzl8u2ZDqW1d\",\"type\":\"step-finish\",\"tokens\":{\"total\":48827,\"input\":775,\"output\":125,\"reasoning\":55,\"cache\":{\"write\":0,\"read\":47872}},\"cost\":0}}\n",
+        "quick_gate_failure": "- ruff_check: E501 Line too long (341 > 300)\n  --> backend/tests/integration/test_tool_event_ingest.py:48:301\n   |\n46 | \u2026\n47 | \u2026\n48 | \u2026uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, test_default_workspace(:oid))\",\n   |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n49 | \u2026\n50 | \u2026\n   |\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "file:backend/tests/integration/test_tool_event_ingest.py",
+      "last_failure_at": "2027-01-01T02:17:58Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/tests/integration/test_tool_event_ingest.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "detail": "E501 Line too long (341 > 300)\n  --> backend/tests/integration/test_tool_event_ingest.py:48:301\n   |\n46 | \u2026\n47 | \u2026\n48 | \u2026uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, test_default_workspace(:oid))\",\n   |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n49 | \u2026\n50 | \u2026\n   |\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "E501 Line too long (341 > 300)\n  --> backend/tests/integration/test_tool_event_ingest.py:48:301\n   |\n46 | \u2026\n47 | \u2026\n48 | \u2026uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, test_default_workspace(:oid))\",\n   |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n49 | \u2026\n50 | \u2026\n   |\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 53072001236,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 53072001236,
-  "updated_at": "2027-01-01T02:13:28Z",
+  "updated_at": "2027-01-01T02:17:58Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5052,
   "version": 1
