@@ -49,6 +49,7 @@ from farna.core.graph_validator._types import (
     _GRAPH_TOP_LEVEL_FIELDS,
     ValidationIssue,
     ValidationResult,
+    is_non_negative_int,
     try_parse_uuid,
     try_parse_uuids,
 )
@@ -200,11 +201,6 @@ def _string_or_default(value: object, default: str = "?") -> str:
 def _is_valid_number(value: object) -> TypeGuard[int | float]:
     """True for int/float values that are not bool (bool is a subclass of int)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def _is_non_negative_int(value: object) -> bool:
-    """True for a genuine (non-bool) int that is >= 0."""
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _is_valid_retry_budget(value: object) -> bool:
@@ -1706,7 +1702,7 @@ def _check_loop_default_target(
 def _check_loop_max_iterations(edge: dict[str, Any], source: str, result: ValidationResult) -> None:
     """Loop constraint 2: max_iterations must be a positive integer if set."""
     max_it = edge.get("max_iterations")
-    if max_it is not None and not _is_non_negative_int(max_it):
+    if max_it is not None and not is_non_negative_int(max_it):
         result.error(
             "LOOP_INVALID_MAX_ITERATIONS",
             f"Loop edge from '{source}' max_iterations must be a non-negative integer (got {max_it!r})",

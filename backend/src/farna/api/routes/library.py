@@ -3321,6 +3321,9 @@ def _convert_template_edges(
         failure_target = pipeline_edge.get("on_failure_target")
         if isinstance(failure_target, str) and failure_target in node_id_map:
             pipeline_edge["on_failure_target"] = node_id_map[failure_target]
+        default_target = pipeline_edge.get("default_target")
+        if isinstance(default_target, str) and default_target in node_id_map:
+            pipeline_edge["default_target"] = node_id_map[default_target]
         pipeline_edges.append(pipeline_edge)
     return pipeline_edges
 
@@ -3348,6 +3351,8 @@ def _add_pipeline_edges(
                 hitl_review_config=edge_data.get("hitl_review_config"),
                 retry=copy.deepcopy(edge_data.get("retry")),
                 on_failure_target=edge_data.get("on_failure_target"),
+                max_iterations=edge_data.get("max_iterations"),
+                default_target=edge_data.get("default_target"),
                 source_port=edge_data.get("source_port", "out"),
                 target_port=edge_data.get("target_port", "in"),
             )

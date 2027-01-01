@@ -20,7 +20,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .acceptances import blocking_index_acceptance_rationale
+from .acceptances import blocking_index_acceptance_rationale, constraint_replacement_acceptance_rationale
 from .model import RecordedOp, Violation
 
 _ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql)\b")
@@ -1323,6 +1323,110 @@ def _created_tables_for_ops(ops: Sequence[Any]) -> set[str]:
     return tables
 
 
+_CREATE_CHECK_CONSTRAINT_OP = "create_check_constraint"
+
+
+def _constraint_name_key(raw: object) -> str | None:
+    """Normalised constraint name from an operation argument, or ``None``."""
+    if not isinstance(raw, str):
+        return None
+    key = raw.rsplit(".", maxsplit=1)[-1].strip().strip('"').lower()
+    return key or None
+
+
+def _constraint_table_key(raw: object) -> str | None:
+    """Normalised table name from an operation argument, or ``None``."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return _normalize_table_name(raw)
+
+
+def _constraint_op_target(op: RecordedOp) -> tuple[str, str] | None:
+    """Return normalised ``(table, constraint_name)`` for a constraint op."""
+    raw_name = op.args[0] if op.args else op.kwargs.get("constraint_name")
+    raw_table = op.args[1] if len(op.args) > 1 else op.kwargs.get("table_name")
+    name = _constraint_name_key(raw_name)
+    table = _constraint_table_key(raw_table)
+    if name is None or table is None:
+        return None
+    return table, name
+
+
+def _dropped_constraint(op: RecordedOp) -> tuple[str, str] | None:
+    if op.name != "drop_constraint":
+        return None
+    raw_type = op.kwargs.get("type_") if "type_" in op.kwargs else (op.args[2] if len(op.args) > 2 else None)
+    if not isinstance(raw_type, str) or raw_type.lower() != "check":
+        return None
+    return _constraint_op_target(op)
+
+
+def _recreated_check_constraints(ops: list[RecordedOp]) -> set[tuple[str, str]]:
+    """``(table, name)`` pairs for CHECK constraints created by *ops*."""
+    targets: set[tuple[str, str]] = set()
+    for op in ops:
+        if op.name != _CREATE_CHECK_CONSTRAINT_OP:
+            continue
+        target = _constraint_op_target(op)
+        if target is not None:
+            targets.add(target)
+    return targets
+
+
+def _validated_constraints(ops: list[RecordedOp]) -> set[tuple[str, str]]:
+    """``(table, name)`` pairs with an ``ALTER TABLE ... VALIDATE CONSTRAINT`` statement."""
+    targets: set[tuple[str, str]] = set()
+    for sql in _sql_texts_of(ops):
+        for statement in _split_sql_statements(sql):
+            stripped = _strip_sql_comments(statement).strip()
+            match = _VALIDATE_CONSTRAINT_RE.match(stripped)
+            if match is None:
+                continue
+            table = _normalize_table_name(match.group("table"))
+            name = _normalize_table_name(match.group("name"))
+            targets.add((table, name))
+    return targets
+
+
+def _accepted_constraint_replacement(
+    op: RecordedOp,
+    revision: str,
+    recreated_check_constraints: set[tuple[str, str]],
+    validated_constraints: set[tuple[str, str]],
+) -> bool:
+    """Whether *op* is an accepted atomic same-name CHECK constraint replacement.
+
+    The revision must carry a declared ``CONSTRAINT_REPLACEMENT_ACCEPTANCES``
+    rationale, the drop must declare ``type_='check'``, the same migration must
+    recreate a CHECK constraint of the same name on the same table, and it must
+    include a matching ``ALTER TABLE ... VALIDATE CONSTRAINT`` statement for
+    that name. The recreate itself is still classified and held to the NOT
+    VALID rule.
+    """
+    if constraint_replacement_acceptance_rationale(revision) is None:
+        return False
+    dropped = _dropped_constraint(op)
+    return dropped is not None and dropped in recreated_check_constraints and dropped in validated_constraints
+
+
+def _classify_drop_operation(
+    op: RecordedOp,
+    revision: str,
+    recreated_check_constraints: set[tuple[str, str]],
+    validated_constraints: set[tuple[str, str]],
+) -> Violation | None:
+    if _accepted_constraint_replacement(op, revision, recreated_check_constraints, validated_constraints):
+        return None
+    return Violation(
+        path=Path(op.filename).name,
+        revision="",
+        operation=op.name,
+        detail=f"{op.name} is contraction: a running previous release still references the old shape",
+        remedy="land it in a later release behind a declared upgrade stop",
+        lineno=op.lineno,
+    )
+
+
 def _classify_drop_index(op: RecordedOp, recreated_index_names: set[str]) -> Violation | None:
     recreated_name = _dropped_index_name(op)
     if recreated_name is not None and recreated_name in recreated_index_names:
@@ -1341,6 +1445,8 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     """Classify recorded operations against the expand-only rule."""
     created_tables = _created_tables_for_ops(ops)
     recreated_index_names = _recreated_index_names(ops)
+    recreated_check_constraints = _recreated_check_constraints(ops)
+    validated_constraints = _validated_constraints(ops)
     dropped_index_names = {name for op in ops if (name := _dropped_index_name(op)) is not None}
     replaced_index_names = dropped_index_names & recreated_index_names
     annotation_cache: dict[str, list[str]] = {}
@@ -1363,14 +1469,7 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
         elif op.name in {"execute", _BIND_EXECUTE}:
             result = _classify_execute(op, created_tables, annotation_cache, revision, recreated_index_names, replaced_index_names)
         elif op.name in {"drop_column", "drop_table", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
-            result = Violation(
-                path=Path(op.filename).name,
-                revision="",
-                operation=op.name,
-                detail=f"{op.name} is contraction: a running previous release still references the old shape",
-                remedy="land it in a later release behind a declared upgrade stop",
-                lineno=op.lineno,
-            )
+            result = _classify_drop_operation(op, revision, recreated_check_constraints, validated_constraints)
         elif op.name == "alter_column":
             result = _classify_alter_column(op)
         else:
@@ -1471,6 +1570,10 @@ def classify_file(path: Path) -> list[Violation]:
 # ---------------------------------------------------------------------------
 _IDENTIFIER_PART = r'(?:[A-Za-z0-9_$]+|"(?:[^"]|"")+")'
 _QUALIFIED_IDENTIFIER = rf"{_IDENTIFIER_PART}(?:\.{_IDENTIFIER_PART})*"
+_VALIDATE_CONSTRAINT_RE = re.compile(
+    rf"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?P<table>{_QUALIFIED_IDENTIFIER})\s+VALIDATE\s+CONSTRAINT\s+(?P<name>{_QUALIFIED_IDENTIFIER})\s*;?\s*$",
+    re.IGNORECASE,
+)
 _CREATE_TABLE_RE = re.compile(
     rf"^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?P<if_not_exists>IF\s+NOT\s+EXISTS\s+)?(?P<table>{_QUALIFIED_IDENTIFIER})",
     re.IGNORECASE,

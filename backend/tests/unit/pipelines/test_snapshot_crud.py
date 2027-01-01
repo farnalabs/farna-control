@@ -570,7 +570,16 @@ class TestRollbackToSnapshot:
         target.pipeline_id = pid
         target.graph_json = {
             "nodes": nodes,
-            "edges": [{"source": "a", "target": "b", "type": "normal", "hitl_review_config": new_edge_cfg}],
+            "edges": [
+                {
+                    "source": "a",
+                    "target": "b",
+                    "type": "loop",
+                    "hitl_review_config": new_edge_cfg,
+                    "max_iterations": 3,
+                    "default_target": "a",
+                }
+            ],
         }
         pipeline = MagicMock()
         pipeline.organisation_id = org_id
@@ -613,8 +622,10 @@ class TestRollbackToSnapshot:
         assert new_edge.pipeline_id == pid
         assert str(new_edge.source_node_id) == "a"
         assert str(new_edge.target_node_id) == "b"
-        assert new_edge.edge_type == "normal"
+        assert new_edge.edge_type == "loop"
         assert new_edge.hitl_review_config == new_edge_cfg
+        assert new_edge.max_iterations == 3
+        assert new_edge.default_target == "a"
 
         mock_create.assert_awaited_once_with(session, pipeline_id=pid, account_id=None, version_kind="edit", created_kind="rollback")
 

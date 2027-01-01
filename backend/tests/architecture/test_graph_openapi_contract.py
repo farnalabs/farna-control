@@ -138,6 +138,8 @@ _EXPECTED_NODE_NULLABLE = {
 _EXPECTED_EDGE_NULLABLE = {
     "condition_expression",
     "hitl_review_config",
+    "max_iterations",
+    "default_target",
 }
 
 

@@ -592,6 +592,8 @@ async def _load_pipeline_and_edges(session: AsyncSession, pipeline_id: uuid.UUID
             # tolerates older row/double shapes that predate these columns.
             "retry": copy.deepcopy(getattr(edge, "retry", None)),
             "on_failure_target": getattr(edge, "on_failure_target", None),
+            "max_iterations": getattr(edge, "max_iterations", None),
+            "default_target": getattr(edge, "default_target", None),
         }
         for edge in edges
     ]
