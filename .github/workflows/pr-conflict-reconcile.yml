@@ -321,6 +321,7 @@ jobs:
               echo "::warning::CONFLICT_DISPATCH_COOLDOWN_MINUTES is not a whole number of minutes ('${COOLDOWN_MINUTES}'); proceeding without the per-PR conflict-dispatch cooldown so a bad value cannot block dispatch."
               COOLDOWN_MINUTES=0
               ;;
+            *) ;;
           esac
           COOLDOWN_SECONDS=$((COOLDOWN_MINUTES * 60))
           # Prefix shared by the marker comment this step posts after a
@@ -462,6 +463,7 @@ jobs:
                 fi
                 case "${FUTURE_COOLDOWN_MARKERS:-}" in
                   ''|*[!0-9]*) FUTURE_COOLDOWN_MARKERS=0 ;;
+                  *) ;;
                 esac
                 if [ "$FUTURE_COOLDOWN_MARKERS" -gt 0 ]; then
                   echo "::warning::PR #$PR_NUM: ignored ${FUTURE_COOLDOWN_MARKERS} future-dated FAR-3825 dispatch-cooldown marker(s) for head $HEAD_SHA (clock skew or forged); a future timestamp never suppresses dispatch."
