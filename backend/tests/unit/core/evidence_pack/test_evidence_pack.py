@@ -30,6 +30,7 @@ from farna.core.evidence_pack import (
     verify_evidence_pack,
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.redaction import EXCLUSION_MANIFEST_NOTE, PACK_EXCLUDED_FIELDS
 from farna.core.evidence_pack.verify import (
     OUTCOME_NOT_VERIFIED,
     OUTCOME_TAMPERED,
@@ -1324,3 +1325,101 @@ class TestVerifyOutcomeVocabulary:
 
         assert payload["outcome"] == OUTCOME_VERIFIED
         assert payload["valid"] is True
+
+
+def _exclusion_manifest(excluded_fields: list[str]) -> dict[str, Any]:
+    return {
+        "version": "1",
+        "redacted_fields": [],
+        "excluded_fields": excluded_fields,
+        "redacted_event_count": 0,
+        "note": EXCLUSION_MANIFEST_NOTE,
+    }
+
+
+class TestCaptureDegradedAndExclusionSurfaces:
+    def test_clean_pack_serialises_the_full_result_without_optional_markers(self) -> None:
+        private_pem, public_pem = _keypair()
+
+        result = verify_evidence_pack(_build(private_pem), public_key_pem=public_pem)
+
+        assert result.exclusion_manifest is None
+        assert result.capture_degraded is None
+        assert result.capture_degraded_note is None
+        assert result.to_dict() == {
+            "valid": True,
+            "outcome": OUTCOME_VERIFIED,
+            "manifest_ok": True,
+            "authorship_ok": True,
+            "files_ok": True,
+            "chain_ok": True,
+            "errors": [],
+        }
+
+    def test_capture_degraded_and_exclusion_manifest_surface_and_serialise(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        exclusion = _exclusion_manifest(sorted(PACK_EXCLUDED_FIELDS))
+        pack["manifest"]["capture_degraded"] = True
+        pack["manifest"]["capture_degraded_note"] = "This run record is capture-degraded and is not complete."
+        pack["manifest"]["exclusion_manifest"] = exclusion
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+        assert result.capture_degraded is True
+        assert result.capture_degraded_note == "This run record is capture-degraded and is not complete."
+        assert result.exclusion_manifest == exclusion
+        payload = result.to_dict()
+        assert payload["capture_degraded"] is True
+        assert payload["capture_degraded_note"] == "This run record is capture-degraded and is not complete."
+        assert payload["exclusion_manifest"] == exclusion
+
+    def test_invalid_capture_degraded_marker_and_note_are_not_surfaced(self) -> None:
+        private_pem, public_pem = _keypair()
+        cases: tuple[tuple[Any, Any, Any, Any], ...] = (
+            ("yes", "not empty", None, "not empty"),
+            (True, "", True, None),
+            (True, 123, True, None),
+        )
+        for degraded, note, expected_degraded, expected_note in cases:
+            pack = _build(private_pem)
+            pack["manifest"]["capture_degraded"] = degraded
+            pack["manifest"]["capture_degraded_note"] = note
+            pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+            result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+            assert result.capture_degraded is expected_degraded
+            assert result.capture_degraded_note == expected_note
+
+    def test_capture_degraded_and_exclusion_surfaces_are_withheld_when_authorship_fails(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["capture_degraded"] = True
+        pack["manifest"]["capture_degraded_note"] = "degraded"
+        pack["manifest"]["exclusion_manifest"] = _exclusion_manifest(sorted(PACK_EXCLUDED_FIELDS))
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+        pack["signature"]["value"] = base64.b64encode(b"\x00" * 64).decode("ascii")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.authorship_ok is False
+        assert result.exclusion_manifest is None
+        assert result.capture_degraded is None
+        assert result.capture_degraded_note is None
+        assert "capture_degraded" not in result.to_dict()
+
+    def test_incomplete_exclusion_manifest_is_rejected(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["exclusion_manifest"] = _exclusion_manifest([])
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.valid is False
+        assert result.outcome == OUTCOME_TAMPERED
+        assert any("exclusion manifest does not enumerate excluded field(s)" in error for error in result.errors)
