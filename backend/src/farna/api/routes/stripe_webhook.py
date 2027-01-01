@@ -604,7 +604,7 @@ def _metadata_entries(metadata: dict[str, Any], seen: set[str]) -> Iterator[tupl
 
 
 def _metadata_pairs(obj: dict[str, Any]) -> list[tuple[str, str]]:
-    """The metadata we set on the purchase (``starts_at`` and friends).
+    """The purchase metadata rendered for the operator alert.
 
     Bounded (``_METADATA_PAIR_LIMIT`` keys) so a pathological metadata blob
     cannot bloat the email. See :func:`_metadata_entries` for the per-key rules.
@@ -1054,9 +1054,6 @@ async def _dispatch_fulfilment(background_tasks: BackgroundTasks, settings: Sett
             )
         fulfilment.update(renewal_mode=RENEWAL_MODE_AUTO, billing_period=period)
     else:
-        # A first purchase starts at the payment instant; any ``starts_at``
-        # metadata is ignored, so a future, out-of-range or malformed value
-        # never delays the licence and never refuses the paid invoice.
         fulfilment.update(
             renewal_mode=_renewal_mode_for(event),
             purchased_at=_purchased_at(event),
