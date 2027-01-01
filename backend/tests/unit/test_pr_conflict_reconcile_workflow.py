@@ -314,8 +314,8 @@ def test_fingerprint_is_keyed_on_pr_and_main_sha() -> None:
 
 def test_resolves_main_sha_for_the_fingerprint() -> None:
     """FAR-1935: the main SHA the fingerprint keys on must be resolved by the
-    workflow. This job has no actions/checkout step and therefore no git remote,
-    so it is fetched through the GitHub API."""
+    workflow through the explicit GitHub API path, which does not depend on the
+    checkout's state."""
     raw = _raw()
     assert "repos/farnalabs/farna-control/commits/main" in raw, "Workflow does not resolve the tip of main (FAR-1935)"
     assert "MAIN_SHA=" in raw, "Workflow never assigns MAIN_SHA (FAR-1935)"
@@ -673,6 +673,24 @@ def test_approved_main_based_conflict_is_deferred_and_reported_merge_queue_owned
 
 
 @pytest.mark.posix_only
+def test_approved_main_based_stack_root_conflict_is_dispatched_not_deferred(tmp_path: Path) -> None:
+    """FAR-3825: Batch Merge excludes a whole stack, including a main-based root
+    another open PR is based on, so such a conflicting root must be dispatched."""
+    _, dispatch, notify, summary = _run_detect(
+        tmp_path,
+        [
+            _open_pr(604, "feat/stack-root", review_decision="APPROVED"),
+            _open_pr(605, "feat/stack-child", review_decision="CHANGES_REQUESTED", base_ref_name="feat/stack-root"),
+        ],
+    )
+    assert [pr["number"] for pr in dispatch] == [605, 604], "both the stack root and its unapproved child must be dispatched"
+    assert not notify
+    assert "| Deferred to Batch Merge | 0 |" in summary, "a stack root is not deferrable to Batch Merge"
+    not_deferrable_section = summary.split("### Approved conflicts NOT deferrable to Batch Merge", 1)[1]
+    assert "PR #604" in not_deferrable_section
+
+
+@pytest.mark.posix_only
 def test_approved_manual_delivery_conflict_is_notified_not_deferred(tmp_path: Path) -> None:
     """FAR-3825: Batch Merge skips hold-labelled PRs, so an APPROVED
     manual-delivery conflict must take this workflow's human notify path."""
@@ -768,6 +786,18 @@ def test_cooldown_marker_written_by_the_step_suppresses_the_next_cycle(tmp_path:
     assert "FAR-3825 cooldown" in second.stdout
     assert not (tmp_path / "dispatch_calls.log").exists(), "the marker written by the first cycle must suppress the second"
     assert "skipped=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.posix_only
+def test_future_dated_cooldown_marker_does_not_suppress_dispatch(tmp_path: Path) -> None:
+    """FAR-3825: a marker timestamped in the future (clock skew or a forged
+    comment) must never suppress dispatch, and the ignore must be loud."""
+    _prepare_dispatch_step(tmp_path, comments=[_cooldown_marker(_HEAD_SHA, int(time.time()) + 3600)])
+    result = _run_dispatch_step(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "future-dated FAR-3825 dispatch-cooldown marker" in result.stdout
+    assert (tmp_path / "dispatch_calls.log").exists(), "a future-dated marker must not suppress dispatch"
+    assert "dispatched=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
 
 
 @pytest.mark.posix_only

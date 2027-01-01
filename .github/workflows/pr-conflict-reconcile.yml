@@ -17,23 +17,26 @@
 # conflict fixes, leaving this workflow as the single dispatch path.
 #
 # OWNERSHIP SPLIT (FAR-3825) - defer a conflicting PR to Batch Merge ONLY when
-# it is APPROVED, has no label in HOLD_LABELS (currently manual-delivery), and
-# is based directly on main. Do not widen that condition: Batch Merge excludes
-# hold-labelled PRs and conflicting members of a stack, so those cases must stay
-# visible to this workflow.
-#   - APPROVED + CONFLICTING + main-base + no hold label: deferred to the Batch
-#     Merge conflict stage. Batch Merge selects approved PRs, merges them on a
-#     batch branch and resolves a conflict there (bounded attempts, then a drop
-#     notice). Dispatching here would duplicate that work: the fingerprint below
-#     varies with the tip of main, so such a PR was re-dispatched roughly hourly,
-#     and since FAR-3801 raised the Branch Fixer v3 Conflict node budget to 3300s
-#     each duplicate attempt can burn about 50 minutes.
+# it is APPROVED, has no label in HOLD_LABELS (currently manual-delivery), is
+# based directly on main, and is not itself the base branch of another open PR.
+# Do not widen that condition: Batch Merge excludes hold-labelled PRs and every
+# member of a stack (including a main-based stack root another open PR is based
+# on) when it is conflicting, so those cases must stay visible to this workflow.
+#   - APPROVED + CONFLICTING + main-base + no hold label + not a stack root:
+#     deferred to the Batch Merge conflict stage. Batch Merge selects approved
+#     PRs, merges them on a batch branch and resolves a conflict there (bounded
+#     attempts, then a drop notice). Dispatching here would duplicate that work:
+#     the fingerprint below varies with the tip of main, so such a PR was
+#     re-dispatched roughly hourly, and since FAR-3801 raised the Branch Fixer v3
+#     Conflict node budget to 3300s each duplicate attempt can burn about 50
+#     minutes.
 #   - Batch Merge deliberately unstacks a PR whose base branch head is already an
 #     ancestor of main (see _base_branch_is_main_based), and this workflow may
 #     dispatch that PR instead. That conservative overlap is accepted: it is a
 #     duplicate attempt, never a stranded PR.
-#   - All other conflicts, including approved stacked PRs and approved PRs with a
-#     hold label, remain this workflow's: dispatch or notify as appropriate.
+#   - All other conflicts, including approved stacked PRs, approved stack roots
+#     and approved PRs with a hold label, remain this workflow's: dispatch or
+#     notify as appropriate.
 #   - Not-yet-approved conflicts (reviewDecision CHANGES_REQUESTED /
 #     REVIEW_REQUIRED: Batch Merge will not select them because its selection
 #     requires APPROVED) are this workflow's, under a bounded per-PR cooldown
@@ -162,43 +165,61 @@ jobs:
           fi
 
           # Split conflicting non-draft PRs into four sets (FAR-3825):
-          #   DEFERRED → APPROVED + main base + no manual-delivery: the Batch
-          #              Merge conflict stage can own these, so report them only.
-          #              Batch Merge does NOT select hold-labelled PRs, conflicting
-          #              stack members, or PRs based on another branch, so those
-          #              stay with this workflow below.
+          #   DEFERRED → APPROVED + main base + no manual-delivery + not the base
+          #              of another open PR: the Batch Merge conflict stage can own
+          #              only these, so report them only. Batch Merge excludes
+          #              hold-labelled PRs, PRs based on another branch, and every
+          #              member of a stack (including a main-based stack root that
+          #              another open PR is based on) when it is conflicting.
           #   NOT_DEFERRABLE → APPROVED + conflicting + non-draft but NOT
-          #              deferrable here (hold label or non-main base): reported
-          #              separately; a non-held one still reaches DISPATCH.
+          #              deferrable here (hold label, non-main base, or stack root):
+          #              reported separately; a non-held one still reaches DISPATCH.
           #   DISPATCH → everything conflicting, non-draft, not cant-autofix,
-          #              not manual-delivery, and not deferred (cap 5, newest first)
+          #              not manual-delivery, and not deferrable (cap 5, newest first)
           #   NOTIFY → manual-delivery conflicts that are not cant-autofix
           #            (human path, regardless of review state)
           # Drafts and PRs with cant-autofix → skip dispatch/notify.
 
-          DEFERRED=$(jq '[.[] |
-            select(.mergeable == "CONFLICTING") |
-            select(.isDraft == false) |
-            select(.reviewDecision == "APPROVED") |
-            select([.labels // [] | .[].name] | index("manual-delivery") | not) |
-            select(.baseRefName == "main")
-          ] | sort_by(-.number)' /tmp/open_prs.json)
+          DEFERRED=$(jq '
+            . as $all |
+            [ .[] |
+              select(.mergeable == "CONFLICTING") |
+              select(.isDraft == false) |
+              select(.reviewDecision == "APPROVED") |
+              select([.labels // [] | .[].name] | index("manual-delivery") | not) |
+              select(.baseRefName == "main") |
+              . as $pr |
+              select(([$all[] | select((.number != $pr.number) and (.baseRefName == $pr.headRefName))] | length) == 0)
+            ] | sort_by(-.number)' /tmp/open_prs.json)
 
-          NOT_DEFERRABLE=$(jq '[.[] |
-            select(.mergeable == "CONFLICTING") |
-            select(.isDraft == false) |
-            select(.reviewDecision == "APPROVED") |
-            select(((.baseRefName // "") != "main") or
-                   (([.labels // [] | .[].name] | index("manual-delivery")) != null))
-          ] | sort_by(-.number)' /tmp/open_prs.json)
+          NOT_DEFERRABLE=$(jq '
+            . as $all |
+            [ .[] |
+              select(.mergeable == "CONFLICTING") |
+              select(.isDraft == false) |
+              select(.reviewDecision == "APPROVED") |
+              . as $pr |
+              select(
+                ((($pr.baseRefName // "") != "main")
+                 or (([$pr.labels // [] | .[].name] | index("manual-delivery")) != null))
+                or (([$all[] | select((.number != $pr.number) and (.baseRefName == $pr.headRefName))] | length) > 0)
+              )
+            ] | sort_by(-.number)' /tmp/open_prs.json)
 
-          DISPATCH=$(jq '[.[] |
-            select(.mergeable == "CONFLICTING") |
-            select(.isDraft == false) |
-            select([.labels // [] | .[].name] | index("cant-autofix") | not) |
-            select([.labels // [] | .[].name] | index("manual-delivery") | not) |
-            select(((.reviewDecision == "APPROVED") and (.baseRefName == "main")) | not)
-          ] | sort_by(-.number) | .[:5]' /tmp/open_prs.json)
+          DISPATCH=$(jq '
+            . as $all |
+            [ .[] |
+              select(.mergeable == "CONFLICTING") |
+              select(.isDraft == false) |
+              select([.labels // [] | .[].name] | index("cant-autofix") | not) |
+              select([.labels // [] | .[].name] | index("manual-delivery") | not) |
+              . as $pr |
+              select(
+                (((($pr.reviewDecision == "APPROVED") and (($pr.baseRefName // "") == "main"))
+                  and (([$all[] | select((.number != $pr.number) and (.baseRefName == $pr.headRefName))] | length) == 0)))
+                | not
+              )
+            ] | sort_by(-.number) | .[:5]' /tmp/open_prs.json)
 
           NOTIFY=$(jq '[.[] |
             select(.mergeable == "CONFLICTING") |
@@ -237,15 +258,15 @@ jobs:
           if [ "$DEFERRED_COUNT" -gt 0 ]; then
             echo "### Approved conflicts (owned by the Batch Merge conflict stage — NOT dispatched here):" >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "These PRs are APPROVED, based on main and carry no manual-delivery label: Batch Merge selects them and resolves the conflict on its batch branch, so the Branch Fixer is not dispatched for them from this workflow." >> "$GITHUB_STEP_SUMMARY"
+            echo "These PRs are APPROVED, based on main, carry no manual-delivery label and are not the base of another open PR: Batch Merge selects them and resolves the conflict on its batch branch, so the Branch Fixer is not dispatched for them from this workflow." >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "$DEFERRED" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$NOT_DEFERRABLE_COUNT" -gt 0 ]; then
-            echo "### Approved conflicts NOT deferrable to Batch Merge (hold label or non-main base):" >> "$GITHUB_STEP_SUMMARY"
+            echo "### Approved conflicts NOT deferrable to Batch Merge (hold label, non-main base, or stack root):" >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "Batch Merge cannot own these (it skips hold-labelled PRs and conflicting stack members), so they are handled by this workflow's dispatch or notify path." >> "$GITHUB_STEP_SUMMARY"
+            echo "Batch Merge cannot own these (it skips hold-labelled PRs and conflicting stack members, including a stack root another open PR is based on), so they are handled by this workflow's dispatch or notify path." >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "$NOT_DEFERRABLE" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
@@ -258,7 +279,7 @@ jobs:
             echo "### Manual-delivery PRs (notify only):" >> "$GITHUB_STEP_SUMMARY"
             echo "$NOTIFY" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ "$DEFERRED_COUNT" -eq 0 ] && [ "$DISPATCH_COUNT" -eq 0 ] && [ "$NOTIFY_COUNT" -eq 0 ]; then
+          if [ "$DEFERRED_COUNT" -eq 0 ] && [ "$NOT_DEFERRABLE_COUNT" -eq 0 ] && [ "$DISPATCH_COUNT" -eq 0 ] && [ "$NOTIFY_COUNT" -eq 0 ]; then
             echo "No conflicted PRs found." >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -409,7 +430,10 @@ jobs:
             # FAIL OPEN, LOUDLY: a marker that cannot be read or parsed NEVER
             # blocks the dispatch (a GET failure must not wedge conflict
             # reconciliation the way FAR-528's silent skip did); it warns with
-            # this cycle's unknown cooldown state and dispatches as before.
+            # this cycle's unknown cooldown state and dispatches as before. A
+            # marker timestamped in the future (clock skew or a forged comment)
+            # is ignored and warned about, so it can never suppress dispatch
+            # indefinitely.
             if [ "$COOLDOWN_SECONDS" -gt 0 ] && [ -n "$HEAD_SHA" ]; then
               COOLDOWN_READ_RC=0
               COOLDOWN_ERR=$(mktemp)
@@ -418,14 +442,26 @@ jobs:
                 ERR=$(head -c 300 "$COOLDOWN_ERR" 2>/dev/null | tr '\n' ' ' || true)
                 echo "::warning::Could not read comments for PR #$PR_NUM (rc=${COOLDOWN_READ_RC}) to check the FAR-3825 dispatch-cooldown marker; dispatching without the cooldown guard rather than blocking dispatch.${ERR:+ gh pr view stderr: $ERR}"
               else
-                NEWEST_COOLDOWN_EPOCH=$(printf '%s' "$COOLDOWN_COMMENTS" | jq -r --arg sha "$HEAD_SHA" --arg prefix "${COOLDOWN_MARKER_PREFIX} " '
+                COOLDOWN_EVAL=$(printf '%s' "$COOLDOWN_COMMENTS" | jq -r --arg sha "$HEAD_SHA" --arg prefix "${COOLDOWN_MARKER_PREFIX} " --argjson now "$NOW_EPOCH" '
                   [ .comments[]
                     | (.body // "")
                     | select(contains($prefix))
                     | capture("<!-- pr-conflict-reconciler:dispatch-cooldown head:(?<head>[0-9a-f]+) at:(?<at>[0-9]+) -->")
                     | select(.head == $sha)
                     | (.at | tonumber)
-                  ] | max // 0' 2>"$COOLDOWN_ERR") || COOLDOWN_READ_RC=$?
+                  ] as $ats
+                  | "\([$ats[] | select(. <= $now)] | max // 0) \([$ats[] | select(. > $now)] | length)"' 2>"$COOLDOWN_ERR") || COOLDOWN_READ_RC=$?
+                NEWEST_COOLDOWN_EPOCH=""
+                FUTURE_COOLDOWN_MARKERS=0
+                if [ "$COOLDOWN_READ_RC" -eq 0 ]; then
+                  read -r NEWEST_COOLDOWN_EPOCH FUTURE_COOLDOWN_MARKERS <<< "$COOLDOWN_EVAL" || true
+                fi
+                case "${FUTURE_COOLDOWN_MARKERS:-}" in
+                  ''|*[!0-9]*) FUTURE_COOLDOWN_MARKERS=0 ;;
+                esac
+                if [ "$FUTURE_COOLDOWN_MARKERS" -gt 0 ]; then
+                  echo "::warning::PR #$PR_NUM: ignored ${FUTURE_COOLDOWN_MARKERS} future-dated FAR-3825 dispatch-cooldown marker(s) for head $HEAD_SHA (clock skew or forged); a future timestamp never suppresses dispatch."
+                fi
                 if [ "$COOLDOWN_READ_RC" -ne 0 ] || ! [[ "$NEWEST_COOLDOWN_EPOCH" =~ ^[0-9]+$ ]]; then
                   ERR=$(head -c 300 "$COOLDOWN_ERR" 2>/dev/null | tr '\n' ' ' || true)
                   echo "::warning::Could not evaluate the FAR-3825 dispatch-cooldown marker for PR #$PR_NUM (rc=${COOLDOWN_READ_RC}, value='${NEWEST_COOLDOWN_EPOCH}'); dispatching without the cooldown guard rather than blocking dispatch.${ERR:+ jq stderr: $ERR}"
