@@ -43,13 +43,17 @@ def _discard_chunk_trailers(stream: io.BufferedIOBase) -> None:
             return
 
 
+def _read_chunk_size(line: bytes) -> int:
+    return int(line.split(b";", 1)[0].strip(), 16)
+
+
 def _read_chunked_body(stream: io.BufferedIOBase) -> bytes:
     chunks: list[bytes] = []
     while True:
         line = stream.readline()
         if not line:
             break
-        size = int(line.split(b";", 1)[0].strip(), 16)
+        size = _read_chunk_size(line)
         if size == 0:
             _discard_chunk_trailers(stream)
             break
@@ -219,7 +223,7 @@ def _free_port() -> int:
 
 
 def _loopback_url(port: int, path: str = "") -> str:
-    return urllib.parse.urlunsplit(("http", f"{LOOPBACK_HOST}:{port}", path, "", ""))
+    return urllib.parse.urlunsplit(("http", f"{LOOPBACK_HOST}:{port}", path, "", ""))  # NOSONAR - loopback smoke endpoint only
 
 
 def _http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 10.0) -> Any:

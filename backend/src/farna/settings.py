@@ -866,6 +866,8 @@ class Settings(BaseSettings):
     # TTL itself stays independent (claims are reset by the claim-expiry
     # sweep); the grace is the SECOND, much longer window after gate expiry.
     hitl_park_grace_seconds: int = Field(default=86400, alias="HITL_PARK_GRACE_SECONDS", ge=60, le=604800)
+
+    tool_event_stream_absence_window_seconds: int = Field(default=1800, alias="TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS", ge=1, le=604800)
     # FAR-648 HITL-gate-expiry terminalizer: an ``awaiting_human`` run whose
     # open gate expired UNCLAIMED and UNDECIDED more than this window ago is a
     # zombie (nobody claimed it; a decision will never arrive) that still holds

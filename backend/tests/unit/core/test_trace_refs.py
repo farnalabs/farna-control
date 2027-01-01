@@ -17,6 +17,7 @@ from farna.core.cost_controller.finalize import finalize_cost
 from farna.core.trace_refs import (
     TRACE_STATUS_LADDER,
     LangfuseTarget,
+    build_instance_tag,
     build_tags,
     build_trace_link,
     derive_trace_status,
@@ -197,6 +198,45 @@ class TestTagsAndProvenance:
     def test_attempt_number_falls_back_to_one_for_non_numeric_suffix(self) -> None:
         assert parse_attempt_number(f"run:{_RUN_ID}:node:node-a:deadbeef") == 1
 
+    def test_build_tags_without_instance_keeps_the_three_base_tags(self) -> None:
+        assert build_tags(run_id=_RUN_ID, node_id="node-a", attempt=2) == (
+            f"farna:run_id={_RUN_ID}",
+            "farna:node_id=node-a",
+            "farna:attempt=2",
+        )
+
+    def test_build_tags_appends_a_normalised_instance_tag(self) -> None:
+        tags = build_tags(run_id=_RUN_ID, node_id="node-a", attempt=2, instance="  Acme_Org-1.v2:prod  ")
+
+        assert tags == (
+            f"farna:run_id={_RUN_ID}",
+            "farna:node_id=node-a",
+            "farna:attempt=2",
+            "farna:instance=Acme_Org-1.v2:prod",
+        )
+
+    @pytest.mark.parametrize(
+        "slug",
+        [None, "", "   ", "bad\x00slug", "bad\nslug", "has space", "bad/slash", "caf\u00e9", 123],
+        ids=["none", "empty", "blank", "nul", "newline", "space", "slash", "non_ascii", "non_str"],
+    )
+    def test_build_instance_tag_omits_unusable_slugs(self, slug: Any) -> None:
+        assert build_instance_tag(slug) is None
+        assert len(build_tags(run_id=_RUN_ID, node_id="node-a", attempt=2, instance=slug)) == 3
+
+    def test_build_instance_tag_truncates_to_the_langfuse_tag_limit(self) -> None:
+        tag = build_instance_tag("a" * 300)
+
+        assert tag == "farna:instance=" + ("a" * 185)
+        assert tag is not None
+        assert len(tag) == 200
+
+    def test_attempt_claim_number_is_shared_by_the_attempt_tag(self) -> None:
+        attempt_key = f"run:{_RUN_ID}:node:node-a:4"
+
+        assert parse_attempt_number(attempt_key) == 4
+        assert build_tags(run_id=_RUN_ID, node_id="node-a", attempt=parse_attempt_number(attempt_key))[2] == "farna:attempt=4"
+
 
 class TestSessionIdParse:
     def test_parses_top_level_session_id_from_jsonl_stream(self) -> None:
@@ -272,6 +312,26 @@ class TestRecordTraceRef:
         assert row.link_kind == "session"
         assert row.status == TRACE_STATUS_SESSION_SEEN
         assert row.provenance == {"trace": "reported", "session_id": "observed", "tags": "derived"}
+
+    async def test_record_keeps_the_three_stored_tag_columns_without_instance(self) -> None:
+        session = _FakeSession()
+
+        written = await record_trace_ref(
+            session,  # type: ignore[arg-type]
+            organisation_id=_ORG_ID,
+            run_id=_RUN_ID,
+            node_id="node-a",
+            attempt=2,
+        )
+
+        assert written is True
+        row = session.added[0]
+        assert (row.run_tag, row.node_tag, row.attempt_tag) == (
+            f"farna:run_id={_RUN_ID}",
+            "farna:node_id=node-a",
+            "farna:attempt=2",
+        )
+        assert "instance_tag" not in trace_ref_contract(row)
 
     async def test_write_failure_is_fail_open_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
         session = _FakeSession(fail=True)
@@ -466,6 +526,38 @@ class TestTargetResolution:
 
         assert target.host == "https://env.langfuse.test"
         assert target.project_id == "env-proj"
+
+
+class TestOrgTargetResolution:
+    async def test_settings_read_failure_falls_back_to_env_and_logs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setenv("LANGFUSE_HOST", "https://env.langfuse.test")
+        monkeypatch.setenv("LANGFUSE_PROJECT_ID", "env-proj")
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(side_effect=RuntimeError("db down"))):
+            target = await resolve_langfuse_target_for_org(_FakeSession(), _ORG_ID)
+
+        assert target.host == "https://env.langfuse.test"
+        assert target.project_id == "env-proj"
+        assert "trace_refs.org_settings_read_failed" in caplog.text
+
+    async def test_settings_read_cancellation_propagates(self) -> None:
+        with (
+            patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(side_effect=asyncio.CancelledError)),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await resolve_langfuse_target_for_org(_FakeSession(), _ORG_ID)
+
+    async def test_non_dict_org_settings_yield_unconfigured_target(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+        monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=["not", "a", "dict"])):
+            target = await resolve_langfuse_target_for_org(_FakeSession(), _ORG_ID)
+
+        assert target.host is None
+        assert target.project_id is None
 
 
 class TestContractSerialization:

@@ -1,0 +1,2 @@
+{"type":"step_start","timestamp":1792383280000,"part":{"type":"step-start"}}
+{"type":"step_finish","timestamp":1792383280200,"part":{"type":"step-finish","cost":0.00009,"tokens":{"input":100,"output":20,"total":120}}}

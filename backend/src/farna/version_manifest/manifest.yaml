@@ -160,6 +160,14 @@ bindings:
     adapter: loopback-http-model-endpoint
     role: additional_named
     contract_version: "1.0"
+  - port: model_endpoint
+    adapter: direct-provider-endpoint
+    role: additional_named
+    contract_version: "1.0"
+  - port: model_endpoint
+    adapter: external-gateway-endpoint
+    role: additional_named
+    contract_version: "1.0"
 capabilities:
   - port: tracker
     adapter: linear
@@ -248,6 +256,34 @@ capabilities:
     optional: []
     status: supported
     proof: "conformance-kit:model_endpoint:sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a:1.0"
+  - port: model_endpoint
+    adapter: direct-provider-endpoint
+    contract_version: "1.0"
+    required:
+      - completion.invoke
+      - completion.stream
+      - completion.structured
+      - embeddings.create
+      - health.probe
+      - model.list
+      - usage.report
+    optional: []
+    status: supported
+    proof: "conformance-kit:model_endpoint:sha256:a76434bf80d9cf2bf6bc0119dfd07c5aba153b110708d38a973e3875896a83cd:1.0"
+  - port: model_endpoint
+    adapter: external-gateway-endpoint
+    contract_version: "1.0"
+    required:
+      - completion.invoke
+      - completion.stream
+      - completion.structured
+      - embeddings.create
+      - health.probe
+      - model.list
+      - usage.report
+    optional: []
+    status: supported
+    proof: "conformance-kit:model_endpoint:sha256:ecb7a02d374f55a6a2d64df1de69b20e6eab14b3a0d3b0609f8dafbd5abdaecf:1.0"
 capability_deltas:
   - port: tracker
     adapter: linear

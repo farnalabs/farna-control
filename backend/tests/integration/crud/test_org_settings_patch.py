@@ -1386,3 +1386,46 @@ async def test_otel_agent_trace_nested_patch_composes_sibling_subfields(db_engin
     }
     stored = await _read_otel(db_engine, org_id)
     assert stored["agent_trace"] == second["agent_trace"]
+
+
+async def test_otel_agent_trace_read_refs_round_trip_and_survive_sibling_patch(db_engine: AsyncEngine) -> None:
+    """FAR-3803: the optional Langfuse read refs persist under the agent_trace block."""
+    from farna.db.crud.observability import update_otel_config
+
+    org_id = await _create_org(db_engine, f"org-{uuid.uuid4().hex[:8]}")
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    session = factory()
+    await session.begin()
+    await set_rls_org(session, org_id)
+    first = await update_otel_config(
+        session,
+        org_id,
+        {},
+        nested_patch={
+            "agent_trace": {
+                "enabled": True,
+                "provider": "langfuse",
+                "read_public_key_ref": "secretref://langfuse-read-public",
+                "read_secret_key_ref": "secretref://langfuse-read-secret",
+            }
+        },
+    )
+    await session.commit()
+
+    await session.begin()
+    await set_rls_org(session, org_id)
+    second = await update_otel_config(
+        session,
+        org_id,
+        {},
+        nested_patch={"agent_trace": {"host": "https://langfuse.example.com", "project_id": "proj-1"}},
+    )
+    await session.commit()
+    await session.close()
+
+    assert first["agent_trace"]["read_public_key_ref"] == "secretref://langfuse-read-public"
+    assert second["agent_trace"]["read_secret_key_ref"] == "secretref://langfuse-read-secret"
+    stored = await _read_otel(db_engine, org_id)
+    assert stored["agent_trace"]["read_public_key_ref"] == "secretref://langfuse-read-public"
+    assert stored["agent_trace"]["read_secret_key_ref"] == "secretref://langfuse-read-secret"
+    assert stored["agent_trace"]["host"] == "https://langfuse.example.com"
