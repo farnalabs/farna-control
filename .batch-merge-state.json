@@ -171,8 +171,8 @@
       "title": "improve: bind all 14 feat-determination behaviours to named backend and Vitest tests, shrinking the unbound baseline by "
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T16:00:48Z",
+  "updated_at": "2027-01-01T16:00:52Z",
   "version": 1
 }
