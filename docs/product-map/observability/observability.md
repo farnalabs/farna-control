@@ -117,21 +117,21 @@ the `error_forwarders` feature flag.
       <!-- behaviour: observability-04 | tests: backend/tests/unit/error_tracking/test_error_dashboard.py -->
 - [x] Two-partition read boundary (FAR-1547): error rows live in two partitions
       that never leak into each other. Every tenant read route is pinned to
-      `principal.organisation_id`, so instance-level / unattributed rows (the
-      public frontend ingest path and org-less backend ERRORs) written into the
-      `SYSTEM_ORG_ID` sentinel partition were write-only. Three system-admin
-      read routes now expose that partition - `GET /api/v1/errors/instance`,
-      `/instance/{error_id}` and `/instance/{error_id}/events` - each gated by
-      the system permission `errors.resolve_instance` as a route-level
-      dependency (a tenant principal is refused 403 before any query runs, with
-      or without a forged scope parameter) and each RLS-pinning its transaction
-      to the sentinel org so the org-only policies pass. The instance read is
-      deliberately read-only: there is no instance-scope PATCH. On the frontend,
-      `/admin/errors` switches scope through a toggle rendered only for a
-      system admin (`is_system_admin` claim) and a scope-aware detail view that
-      renders the sentinel group read-only; a forged `?scope=instance` falls
-      back to the tenant scope client-side (`routes/errors.py`,
-      `AdminErrorsView.vue` / `AdminErrorDetailView.vue`,
+      `principal.organisation_id`, so instance-level rows written by the public
+      frontend ingest path into the `SYSTEM_ORG_ID` sentinel partition were
+      write-only. Three system-admin read routes now expose that partition -
+      `GET /api/v1/errors/instance`, `/instance/{error_id}` and
+      `/instance/{error_id}/events` - each gated by the system permission
+      `errors.resolve_instance` as a route-level dependency (a tenant principal
+      is refused 403 before any query runs, with or without a forged scope
+      parameter) and each RLS-pinning its transaction to the sentinel org so the
+      org-only policies pass. The instance read is deliberately read-only:
+      there is no instance-scope PATCH. On the frontend, `/admin/errors`
+      switches scope through a toggle rendered only for a system admin
+      (`is_system_admin` claim) and a scope-aware detail view that renders the
+      sentinel group read-only; a forged `?scope=instance` falls back to the
+      tenant scope client-side (`routes/errors.py`, `AdminErrorsView.vue` /
+      `AdminErrorDetailView.vue`,
       `unit/error_tracking/test_error_instance_scope.py`,
       `__tests__/AdminErrorsView.spec.ts` / `AdminErrorDetailView.spec.ts`;
       also recorded in the manifest `feat-observability` registry)
@@ -230,9 +230,51 @@ the `error_forwarders` feature flag.
       `backend/tests/unit/api/models/test_problem.py`,
       `frontend/src/lib/api/formatError.ts`)
       <!-- behaviour: observability-12 | tests: backend/tests/unit/api/models/test_problem.py -->
+- [x] Pre-auth and unhandled no-organisation errors are retained as explicitly
+      unattributed records (never a borrowed or sentinel organisation id):
+      the unattributed aggregate is the record of truth with no `error_events`
+      row. The aggregate stores normalised route (UUID and long hex segments,
+      trailing numeric identifiers and slug-shaped final segments collapse to
+      `{id}`), method, status, error class, level, source, environment, version,
+      a message sample capped at 2048 bytes, a stack sample capped at 8192 bytes
+      and a context sample capped at 4096 bytes, alongside the dedupe key,
+      cumulative occurrence count, monotonic first/last seen and a separate
+      write-rate window start. The hard 1000-row cap evicts the oldest
+      aggregates; identical failures are suppressed for 5 seconds and distinct
+      key admissions are capped at 120 per 60 seconds per process, with writes
+      locked per dedupe key. Rows written with an organisation set
+      `attribution='organisation'`; existing rows with a NULL marker remain
+      legal because the migration does not backfill. Both attribution CHECK
+      constraints are validated in the migration. A pre-auth 500 or unhandled
+      exception persists through the system session and is never mixed into
+      tenant error lists; `GET /api/v1/errors/instance` and
+      `GET /api/v1/errors/instance/{error_id}` accept `scope=organisation`
+      (default, existing sentinel view) or `scope=unattributed` for a system
+      admin only (`errors.resolve_instance`). Unattributed reads support exact
+      numeric HTTP `status`, exact `level`, `source`, `environment` and
+      case-insensitive message `search`. The `farna_unattributed_error_events_total`
+      counter distinguishes persisted, discarded, suppressed and rate-limited
+      outcomes. The dedicated admin UI list is not yet
+      built; operators read the system-admin API surface
+      (`db/migrations/versions/0419_unattributed_preauth_errors.py`,
+      `db/models/error_event.py`, `db/crud/error_tracking.py`,
+      `core/logging_config.py`, `api/middleware/catch_all.py`,
+      `api/routes/errors.py`, `unit/error_tracking/test_unattributed_errors.py`)
+      <!-- behaviour: observability-15 | tests: backend/tests/unit/api/test_org_context_wiring.py::test_unauthenticated_request_inherits_nothing_and_is_retained_as_unattributed, backend/tests/unit/api/routes/test_health_error_org_context.py::test_divergence_guard_failure_is_retained_as_unattributed, backend/tests/integration/crud/test_error_tracking.py::test_unattributed_record_is_hidden_from_tenant_rls_and_readable_by_system -->
 
 ## Known Gaps
 
+- **Unattributed pre-auth errors have no dedicated viewer page yet** - the
+  records are persisted and readable through the system-admin API
+  (`/api/v1/errors/instance?scope=unattributed` and
+  `/api/v1/errors/instance/{error_id}?scope=unattributed`), but
+  `AdminErrorsView.vue` does not yet render an unattributed scope/table or
+  detail view; the viewer UI work is a follow-up.
+- **The unattributed pre-auth behaviour prose cites the original migration filename** -
+  `observability-15` keeps `0419_unattributed_preauth_errors.py` because the
+  baseline records that behaviour text fingerprint; the shipped migration is
+  `0420_unattributed_preauth_errors.py`, renumbered because tool event ingest
+  owns `0419`.
 - **Forwarder end-to-end delivery is not BDD-exercised per provider** - the
   forwarder config contract is locked; actual outbound delivery to each vendor
   is unit-tested at the dispatcher boundary.

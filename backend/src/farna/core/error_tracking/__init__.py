@@ -36,7 +36,7 @@ from farna.db.crud.error_tracking import (
     get_error_group_by_fingerprint,
     upsert_error_group,
 )
-from farna.db.models.error_event import ErrorEvent
+from farna.db.models.error_event import ATTRIBUTION_ORGANISATION, ErrorEvent
 from farna.db.models.error_forwarder_config import ErrorForwarderConfig
 from farna.db.models.error_notification_rule import DeletedDefault, ErrorNotificationRule
 from farna.db.models.organisation import Organisation
@@ -156,6 +156,7 @@ async def _create_signal_event(
     scrubbed_context, _changed = scrub_credentials(context_json, sentinel=REDACTED_VALUE, scrub_keys=True)
     event = ErrorEvent(
         organisation_id=org_id,
+        attribution=ATTRIBUTION_ORGANISATION,
         fingerprint=fingerprint,
         level=level,
         message=scrub_text_credentials(message) or "",

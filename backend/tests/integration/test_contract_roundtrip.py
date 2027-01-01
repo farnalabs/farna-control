@@ -1159,6 +1159,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "list_instance_error_groups_api_v1_errors_instance_get",
     },
     {
+        "path": "/api/v1/errors/instance/{error_id}",
+        "method": "get",
+        "operation_id": "get_instance_error_group_detail_api_v1_errors_instance__error_id__get",
+    },
+    {
         "path": "/api/v1/errors/instance/{error_id}/events",
         "method": "get",
         "operation_id": "list_instance_error_events_api_v1_errors_instance__error_id__events_get",
@@ -4299,6 +4304,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "total": 1,
         "limit": 20,
         "offset": 0,
+    },
+    "/api/v1/errors/instance/{error_id}": {
+        "id": "00000000-0000-0000-0000-0000000000e4",
+        "fingerprint": "contract-roundtrip-instance-fingerprint",
+        "status": "unresolved",
+        "level_peak": "error",
+        "count": 1,
+        "first_seen": "2026-01-02T03:04:05Z",
+        "last_seen": "2026-01-02T03:04:05Z",
+        "sample_event": None,
+        "assigned_to": None,
     },
     "/api/v1/errors/instance/{error_id}/events": {
         "items": [

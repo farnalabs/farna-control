@@ -22,7 +22,14 @@ from farna.api.constants import (
     MSG_UNEXPECTED_ERROR_OCCURRED_WHILE,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
-from farna.api.dependencies import get_db_session, require_feature, require_permission, require_system_permission
+from farna.api.dependencies import (
+    get_db_session,
+    get_or_create_system_session_factory,
+    require_feature,
+    require_permission,
+    require_system_permission,
+    system_engine_is_fallback,
+)
 from farna.api.models.error import (
     ErrorEventInput,
     ErrorEventListResponse,
@@ -32,8 +39,11 @@ from farna.api.models.error import (
     ErrorIngestRequest,
     ErrorIngestResponse,
     ErrorListResponse,
+    ErrorScope,
     SchedulerStarvationResponse,
     SessionKeyResponse,
+    UnattributedErrorEvent,
+    UnattributedErrorListResponse,
 )
 from farna.api.pagination_params import MAX_PAGE
 from farna.auth.dependencies import get_current_tenant_user
@@ -43,10 +53,13 @@ from farna.core.error_tracking import ErrorIngestionService, SessionKeyStore
 from farna.db.crud.error_tracking import (
     count_error_events_by_group,
     count_error_groups,
+    count_unattributed_errors,
     get_error_events_by_group,
     get_error_group,
     get_error_groups,
     get_scheduler_starvation_pipelines,
+    get_unattributed_error,
+    list_unattributed_errors,
     update_error_group,
 )
 from farna.db.models.error_event import ErrorEvent
@@ -62,6 +75,15 @@ _CODE_ERRORS_MANAGE = "errors.manage"
 _CODE_ERRORS_RESOLVE_INSTANCE = "errors.resolve_instance"
 _CODE_ERRORS_INGEST_ERRORS = "errors.ingest_errors"
 _CODE_ERRORS_INGEST_ERRORS_PUBLIC = "errors.ingest_errors_public"
+
+
+def require_unattributed_system_database() -> None:
+    if system_engine_is_fallback():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="System database role is not configured; unattributed error reads unavailable.",
+        )
+
 
 _CODE_ERRORS_LIST_ERROR_GROUPS = "errors.list_error_groups"
 _CODE_ERRORS_GET_ERROR_GROUP_DETAIL = "errors.get_error_group_detail"
@@ -648,6 +670,39 @@ def _serialize_error_event_detail(e: ErrorEvent) -> dict[str, Any]:
     }
 
 
+def _iso(value: Any) -> str:
+    if value is None:
+        return ""
+    if hasattr(value, "isoformat"):
+        return str(value.isoformat())
+    return str(value)
+
+
+def _serialize_unattributed_error(aggregate: Any) -> dict[str, Any]:
+    context = aggregate.context_json or {}
+    correlation_id = context.get("correlation_id")
+    return {
+        "id": str(aggregate.id),
+        "attribution": "unattributed",
+        "route": aggregate.route,
+        "method": aggregate.method,
+        "status_code": aggregate.status_code,
+        "error_class": aggregate.error_class,
+        "level": aggregate.level,
+        "message": aggregate.message,
+        "stacktrace": aggregate.stacktrace,
+        "context_json": aggregate.context_json,
+        "source": aggregate.source,
+        "environment": aggregate.environment,
+        "version": aggregate.version,
+        "correlation_id": correlation_id if isinstance(correlation_id, str) else None,
+        "occurrence_count": aggregate.occurrence_count,
+        "first_seen": _iso(aggregate.first_seen),
+        "last_seen": _iso(aggregate.last_seen),
+        "created_at": _iso(aggregate.created_at),
+    }
+
+
 async def _fetch_sample_event(session: AsyncSession, org_id: uuid.UUID, group: ErrorGroup) -> ErrorEvent | None:
     if group.sample_event_id is None:
         return None
@@ -887,11 +942,6 @@ async def get_scheduler_starvation(
 # ---------------------------------------------------------------------------
 # Instance-scope read — the SYSTEM_ORG_ID sentinel partition (FAR-1547)
 #
-# The public error-ingest path and (per FAR-1484) org-less backend ERRORs
-# write instance-level / unattributed rows into the SYSTEM_ORG_ID partition,
-# which every tenant-scoped route is structurally unable to see (they all
-# pin ``principal.organisation_id``). These read routes expose that partition
-# to a SYSTEM ADMIN ONLY: the gate is the route-level
 # ``require_system_permission("errors.resolve_instance")`` dependency, which
 # is evaluated BEFORE the handler, so a tenant principal — with or without a
 # forged parameter — is refused 403 rather than silently served its own
@@ -910,7 +960,7 @@ async def get_scheduler_starvation(
 
 @router.get(
     "/instance",
-    response_model=ErrorListResponse,
+    response_model=ErrorListResponse | UnattributedErrorListResponse,
     dependencies=[
         require_system_permission(_CODE_ERRORS_RESOLVE_INSTANCE),
         require_feature("error_tracking"),
@@ -918,16 +968,60 @@ async def get_scheduler_starvation(
 )
 @handle_db_errors("errors.list_instance_error_groups")
 async def list_instance_error_groups(
-    status_filter: str | None = Query(None, alias="status"),
-    level: str | None = Query(None),
-    source: str | None = Query(None),
-    environment: str | None = Query(None),
-    search: str | None = Query(None),
+    scope: ErrorScope = Query(
+        ErrorScope.organisation,
+        description="organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records.",
+    ),
+    status_filter: str | None = Query(
+        None,
+        alias="status",
+        description="organisation filters group status; unattributed filters numeric HTTP status_code.",
+    ),
+    level: str | None = Query(None, description="Exact level filter in both scopes."),
+    source: str | None = Query(None, description="Exact source filter in both scopes."),
+    environment: str | None = Query(None, description="Exact environment filter in both scopes."),
+    search: str | None = Query(
+        None,
+        description="Case-insensitive substring over the error message in both scopes.",
+    ),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0, le=MAX_PAGE),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """List the instance-scope (unattributed) error groups — system admin only."""
+    """List system-admin errors for the selected scope."""
+    if scope == ErrorScope.unattributed:
+        require_unattributed_system_database()
+        status_code: int | None = None
+        if status_filter is not None:
+            try:
+                status_code = int(status_filter)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="scope=unattributed requires status to be an integer HTTP status code.",
+                ) from exc
+        factory = get_or_create_system_session_factory()
+        async with factory() as system_session, system_session.begin():
+            rows = await list_unattributed_errors(
+                system_session,
+                status_code=status_code,
+                level=level,
+                source=source,
+                environment=environment,
+                search=search,
+                limit=limit,
+                offset=offset,
+            )
+            total = await count_unattributed_errors(
+                system_session,
+                status_code=status_code,
+                level=level,
+                source=source,
+                environment=environment,
+                search=search,
+            )
+        items = [_serialize_unattributed_error(row) for row in rows]
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
     return await _list_error_groups_body(
         session,
         SYSTEM_ORG_ID,
@@ -943,7 +1037,7 @@ async def list_instance_error_groups(
 
 @router.get(
     "/instance/{error_id}",
-    response_model=ErrorGroupDetail,
+    response_model=ErrorGroupDetail | UnattributedErrorEvent,
     dependencies=[
         require_system_permission(_CODE_ERRORS_RESOLVE_INSTANCE),
         require_feature("error_tracking"),
@@ -952,9 +1046,21 @@ async def list_instance_error_groups(
 @handle_db_errors("errors.get_instance_error_group_detail")
 async def get_instance_error_group_detail(
     error_id: uuid.UUID,
+    scope: ErrorScope = Query(
+        ErrorScope.organisation,
+        description="organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records.",
+    ),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Read one instance-scope error group — system admin only."""
+    """Read one system-admin error record for the selected scope."""
+    if scope == ErrorScope.unattributed:
+        require_unattributed_system_database()
+        factory = get_or_create_system_session_factory()
+        async with factory() as system_session, system_session.begin():
+            aggregate = await get_unattributed_error(system_session, aggregate_id=error_id)
+        if aggregate is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unattributed error not found")
+        return _serialize_unattributed_error(aggregate)
     return await _error_group_detail_body(session, SYSTEM_ORG_ID, error_id)
 
 
