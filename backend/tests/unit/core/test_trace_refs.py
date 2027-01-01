@@ -413,6 +413,16 @@ class TestOrgTargetResolution:
 
         assert target is None
 
+    async def test_settings_read_cancellation_propagates(self) -> None:
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(side_effect=asyncio.CancelledError)), pytest.raises(asyncio.CancelledError):
+            await resolve_org_langfuse_target(_FakeSession(), _ORG_ID)  # type: ignore[arg-type]
+
+    async def test_non_dict_org_settings_yield_no_target(self) -> None:
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=["not", "a", "dict"])):
+            target = await resolve_org_langfuse_target(_FakeSession(), _ORG_ID)  # type: ignore[arg-type]
+
+        assert target is None
+
     async def test_settings_read_failure_yields_no_target(self, caplog: pytest.LogCaptureFixture) -> None:
         with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(side_effect=RuntimeError("db down"))):
             target = await resolve_org_langfuse_target(_FakeSession(), _ORG_ID)  # type: ignore[arg-type]
