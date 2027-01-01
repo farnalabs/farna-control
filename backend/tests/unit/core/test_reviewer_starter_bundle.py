@@ -50,6 +50,7 @@ _EXPECTED_TEMPLATE_ID = "00000000-0000-0000-0000-000000000100"
 _EXPECTED_COLLECTION_ID = "00000000-0000-0000-0000-000000000101"
 _EXTRA_TABLES = (
     "pipeline_edges",
+    "workspaces",
     "library_primitives",
     "teams",
     "connector_instances",

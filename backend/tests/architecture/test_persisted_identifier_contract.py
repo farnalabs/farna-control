@@ -82,6 +82,6 @@ def test_builtin_trust_header_source_is_frozen() -> None:
     # "onboarding-deliver-ticket"), FAR-3564; 14 adds the Find and Fix
     # onboarding collection (FAR-3562); 15 adds the reviewer-starter and
     # starter-factory collections (FAR-3726 and FAR-3777).
-    assert len(headers) == 15
+    assert len(headers) == 16
     for header in headers:
         assert header == {"source": _KEPT_TRUST_SOURCE, "verified": True}
