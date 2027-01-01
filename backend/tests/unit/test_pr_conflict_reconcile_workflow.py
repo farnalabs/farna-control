@@ -528,7 +528,7 @@ def _install_fake_gh(tmp_path: Path) -> None:
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
 
 
-def _install_fake_dispatch_script(tmp_path: Path) -> None:
+def _install_stub_dispatch_script(tmp_path: Path) -> None:
     scripts_dir = tmp_path / "scripts"
     scripts_dir.mkdir(exist_ok=True)
     (scripts_dir / "dispatch_with_retry.sh").write_text(_FAKE_DISPATCH_SCRIPT, encoding="utf-8")
@@ -710,7 +710,7 @@ def _cooldown_marker(head: str, at_epoch: int) -> str:
 
 def _prepare_dispatch_step(tmp_path: Path, comments: list[str], pr_numbers: tuple[int, ...] = (700,)) -> None:
     _install_fake_gh(tmp_path)
-    _install_fake_dispatch_script(tmp_path)
+    _install_stub_dispatch_script(tmp_path)
     (tmp_path / "dispatch_prs.json").write_text(
         json.dumps([{"number": number, "headRefName": f"feat/pr-{number}"} for number in pr_numbers]),
         encoding="utf-8",
