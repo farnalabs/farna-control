@@ -24,6 +24,8 @@ async def update_otel_config(
     session: AsyncSession,
     org_id: uuid.UUID,
     config: dict[str, Any],
+    *,
+    nested_patch: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Atomically merge ``config`` into the stored OTel config and return it.
 
@@ -40,7 +42,11 @@ async def update_otel_config(
       deliberately carries no ``deleted_at IS NULL`` predicate on either
       dialect (the settings helper refuses soft-deleted orgs; inheriting that
       refusal here would silently regress FAR-1025);
-    - it never uses ``delete_keys`` (an empty clear list is passed).
+    - it never uses ``delete_keys`` (an empty clear list is passed);
+    - ``nested_patch`` composes sub-fields of ONE top-level block atomically
+      in the same single statement (the OTel nested SQL variant mirrors the
+      settings_json one without the ``deleted_at IS NULL`` predicate), so
+      concurrent partial writers of sibling sub-fields cannot lose an update.
 
     The tenant guard APPLIES here (FAR-1832 QA F3): the caller must have bound
     the org RLS context (``set_rls_org``) for this org — the same contract as
@@ -64,6 +70,7 @@ async def update_otel_config(
             delete_keys=[],
             column="otel_config_json",
             require_live_row=False,
+            nested_patch=nested_patch,
         )
     except LookupError:
         raise ValueError("Organisation not found") from None
