@@ -456,7 +456,7 @@ def require_permission_any_credential(permission: str) -> Any:
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="tenant_or_api_key")
 
 
-_RUN_SCOPED_TOOL_EVENT_PERMISSION = "run.trigger"
+_RUN_SCOPED_TOOL_EVENT_PERMISSION = "tool_event.ingest"
 
 
 @dataclass(frozen=True)
@@ -500,6 +500,9 @@ async def _record_tool_event_auth_rejection(
 ) -> None:
     if principal_org_id is None:
         logger.warning("tool_event.auth_rejection_unauthenticated", extra={"run_id": str(run_id), "reason": reason})
+        from farna.core.guardrails.tool_event_ingest import record_unauthenticated_auth_rejection
+
+        await record_unauthenticated_auth_rejection(run_id=run_id, reason=reason)
         return
     from farna.core.guardrails.tool_event_ingest import dispatch_stream_unavailable_alert, record_auth_rejection
     from farna.db.rls import set_rls_org
@@ -536,9 +539,11 @@ def require_run_scoped_tool_event_credential() -> Any:
     Only an authenticated principal in the run's own organisation that passes
     the runner permission floor can have a rejection counted and audited
     against that run; a permission-floor failure keeps the existing 403
-    permission-denial path, and an unauthenticated or different-organisation
-    request is refused with only a warning log and no write into the target
-    run's stream, audit chain or notifications.
+    permission-denial path. An unauthenticated or different-organisation
+    request is refused with no write into the target run's stream, audit chain
+    or notifications; an unauthenticated attempt records a throttled
+    system-level unattributed pre-auth record that never writes into the target
+    run's organisation.
     """
     permission = _RUN_SCOPED_TOOL_EVENT_PERMISSION
     required = resolve_required(permission)

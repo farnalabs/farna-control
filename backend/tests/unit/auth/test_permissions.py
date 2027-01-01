@@ -101,6 +101,24 @@ class TestResolveRequired:
                 with pytest.raises(PermissionDenied):
                     assert_org_role(role, "admin", permission)
 
+    def test_tool_event_ingest_is_dedicated_runner_key(self) -> None:
+        """FAR-3795: tool-event ingest has its own runner-level key, not run.trigger."""
+        assert PERMISSIONS["tool_event.ingest"] == "runner"
+        assert resolve_required("tool_event.ingest") == "runner"
+        assert assert_org_role("runner", "runner", "tool_event.ingest") is None
+        assert assert_org_role("operator", "runner", "tool_event.ingest") is None
+        assert assert_org_role("admin", "runner", "tool_event.ingest") is None
+        with pytest.raises(PermissionDenied):
+            assert_org_role("viewer", "runner", "tool_event.ingest")
+
+    def test_tool_event_ingest_does_not_near_collide_with_viewer_key(self) -> None:
+        from farna.auth.permissions import effective_permission_denied
+
+        assert effective_permission_denied("viewer", None, "tool_event.ingest") is not None
+        viewer_keys = {key for key, role in PERMISSIONS.items() if role == "viewer"}
+        for key in viewer_keys:
+            assert not _is_one_edit_apart("tool_event.ingest", key), f"near-collision with viewer key {key!r}"
+
     def test_guardrail_manage_registered_admin_level(self) -> None:
         """FAR-309 PR A: ``guardrail.manage`` is a registered admin-level key
         (mirrors ``org.guardrails.kill_switch.manage``) gating guardrail
@@ -299,3 +317,19 @@ def test_effective_permission_denied_distinguishes_grant_and_role_denials() -> N
     assert role_denied is not None
     assert role_denied.reason == "insufficient"
     assert role_denied.actual_role == "viewer"
+
+
+def _is_one_edit_apart(left: str, right: str) -> bool:
+    """True when two keys differ by a single insertion, deletion or substitution."""
+    if abs(len(left) - len(right)) > 1:
+        return False
+    if left == right:
+        return False
+    if len(left) == len(right):
+        return sum(1 for a, b in zip(left, right, strict=True) if a != b) == 1
+    shorter, longer = (left, right) if len(left) < len(right) else (right, left)
+    index = 0
+    for char in longer:
+        if index < len(shorter) and shorter[index] == char:
+            index += 1
+    return index == len(shorter)

@@ -15,6 +15,8 @@ from farna.core.guardrails.action_descriptor import (
     ActionSeam,
 )
 
+MAX_TOOL_EVENT_SUBJECT_CHARS = 16_384
+
 
 class ToolEventRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -25,7 +27,7 @@ class ToolEventRequest(BaseModel):
     runtime: str = Field(min_length=1, max_length=128)
     tool: str = Field(min_length=1, max_length=255)
     kind: ActionKind
-    subject: str = Field(min_length=1, max_length=100_000)
+    subject: str = Field(min_length=1, max_length=MAX_TOOL_EVENT_SUBJECT_CHARS)
     args: dict[str, Any] = Field(default_factory=dict)
     direction: ActionDirection
     plugin_hash: str = Field(min_length=1, max_length=128)

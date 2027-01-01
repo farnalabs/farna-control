@@ -182,6 +182,76 @@ class TestTokenMinting:
         assert resolve_egress_token_ttl(9999) == 10299
         assert resolve_egress_token_ttl(86400) == 86700
 
+    def test_endpoint_profile_is_sealed_normalised_and_verified(self) -> None:
+        broker = _broker()
+        issued = broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            org_id=_ORG_ID,
+            host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+            endpoint_profile={"profile": "gateway", "base_url": "http://127.0.0.1:8080/"},
+        )
+
+        claims = broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW)
+        assert claims.endpoint_profile == {"profile": "gateway", "base_url": "http://127.0.0.1:8080"}
+        assert "127.0.0.1" not in repr(claims)
+
+    def test_build_container_egress_env_seals_endpoint_profile_in_the_token(self) -> None:
+        broker = _broker()
+        env = build_container_egress_env(
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            ttl_seconds=300,
+            provider_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET},
+            endpoint_profile={"profile": "direct_provider", "provider": "OpenAI"},
+            broker=broker,
+            now=_NOW,
+        )
+
+        claims = broker.verify_token(env[EGRESS_BROKER_TOKEN_ENV], run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW)
+        assert claims.endpoint_profile == {
+            "profile": "direct_provider",
+            "provider": "openai",
+            "base_url": "https://api.openai.com/v1",
+        }
+
+    def test_mint_rejects_invalid_endpoint_profile_configuration(self) -> None:
+        broker = _broker()
+        with pytest.raises(ValueError, match=r"endpoint_profile\.invalid_endpoint"):
+            broker.mint_token(
+                run_id=_RUN_ID,
+                audience=EGRESS_AUDIENCE_MODEL,
+                endpoint_profile={"profile": "gateway", "base_url": "http://example.com"},
+            )
+        with pytest.raises(ValueError, match=r"endpoint_profile\.unknown_profile"):
+            broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, endpoint_profile={"profile": "mystery"})
+
+    @pytest.mark.parametrize(
+        "endpoint_profile_claim",
+        [
+            pytest.param({"profile": "gateway", "base_url": "http://example.com"}, id="invalid-url"),
+            pytest.param({"profile": "mystery"}, id="unknown-profile"),
+            pytest.param(["not-a-mapping"], id="non-mapping"),
+        ],
+    )
+    def test_encrypted_payload_with_invalid_endpoint_profile_claim_is_denied(self, endpoint_profile_claim: Any) -> None:
+        broker = _broker()
+        payload = {
+            "v": 1,
+            "jti": "token-id",
+            "rid": _RUN_ID,
+            "aud": EGRESS_AUDIENCE_MODEL,
+            "org": _ORG_ID,
+            "hcr": False,
+            "iat": _NOW.timestamp(),
+            "exp": (_NOW + timedelta(seconds=60)).timestamp(),
+            "epr": endpoint_profile_claim,
+        }
+        token = "fecb1_" + broker._fernet().encrypt(json.dumps(payload).encode("utf-8")).decode("ascii")
+
+        exc = _deny(broker, token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert exc.reason == DENIAL_INVALID_TOKEN
+
 
 class TestTokenDenials:
     def _assert_recorded(
