@@ -657,6 +657,69 @@ def test_rls_org_scope_propagates_a_restore_failure_when_the_block_succeeds() ->
     clear_org.assert_awaited_once_with(session)
 
 
+def test_rls_org_scope_clears_and_reraises_when_the_block_fails_without_a_prior_scope() -> None:
+    session = SimpleNamespace(info={})
+    set_org = AsyncMock()
+    clear_org = AsyncMock()
+
+    async def _scope() -> None:
+        async with _rls_org_scope(session, ORG_ID):  # type: ignore[arg-type]  # test double implements the subset used
+            raise ValueError("primary failure")
+
+    with (
+        patch("farna.core.scim_managed.read_rls_org", new=AsyncMock(return_value=None)),
+        patch("farna.core.scim_managed.set_rls_org", new=set_org),
+        patch("farna.core.scim_managed.clear_rls_org", new=clear_org),
+        pytest.raises(ValueError, match="primary failure"),
+    ):
+        asyncio.run(_scope())
+
+    assert [call.args for call in set_org.await_args_list] == [(session, ORG_ID)]
+    clear_org.assert_awaited_once_with(session)
+
+
+def test_rls_org_scope_restores_prior_org_and_reraises_when_the_block_fails() -> None:
+    session = SimpleNamespace(info={})
+    set_org = AsyncMock()
+    clear_org = AsyncMock()
+
+    async def _scope() -> None:
+        async with _rls_org_scope(session, ORG_ID):  # type: ignore[arg-type]  # test double implements the subset used
+            raise ValueError("primary failure")
+
+    with (
+        patch("farna.core.scim_managed.read_rls_org", new=AsyncMock(return_value=_OTHER_ORG_ID)),
+        patch("farna.core.scim_managed.set_rls_org", new=set_org),
+        patch("farna.core.scim_managed.clear_rls_org", new=clear_org),
+        pytest.raises(ValueError, match="primary failure"),
+    ):
+        asyncio.run(_scope())
+
+    assert [call.args for call in set_org.await_args_list] == [(session, ORG_ID), (session, _OTHER_ORG_ID)]
+    clear_org.assert_not_awaited()
+
+
+def test_rls_org_scope_keeps_the_primary_error_when_restoring_a_prior_org_fails() -> None:
+    session = SimpleNamespace(info={})
+    set_org = AsyncMock(side_effect=[None, RuntimeError("restore failed")])
+    clear_org = AsyncMock()
+
+    async def _scope() -> None:
+        async with _rls_org_scope(session, ORG_ID):  # type: ignore[arg-type]  # test double implements the subset used
+            raise ValueError("primary failure")
+
+    with (
+        patch("farna.core.scim_managed.read_rls_org", new=AsyncMock(return_value=_OTHER_ORG_ID)),
+        patch("farna.core.scim_managed.set_rls_org", new=set_org),
+        patch("farna.core.scim_managed.clear_rls_org", new=clear_org),
+        pytest.raises(ValueError, match="primary failure"),
+    ):
+        asyncio.run(_scope())
+
+    assert [call.args for call in set_org.await_args_list] == [(session, ORG_ID), (session, _OTHER_ORG_ID)]
+    clear_org.assert_not_awaited()
+
+
 def test_user_list_reports_other_org_managed_account(
     client: TestClient,
     database: _Database,
