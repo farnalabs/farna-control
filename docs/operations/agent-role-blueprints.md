@@ -154,21 +154,21 @@ mapping: `python` maps to `python-reviewer` v1 and `typescript-vue` maps to
 `vue-typescript-reviewer` v1. The pipeline editor offers no agent switcher for a
 bound `sandbox_agent` node (the picker only binds an unbound `agent` node), so
 repointing an installed review pipeline to the TypeScript/Vue reviewer is a graph
-edit: set the node's `agent_id` to the installed `vue-typescript-reviewer` through
-`PUT /api/v1/pipelines/{pipeline_id}/graph` or the MCP `update_pipeline_graph`
-tool. Install is idempotent per (organisation, collection, version), and the
+edit: set the node's `agent_id` to the installed `vue-typescript-reviewer` (and
+clear or repoint its `agent_version_id` when the node carries a version pin)
+through `PUT /api/v1/pipelines/{pipeline_id}/graph` or the MCP
+`update_pipeline_graph` tool. Install is idempotent per (organisation, collection,
+version), and the
 installed agents and versions are ordinary editable rows and the catalogue agent
 primitives remain copyable. Preflight validates a bundle-internal parent (an
 earlier bundle agent that a later bundle agent extends) against the earlier
 agent's validated plan without writing, so a fresh organisation sees the
 collection as installable; a child extending a missing, unpublished or wrong-kind
-parent is still refused. Each planned parent is keyed on the slug install will
-actually assign in the target organisation (including the `-2`/`-3` suffix when an
-existing agent already holds the declared slug), so preflight and install refuse
-a colliding declared parent identically. The pack installs into a fresh
-organisation (or one without the `reviewer-base` slug); where an existing org
-agent already holds `reviewer-base`, the child's declared `extends` resolves
-neither in preflight nor in install.
+parent is still refused. Each planned parent is keyed on the slug the installer
+derives for it in the target organisation (the same `derive_imported_agent_slug`
+derivation, including the `-2`/`-3` suffix when an existing agent already holds
+the declared slug), so preflight and install use the same slug derivation for a
+bundle-internal parent.
 
 Backing claim: this pack is the reviewer-only slice backed by the FAR-3705
 per-target evidence — `python-reviewer` and `vue-typescript-reviewer` each passed

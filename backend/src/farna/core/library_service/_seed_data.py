@@ -2981,123 +2981,6 @@ _BUILTIN_PRIMITIVES.extend(
     ]
 )
 
-_REVIEWER_STARTER_COLLECTION_SLUG = "reviewer-starter"
-_REVIEWER_STARTER_TAG = _REVIEWER_STARTER_COLLECTION_SLUG
-_REVIEWER_STARTER_TEMPLATE_SLUG = "reviewer-starter-review-pipeline"
-_REVIEWER_STARTER_COLLECTION_NAME = "Reviewer Starter"
-_REVIEWER_STARTER_TEMPLATE_NAME = "Reviewer Starter Review Pipeline"
-_REVIEWER_STARTER_PYTHON_SLUG = next(prim.slug for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.name == "Python Reviewer")
-_REVIEWER_STARTER_VUE_SLUG = next(prim.slug for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.name == "TypeScript/Vue Reviewer")
-_REVIEWER_STARTER_COLLECTION_DESCRIPTION = (
-    "Reviewer Starter installs the two review specialists and a ready review pipeline: a Python reviewer and a "
-    "TypeScript/Vue reviewer built on one shared Reviewer contract with the work, evidence, scope and safety rules, "
-    "a structured verdict, discover-first stack presets and scoped migration safety guidance. Both reviewers are "
-    "read-only; installation needs only a model backend and the review step runs on a sandbox runner. No connector, "
-    "secret or write access is required. This is the reviewer-only slice, not a full implementer or fixer roster."
-)
-_REVIEWER_STARTER_TEMPLATE_DESCRIPTION = (
-    "Review a change with the Reviewer Starter reviewers. The review node references the Python reviewer by default; "
-    "the Reviewer Starter collection installs both the Python and TypeScript/Vue reviewers so a TypeScript/Vue "
-    "repository can repoint the node to the TypeScript/Vue reviewer. The reviewer returns the structured verdict from "
-    "the reviewer contract and never edits the code under review."
-)
-_REVIEWER_STARTER_COLLECTION_TAGS = ["library_collection", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW, "python", "typescript", "vue"]
-_REVIEWER_STARTER_TEMPLATE_TAGS = ["pipeline_template", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW]
-
-
-def _reviewer_starter_picker() -> dict[str, Any]:
-    return {
-        "default": {"agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
-        "choices": [
-            {"stack": "python", "agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
-            {"stack": "typescript-vue", "agent_slug": _REVIEWER_STARTER_VUE_SLUG, "agent_version": 1},
-        ],
-        "note": (f"The review node binds {_REVIEWER_STARTER_PYTHON_SLUG} by default; for a TypeScript/Vue repository repoint the node to {_REVIEWER_STARTER_VUE_SLUG} in the pipeline graph."),
-    }
-
-
-def _reviewer_template_agent(slug: str) -> dict[str, Any]:
-    primitive = next(prim for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.slug == slug)
-    content = copy.deepcopy(primitive.content_json or {})
-    return {"name": primitive.name, "description": primitive.description, **content}
-
-
-def _reviewer_starter_pipeline() -> dict[str, Any]:
-    return {
-        "name": _REVIEWER_STARTER_TEMPLATE_NAME,
-        "description": _REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
-        "version": "1.0.0",
-        "tags": list(_REVIEWER_STARTER_TEMPLATE_TAGS),
-        "agents": [_reviewer_template_agent(_REVIEWER_STARTER_VUE_SLUG)],
-        "graph_nodes": [
-            {
-                "id": "review-change",
-                "node_type": "sandbox_agent",
-                "agent_slug": _REVIEWER_STARTER_PYTHON_SLUG,
-                "agent_version": 1,
-                "label": "Review Change",
-                "position": {"x": 50, "y": 100},
-                "agent_prompt": ("Review the change under review and return the structured verdict defined by the reviewer verdict contract.\n\nChange under review:\n{{ input }}"),
-                "agent_commands": [_SEED_HARNESS_LAUNCH_COMMAND],
-                "template_id": "opencode",
-                "timeout_seconds": 1200,
-                "model_class": "builder",
-                "read_only": True,
-            }
-        ],
-        "edges": [],
-        "connector_type_refs": [],
-        "schema_refs": [],
-        "category": _SEED_CODE_REVIEW,
-        "reviewer_picker": _reviewer_starter_picker(),
-    }
-
-
-_REVIEWER_STARTER_PIPELINE = _reviewer_starter_pipeline()
-
-_BUILTIN_PRIMITIVES.extend(
-    [
-        _make_native(
-            pid="00000000-0000-0000-0000-000000000100",
-            primitive_type="pipeline_template",
-            name=_REVIEWER_STARTER_TEMPLATE_NAME,
-            slug=_REVIEWER_STARTER_TEMPLATE_SLUG,
-            description=_REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
-            content_json=_REVIEWER_STARTER_PIPELINE,
-            tags=list(_REVIEWER_STARTER_TEMPLATE_TAGS),
-        ),
-        _make_native(
-            pid="00000000-0000-0000-0000-000000000101",
-            primitive_type="library_collection",
-            name=_REVIEWER_STARTER_COLLECTION_NAME,
-            slug=_REVIEWER_STARTER_COLLECTION_SLUG,
-            description=_REVIEWER_STARTER_COLLECTION_DESCRIPTION,
-            content_json={
-                "name": _REVIEWER_STARTER_COLLECTION_NAME,
-                "description": _REVIEWER_STARTER_COLLECTION_DESCRIPTION,
-                "version": "1.0.0",
-                "tags": list(_REVIEWER_STARTER_COLLECTION_TAGS),
-                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
-                "manifest_pins": [
-                    {"slug": _SEED_REVIEWER_BASE, "version": "1.0"},
-                    {"slug": _REVIEWER_STARTER_TEMPLATE_SLUG, "version": "1.0"},
-                ],
-                "base_blueprint": {"slug": _SEED_REVIEWER_BASE, "version": 1, "executable": False},
-                "reviewers": [
-                    {"slug": _REVIEWER_STARTER_PYTHON_SLUG, "version": 1},
-                    {"slug": _REVIEWER_STARTER_VUE_SLUG, "version": 1},
-                ],
-                "reviewer_picker": _reviewer_starter_picker(),
-                "slice": "reviewer-only",
-                "prerequisites": [
-                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
-                    {"kind": "sandbox_runner", "label": "A sandbox runner for the review step (Bundled Runner or E2B)"},
-                ],
-            },
-            tags=list(_REVIEWER_STARTER_COLLECTION_TAGS),
-        ),
-    ]
-)
 
 _BUILTIN_PRIMITIVES.extend(
     [
@@ -3378,6 +3261,119 @@ def _starter_fix_ci_pipeline() -> dict[str, Any]:
         "schema_refs": [],
         "category": "ci-fix",
     }
+
+
+_REVIEWER_STARTER_COLLECTION_SLUG = "reviewer-starter"
+_REVIEWER_STARTER_TAG = _REVIEWER_STARTER_COLLECTION_SLUG
+_REVIEWER_STARTER_TEMPLATE_SLUG = "reviewer-starter-review-pipeline"
+_REVIEWER_STARTER_COLLECTION_NAME = "Reviewer Starter"
+_REVIEWER_STARTER_TEMPLATE_NAME = "Reviewer Starter Review Pipeline"
+_REVIEWER_STARTER_PYTHON_SLUG = next(prim.slug for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.name == "Python Reviewer")
+_REVIEWER_STARTER_VUE_SLUG = next(prim.slug for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.name == "TypeScript/Vue Reviewer")
+_REVIEWER_STARTER_COLLECTION_DESCRIPTION = (
+    "Reviewer Starter installs the two review specialists and a ready review pipeline: a Python reviewer and a "
+    "TypeScript/Vue reviewer built on one shared Reviewer contract with the work, evidence, scope and safety rules, "
+    "a structured verdict, discover-first stack presets and scoped migration safety guidance. Both reviewers are "
+    "read-only; installation needs only a model backend and the review step runs on a sandbox runner. No connector, "
+    "secret or write access is required. This is the reviewer-only slice, not a full implementer or fixer roster."
+)
+_REVIEWER_STARTER_TEMPLATE_DESCRIPTION = (
+    "Review a change with the Reviewer Starter reviewers. The review node references the Python reviewer by default; "
+    "the Reviewer Starter collection installs both the Python and TypeScript/Vue reviewers so a TypeScript/Vue "
+    "repository can repoint the node to the TypeScript/Vue reviewer. The reviewer returns the structured verdict from "
+    "the reviewer contract and never edits the code under review."
+)
+_REVIEWER_STARTER_COLLECTION_TAGS = ["library_collection", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW, "python", "typescript", "vue"]
+_REVIEWER_STARTER_TEMPLATE_TAGS = ["pipeline_template", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW]
+
+
+def _reviewer_starter_picker() -> dict[str, Any]:
+    return {
+        "default": {"agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
+        "choices": [
+            {"stack": "python", "agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
+            {"stack": "typescript-vue", "agent_slug": _REVIEWER_STARTER_VUE_SLUG, "agent_version": 1},
+        ],
+        "note": (f"The review node binds {_REVIEWER_STARTER_PYTHON_SLUG} by default; for a TypeScript/Vue repository repoint the node to {_REVIEWER_STARTER_VUE_SLUG} in the pipeline graph."),
+    }
+
+
+def _reviewer_template_agent(slug: str) -> dict[str, Any]:
+    primitive = next(prim for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.slug == slug)
+    content = copy.deepcopy(primitive.content_json or {})
+    return {"name": primitive.name, "description": primitive.description, **content}
+
+
+def _reviewer_starter_pipeline() -> dict[str, Any]:
+    return {
+        "name": _REVIEWER_STARTER_TEMPLATE_NAME,
+        "description": _REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": list(_REVIEWER_STARTER_TEMPLATE_TAGS),
+        "agents": [_reviewer_template_agent(_REVIEWER_STARTER_VUE_SLUG)],
+        "graph_nodes": [
+            _starter_sandbox_node(
+                "review-change",
+                label="Review Change",
+                agent_slug=_REVIEWER_STARTER_PYTHON_SLUG,
+                position={"x": 50, "y": 100},
+                prompt=("Review the change under review and return the structured verdict defined by the reviewer verdict contract.\n\nChange under review:\n{{ input }}"),
+                read_only=True,
+            )
+        ],
+        "edges": [],
+        "connector_type_refs": [],
+        "schema_refs": [],
+        "category": _SEED_CODE_REVIEW,
+        "reviewer_picker": _reviewer_starter_picker(),
+    }
+
+
+_REVIEWER_STARTER_PIPELINE = _reviewer_starter_pipeline()
+
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000100",
+            primitive_type="pipeline_template",
+            name=_REVIEWER_STARTER_TEMPLATE_NAME,
+            slug=_REVIEWER_STARTER_TEMPLATE_SLUG,
+            description=_REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
+            content_json=_REVIEWER_STARTER_PIPELINE,
+            tags=list(_REVIEWER_STARTER_TEMPLATE_TAGS),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000101",
+            primitive_type="library_collection",
+            name=_REVIEWER_STARTER_COLLECTION_NAME,
+            slug=_REVIEWER_STARTER_COLLECTION_SLUG,
+            description=_REVIEWER_STARTER_COLLECTION_DESCRIPTION,
+            content_json={
+                "name": _REVIEWER_STARTER_COLLECTION_NAME,
+                "description": _REVIEWER_STARTER_COLLECTION_DESCRIPTION,
+                "version": "1.0.0",
+                "tags": list(_REVIEWER_STARTER_COLLECTION_TAGS),
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
+                "manifest_pins": [
+                    {"slug": _SEED_REVIEWER_BASE, "version": "1.0"},
+                    {"slug": _REVIEWER_STARTER_TEMPLATE_SLUG, "version": "1.0"},
+                ],
+                "base_blueprint": {"slug": _SEED_REVIEWER_BASE, "version": 1, "executable": False},
+                "reviewers": [
+                    {"slug": _REVIEWER_STARTER_PYTHON_SLUG, "version": 1},
+                    {"slug": _REVIEWER_STARTER_VUE_SLUG, "version": 1},
+                ],
+                "reviewer_picker": _reviewer_starter_picker(),
+                "slice": "reviewer-only",
+                "prerequisites": [
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner for the review step (Bundled Runner or E2B)"},
+                ],
+            },
+            tags=list(_REVIEWER_STARTER_COLLECTION_TAGS),
+        ),
+    ]
+)
 
 
 def _starter_factory_collection_content() -> dict[str, Any]:
