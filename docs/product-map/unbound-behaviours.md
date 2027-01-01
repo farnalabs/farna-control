@@ -291,11 +291,11 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `evals-01` - Five check types: `model_judge` (LLM-as-judge via ModelBackendHub),
+- `evals-01` - Seven check types: `model_judge` (LLM-as-judge via ModelBackendHub),
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-02` - Check outputs are evaluated against delimited `---BEGIN/END EVALUATED
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-03` - Each check carries an internal-only `failure_behaviour` (`warn` | `block`);
+- `evals-03` - Each check carries an internal-only `failure_behaviour` (`warn` | `escalate` | `block`);
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-05` - The `/checks` list shows every check in the organisation in one table
   - why: behaviour text cites a test artefact that does not resolve to a proving test
