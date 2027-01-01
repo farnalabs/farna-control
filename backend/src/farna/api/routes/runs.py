@@ -454,6 +454,7 @@ async def _do_get_lost_run_history(
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             rows = (
                 (
                     await session.execute(

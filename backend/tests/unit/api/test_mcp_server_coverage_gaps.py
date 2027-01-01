@@ -3856,6 +3856,7 @@ class TestCreatePipelineLostRunPolicy(_AuthContext):
         pipeline.description = None
         pipeline.visibility = "org"
         pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
         pipeline.lost_run_policy = "requeue"
         pipeline.lost_run_requeue_limit = 3
         pipeline.default_autonomy_level = "manual_approval"
@@ -3880,7 +3881,7 @@ class TestCreatePipelineLostRunPolicy(_AuthContext):
     async def test_policy_threaded_to_crud_and_returned(self) -> None:
         pipeline = self._pipeline_double()
         with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(return_value=pipeline)) as create:
-            result = await ms.create_pipeline(name="p", lost_run_policy="requeue", lost_run_requeue_limit=3)
+            result = await ms.create_pipeline(name="p", lost_run_policy="requeue", lost_run_requeue_limit=3, workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         assert create.await_args.kwargs["lost_run_policy"] == "requeue"
         assert create.await_args.kwargs["lost_run_requeue_limit"] == 3
         assert result["lost_run_policy"] == "requeue"
@@ -3889,7 +3890,7 @@ class TestCreatePipelineLostRunPolicy(_AuthContext):
     async def test_omitted_policy_threads_defaults(self) -> None:
         pipeline = self._pipeline_double()
         with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(return_value=pipeline)) as create:
-            await ms.create_pipeline(name="p")
+            await ms.create_pipeline(name="p", workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         assert create.await_args.kwargs["lost_run_policy"] == "fail"
         assert create.await_args.kwargs["lost_run_requeue_limit"] == 1
 

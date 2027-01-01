@@ -688,7 +688,7 @@ def _mock_pipeline_apply_routes(
     _mock_workspaces(workspaces=workspaces)
     routes: dict[str, respx.Route] = {}
     routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})
-    if agents:
+    if agents and stub_agents:
         routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
     for name, graph in (graphs or {}).items():
         row = next(item for item in pipelines if item["name"] == name)
@@ -696,8 +696,6 @@ def _mock_pipeline_apply_routes(
     if writes:
         if stub_create:
             routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
-        routes["pipeline_patch"] = respx.patch(re.compile(r"https://api\.test/api/v1/pipelines/[^/]+$")).mock(return_value=httpx.Response(200, json=_pipeline_item("sample", str(uuid.uuid4()))))
-        routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
         if patch:
             routes["pipeline_patch"] = respx.patch(re.compile(r"https://api\.test/api/v1/pipelines/[^/]+$")).mock(return_value=httpx.Response(200, json=_pipeline_item("sample", str(uuid.uuid4()))))
     return routes
@@ -1578,7 +1576,7 @@ class TestLostRunPolicyPayloads:
     def test_managed_view_defaults_to_fail_and_one(self) -> None:
         from farna.cli.apply.models import PipelineEntity
 
-        entity = PipelineEntity.model_validate({"name": "sample"})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample"})
         assert entity.managed_view()["lost_run_policy"] == "fail"
         assert entity.managed_view()["lost_run_requeue_limit"] == 1
 
@@ -1588,9 +1586,9 @@ class TestLostRunPolicyPayloads:
         from farna.cli.apply.models import PipelineEntity
 
         with pytest.raises(ValidationError):
-            PipelineEntity.model_validate({"name": "sample", "lost_run_policy": "retry"})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "lost_run_policy": "retry"})
         with pytest.raises(ValidationError):
-            PipelineEntity.model_validate({"name": "sample", "lost_run_requeue_limit": 6})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "lost_run_requeue_limit": 6})
 
     @respx.mock
     @pytest.mark.transport_exempt_write_headers
@@ -1603,6 +1601,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       lost_run_policy: requeue
@@ -1614,7 +1613,7 @@ entities:
         assert entity.managed_view()["lost_run_requeue_limit"] == 3
 
         current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         routes = _mock_pipeline_apply_routes([current_row], writes=True, stub_agents=False, stub_create=False)
@@ -1631,7 +1630,7 @@ entities:
 
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
     @respx.mock
@@ -1644,7 +1643,7 @@ entities:
         current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
         current_row["lost_run_policy"] = "requeue"
         current_row["lost_run_requeue_limit"] = 4
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         routes = _mock_pipeline_apply_routes([current_row], writes=True, stub_agents=False, stub_create=False)
@@ -1658,7 +1657,7 @@ entities:
         update = PipelineUpdate.model_validate(sent)
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
 

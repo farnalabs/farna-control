@@ -2259,6 +2259,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "run_context_defaults": {},
                 "stale_run_timeout_minutes": 30,
                 "retry_policy": {},
+                "lost_run_policy": "fail",
+                "lost_run_requeue_limit": 1,
                 "circuit_breaker_tripped": False,
                 "run_enabled": True,
                 "snapshot_count": 0,

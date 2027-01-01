@@ -7,8 +7,8 @@ Adds the opt-in lost-run handling policy to ``pipelines``:
 * ``lost_run_requeue_limit`` — the hard-bounded requeue allowance (1..5,
   default 1), only meaningful while the policy is ``requeue``.
 
-Revision ID: 0412_pipeline_lost_run_policy
-Revises: 0411_account_sso_provider_key
+Revision ID: 0419_pipeline_lost_run_policy
+Revises: 0418_guardrail_evasion_measurements
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0412_pipeline_lost_run_policy"
-down_revision: str | None = "0411_account_sso_provider_key"
+revision: str = "0419_pipeline_lost_run_policy"
+down_revision: str | None = "0418_guardrail_evasion_measurements"
 branch_labels: str | None = None
 depends_on: str | None = None
 

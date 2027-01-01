@@ -341,7 +341,7 @@ def test_create_pipeline_lost_run_policy_round_trip(client: TestClient) -> None:
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline", "lost_run_policy": "requeue", "lost_run_requeue_limit": 4},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline", "lost_run_policy": "requeue", "lost_run_requeue_limit": 4},
         )
 
     assert resp.status_code == 201
