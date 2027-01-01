@@ -510,9 +510,9 @@ const group = computed<ErrorGroupDetail | null>(() =>
 )
 const sampleEvent = computed(() => group.value?.sample_event ?? null)
 const unattributedRoute = computed(() => {
-  const record = unattributedRecord.value
-  if (!record) return ''
-  return record.method ? `${record.method} ${record.route}` : record.route
+  const record = unattributedRecord.value as UnattributedErrorEvent
+  const method = record.method
+  return method ? `${method} ${record.route}` : record.route
 })
 
 // FAR-2304: one copy action for the canonical support reference. Built by the

@@ -60,6 +60,7 @@ vi.mock('../lib/api/schema', () => ({}))
 
 import AdminErrorsView from '../views/AdminErrorsView.vue'
 import AdminErrorDetailView from '../views/AdminErrorDetailView.vue'
+import { fetchInstanceErrorGroups, isUnconfiguredSystemDatabaseError } from '../lib/api/errors'
 
 const UNATTRIBUTED_RECORD = {
   id: 'agg-1',
@@ -80,6 +81,17 @@ const UNATTRIBUTED_RECORD = {
   first_seen: '2027-01-01T00:00:00Z',
   last_seen: '2027-01-01T01:00:00Z',
   created_at: '2027-01-01T01:00:00Z',
+}
+
+const UNATTRIBUTED_RECORD_NO_METHOD = {
+  ...UNATTRIBUTED_RECORD,
+  id: 'agg-2',
+  route: '/api/v1/health',
+  method: null,
+  status_code: 503,
+  correlation_id: null,
+  occurrence_count: 2,
+  message: 'Service unavailable',
 }
 
 const UNCONFIGURED_503 = {
@@ -151,7 +163,7 @@ describe('AdminErrorsView unattributed scope (FAR-3815)', () => {
     routeState.query!.scope = 'unattributed'
     answerWith((path) => {
       if (path === '/api/v1/errors/instance') {
-        return { data: { items: [UNATTRIBUTED_RECORD], total: 1, limit: 20, offset: 0 }, error: undefined }
+        return { data: { items: [UNATTRIBUTED_RECORD, UNATTRIBUTED_RECORD_NO_METHOD], total: 2, limit: 20, offset: 0 }, error: undefined }
       }
       return { data: { items: [], total: 0 }, error: undefined }
     })
@@ -168,6 +180,27 @@ describe('AdminErrorsView unattributed scope (FAR-3815)', () => {
     expect(wrapper.text()).toContain('corr-123')
     expect(wrapper.text()).toContain('7')
     expect(wrapper.text()).toContain('Authentication required')
+    // A record without a method renders the route alone, and a missing
+    // correlation id renders an em dash.
+    expect(wrapper.text()).toContain('/api/v1/health')
+    expect(wrapper.text()).toContain('—')
+    wrapper.unmount()
+  })
+
+  it('shows the unattributed empty state when the scope has no retained records', async () => {
+    authState.isSystemAdmin = true
+    routeState.query!.scope = 'unattributed'
+    answerWith((path) => {
+      if (path === '/api/v1/errors/instance') {
+        return { data: { items: [], total: 0, limit: 20, offset: 0 }, error: undefined }
+      }
+      return { data: { items: [], total: 0 }, error: undefined }
+    })
+    const wrapper = mountList()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('No unattributed errors found')
     wrapper.unmount()
   })
 
@@ -203,6 +236,37 @@ describe('AdminErrorsView unattributed scope (FAR-3815)', () => {
   })
 })
 
+describe('unattributed error API helpers (FAR-3815)', () => {
+  it('classifies only the unconfigured system database 503 as an actionable configuration error', async () => {
+    getMock.mockResolvedValue({ data: { items: [] }, error: undefined })
+    await fetchInstanceErrorGroups({ scope: 'unattributed' })
+    expect(isUnconfiguredSystemDatabaseError({ status: 503, detail: 'System database role is not configured; unattributed error reads unavailable.' })).toBe(true)
+    expect(isUnconfiguredSystemDatabaseError({ status: 503, detail: 'Error tracking temporarily unavailable.' })).toBe(false)
+    expect(isUnconfiguredSystemDatabaseError({ status: 500, detail: 'System database role is not configured' })).toBe(false)
+    expect(isUnconfiguredSystemDatabaseError({ status: 503, detail: 7 })).toBe(false)
+    expect(isUnconfiguredSystemDatabaseError(null)).toBe(false)
+    expect(isUnconfiguredSystemDatabaseError('503')).toBe(false)
+  })
+
+  it('maps a 503 without a string detail to a Service unavailable error carrying the status', async () => {
+    answerWith(() => ({ data: undefined, error: { title: 'down' }, response: { status: 503 } }))
+    await expect(fetchInstanceErrorGroups({ scope: 'unattributed' })).rejects.toEqual({ status: 503, detail: 'Service unavailable' })
+  })
+
+  it('maps a 503 with a non-string detail or string payload to a Service unavailable error', async () => {
+    answerWith(() => ({ data: undefined, error: { detail: 123 }, response: { status: 503 } }))
+    await expect(fetchInstanceErrorGroups({ scope: 'unattributed' })).rejects.toEqual({ status: 503, detail: 'Service unavailable' })
+
+    answerWith(() => ({ data: undefined, error: 'plain failure', response: { status: 503 } }))
+    await expect(fetchInstanceErrorGroups({ scope: 'unattributed' })).rejects.toEqual({ status: 503, detail: 'Service unavailable' })
+  })
+
+  it('keeps the standard thrown error for a non-503 failure with a response', async () => {
+    answerWith(() => ({ data: undefined, error: { detail: 'boom' }, response: { status: 500 } }))
+    await expect(fetchInstanceErrorGroups({ scope: 'unattributed' })).rejects.toThrow('boom')
+  })
+})
+
 describe('AdminErrorDetailView unattributed scope (FAR-3815)', () => {
   it('reads one unattributed record with the accepted scope and renders it read-only', async () => {
     authState.isSystemAdmin = true
@@ -226,6 +290,47 @@ describe('AdminErrorDetailView unattributed scope (FAR-3815)', () => {
     expect(wrapper.text()).toContain('corr-123')
     expect(wrapper.text()).toContain('7')
     expect(wrapper.find('[data-testid="admin-error-detail-acknowledge"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('renders an unattributed record without method source or correlation id and toggles its sample sections', async () => {
+    authState.isSystemAdmin = true
+    routeState.query!.scope = 'unattributed'
+    answerWith((path) => {
+      if (path === '/api/v1/errors/instance/{error_id}') {
+        return {
+          data: {
+            ...UNATTRIBUTED_RECORD_NO_METHOD,
+            source: null,
+            stacktrace: 'at handler (app.js:1)',
+            context_json: { request_id: 'r-1' },
+          },
+          error: undefined,
+        }
+      }
+      return { data: { items: [], total: 0 }, error: undefined }
+    })
+    const wrapper = mountDetail()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('/api/v1/health')
+    expect(wrapper.text()).toContain('—')
+    expect(wrapper.find('pre').exists()).toBe(false)
+    const stackBtn = wrapper.findAll('button').find((b) => b.text().includes('Stacktrace'))!
+    await stackBtn.trigger('click')
+    await nextTick()
+    expect(wrapper.find('pre').text()).toContain('at handler (app.js:1)')
+
+    expect(wrapper.find('json-viewer-stub').exists()).toBe(false)
+    const contextBtn = wrapper.findAll('button').find((b) => b.text().includes('Context'))!
+    await contextBtn.trigger('click')
+    await nextTick()
+    expect(wrapper.find('json-viewer-stub').exists()).toBe(true)
+
+    const vm = wrapper.vm as unknown as { goBack: () => void }
+    vm.goBack()
+    expect(routerPush).toHaveBeenCalledWith({ path: '/admin/errors', query: { scope: 'unattributed' } })
     wrapper.unmount()
   })
 

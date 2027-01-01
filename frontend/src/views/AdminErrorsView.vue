@@ -202,11 +202,10 @@
           :columns="unattributedColumns"
           :rows="groups"
           row-testid="admin-errors-unattributed-row"
-          @row-click="row => navigateToDetail(unattributedRowId(row))"
+          @row-click="row => navigateToDetail(errorGroupRowId(row))"
         >
           <template #cell-status_code="{ value }">
-            <Badge v-if="statusBadgeVariant(value as string)">{{ value }}</Badge>
-            <span v-else>{{ value }}</span>
+            <span class="font-mono">{{ value }}</span>
           </template>
           <template #cell-level="{ value }">
             <Badge :variant="levelBadgeVariant(value as string)">{{ value }}</Badge>
@@ -220,10 +219,7 @@
           <template #cell-route="{ row }">
             <div class="flex flex-col gap-1">
               <span class="font-mono text-xs break-all">{{ unattributedRoute(row) }}</span>
-              <span
-                v-if="unattributedSample(row)"
-                class="text-xs text-muted-foreground break-words"
-              >{{ unattributedSample(row) }}</span>
+              <span class="text-xs text-muted-foreground break-words">{{ unattributedSample(row) }}</span>
             </div>
           </template>
           <template #cell-occurrence_count="{ value }">
@@ -605,18 +601,14 @@ function prevPage() {
   void loadGroups()
 }
 
-function unattributedRowId(row: Record<string, unknown>): string {
-  return typeof row.id === 'string' ? row.id : ''
-}
-
 function unattributedRoute(row: Record<string, unknown>): string {
-  const route = row.route
-  const method = row.method
-  return typeof method === 'string' && method ? `${method} ${String(route ?? '')}` : String(route ?? '')
+  const method = row.method as string | null | undefined
+  const route = row.route as string
+  return method ? `${method} ${route}` : route
 }
 
 function unattributedSample(row: Record<string, unknown>): string {
-  return typeof row.message === 'string' ? row.message : ''
+  return row.message as string
 }
 
 function navigateToDetail(id: string) {
