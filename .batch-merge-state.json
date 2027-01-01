@@ -1,13 +1,12 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "7208dafa7dc96ecd9be6c6eba7a33f4279a7fbfc",
-  "batch_head_sha": "4297927408ae8d39fe9aefb7820a79ae228a8ced",
+  "batch_head_sha": "04b553ffeccecea2e22968fee873fa720b55dd70",
   "batch_id": "1798759531-9a6d47c7",
   "branch": "batch/1798759531-9a6d47c7",
   "checkpointed_at": "2026-12-31T23:25:44Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "b7600102-5965-4fea-9544-7b61716b234e",
   "created_at": "2026-12-31T23:25:31Z",
   "deterministic_repair": {
     "at": "2027-01-01T00:16:57Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-31T23:44:46Z",
+  "dispatched_at": "2027-01-01T00:39:51Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -154,105 +153,32 @@
       "number": 5046,
       "reason": "not approved",
       "title": "feat(FAR-3769): add approved justified-addition path for read-credential ratchet"
-    }
-  ],
-  "failed_at": "2027-01-01T00:10:05Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164293618132,
-      "name": "Validation: backend non-unit suites"
     },
     {
-      "conclusion": "failure",
-      "id": 164293618503,
-      "name": "Validation: frontend unit (shard 1/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164293618554,
-      "name": "Validation: backend lint"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164293618643,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164293827975,
-      "name": "Validation: integration shard 3/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164293828102,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164302582581,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164293618132,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164293618503,
-        "name": "Validation: frontend unit (shard 1/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164293618554,
-        "name": "Validation: backend lint"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164293618643,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164293827975,
-        "name": "Validation: integration shard 3/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164293828102,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164302582581,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 53057314670
-  },
-  "included": [
-    {
-      "head_ref": "deliver/far-2086-tool-event-ingest",
-      "head_sha": "02b5973386439f427d67bd1118f6e3afde8dd8b2",
-      "labels": [
-        "agent-generated",
-        "changelog: feature",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
+      "drop_notice_status": "pending",
+      "group_key": "job:Validation: frontend unit parity (4 workers)",
+      "head_sha": "07c14676dd8bb92700897f3b85c985a0724407dc",
+      "matched_failure_paths": [
+        "frontend/src/__tests__/CheckEditorViewPolicyGate.spec.ts",
+        "frontend/src/__tests__/PipelineEditorView.spec.ts",
+        "frontend/src/__tests__/architecture/no-swallowed-api-errors.spec.ts"
       ],
-      "number": 5005,
-      "title": "feat(FAR-2086): authenticated tool-event ingest on the run-scoped credential (reported provenance)"
+      "number": 5035,
+      "reason": "validation failure attributed to this PR (repair_failed_empty_diff)",
+      "repair_drop_reason": "repair_failed_empty_diff",
+      "title": "fix(FAR-3797): guard against swallowed openapi-fetch error results"
     },
+    {
+      "drop_notice_status": "pending",
+      "group_key": "job:Validation: frontend unit parity (4 workers)",
+      "head_sha": "02b5973386439f427d67bd1118f6e3afde8dd8b2",
+      "number": 5005,
+      "reason": "PR head conflicts with batch",
+      "repair_drop_reason": "repair_failed_empty_diff",
+      "title": "feat(FAR-2086): authenticated tool-event ingest on the run-scoped credential (reported provenance)"
+    }
+  ],
+  "included": [
     {
       "head_ref": "deliver/far-3764-trace-harness",
       "head_sha": "c600f71d8c1b3c110ad2c32762c3091eab871727",
@@ -266,17 +192,6 @@
       ],
       "number": 5034,
       "title": "feat(FAR-3764): opt-in Langfuse trace destination and farna trace tags at boot"
-    },
-    {
-      "head_ref": "fix/far-3797-api-error-guard",
-      "head_sha": "07c14676dd8bb92700897f3b85c985a0724407dc",
-      "labels": [
-        "agent-generated",
-        "changelog: fix",
-        "area: frontend"
-      ],
-      "number": 5035,
-      "title": "fix(FAR-3797): guard against swallowed openapi-fetch error results"
     },
     {
       "head_ref": "fix/far-3717-legacy-owner",
@@ -294,350 +209,12 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
-  "repair_checkpointed": true,
-  "repair_checkpoints": [
-    {
-      "attempt": 0,
-      "completed": true,
-      "group_index": 1,
-      "group_key": "preflight:lock_inventory",
-      "group_total": 1,
-      "partial": false,
-      "sha": "dcf2562f3a43e668b59220b2dacd00cef4514b2f"
-    },
-    {
-      "attempt": 1,
-      "completed": true,
-      "group_index": 1,
-      "group_key": "file:backend/tests/architecture/test_brand_consistency.py",
-      "group_total": 9,
-      "partial": false,
-      "sha": "08a5bb4d7f7a9ff7b92727830ecb2b12288f9d39"
-    },
-    {
-      "attempt": 1,
-      "completed": true,
-      "group_index": 2,
-      "group_key": "file:backend/tests/integration/test_tool_event_ingest.py",
-      "group_total": 9,
-      "partial": false,
-      "sha": "40c01f5603fdc90e0123e25568b0254951aaa692"
-    },
-    {
-      "attempt": 1,
-      "completed": true,
-      "group_index": 3,
-      "group_key": "file:backend/tests/unit/db/test_bootstrap_role.py",
-      "group_total": 9,
-      "partial": false,
-      "sha": "e0e7e428fcde8dcab6d48ebcc40f3cdb5a1d0e26"
-    },
-    {
-      "attempt": 1,
-      "completed": true,
-      "group_index": 4,
-      "group_key": "file:tests/architecture/test_brand_consistency.py",
-      "group_total": 9,
-      "partial": false,
-      "sha": "01ccdc4896b0439a5fb1ac9066e7fdf1b8b6b536"
-    },
-    {
-      "attempt": 1,
-      "completed": true,
-      "group_index": 5,
-      "group_key": "file:tests/integration/test_sso_licence_degradation.py",
-      "group_total": 9,
-      "partial": false,
-      "sha": "af1bd5f58e4c06fd904120f3f20c72b666a93b6c"
-    },
-    {
-      "attempt": 1,
-      "completed": true,
-      "group_index": 6,
-      "group_key": "file:tests/integration/test_tool_event_ingest.py",
-      "group_total": 9,
-      "partial": false,
-      "sha": "2d0496bd681a056018e4a2364c07e8f67e05225f"
-    },
-    {
-      "attempt": 1,
-      "completed": true,
-      "group_index": 7,
-      "group_key": "job:Validation: backend unit (shard 1/6)",
-      "group_total": 9,
-      "partial": false,
-      "sha": "4f982f08754ba32b417e5833266de66bef88b8b3"
-    },
-    {
-      "attempt": 1,
-      "completed": true,
-      "group_index": 8,
-      "group_key": "job:Validation: frontend unit (shard 1/2)",
-      "group_total": 9,
-      "partial": false,
-      "sha": "4297927408ae8d39fe9aefb7820a79ae228a8ced"
-    }
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    53057314670
   ],
-  "repair_commit": "4297927408ae8d39fe9aefb7820a79ae228a8ced",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "file:backend/tests/architecture/test_brand_consistency.py",
-        "kind": "test_file",
-        "paths": [
-          "backend/tests/architecture/test_brand_consistency.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "file:backend/tests/integration/test_tool_event_ingest.py",
-        "kind": "test_file",
-        "paths": [
-          "backend/tests/integration/test_tool_event_ingest.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend lint",
-          "Validation: backend non-unit suites"
-        ],
-        "key": "file:backend/tests/unit/db/test_bootstrap_role.py",
-        "kind": "test_file",
-        "paths": [
-          "backend/tests/unit/db/test_bootstrap_role.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend lint",
-          "Validation: backend non-unit suites"
-        ],
-        "key": "file:tests/architecture/test_brand_consistency.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/architecture/test_brand_consistency.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "file:tests/integration/test_sso_licence_degradation.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/integration/test_sso_licence_degradation.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "file:tests/integration/test_tool_event_ingest.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/integration/test_tool_event_ingest.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": [
-          "tests/unit/api/middleware/test_query_guard.py",
-          "tests/unit/api/models/test_error.py",
-          "tests/unit/api/routes/test_admin_dev_mode.py",
-          "tests/unit/api/routes/test_analytics_team_scope.py",
-          "tests/unit/api/routes/test_org_login.py",
-          "tests/unit/api/routes/test_sso.py",
-          "tests/unit/api/test_admin_coverage_gaps.py",
-          "tests/unit/api/test_admin_housekeeping.py",
-          "tests/unit/api/test_admin_notifications_coverage_gaps.py",
-          "tests/unit/api/test_admin_orgs_members.py",
-          "tests/unit/api/test_admin_run_retention.py",
-          "tests/unit/api/test_admin_sso.py",
-          "tests/unit/api/test_admin_telemetry.py",
-          "tests/unit/api/test_agent_bindings_routes.py",
-          "tests/unit/api/test_agent_response_legacy_connector_refs.py",
-          "tests/unit/api/test_air_gap_readiness.py",
-          "tests/unit/api/test_api_contract.py",
-          "tests/unit/api/test_assistant_routes.py",
-          "tests/unit/api/test_audit_gating.py",
-          "tests/unit/api/test_auth_routes_coverage.py",
-          "tests/unit/api/test_break_glass_rotation_mint_deny.py",
-          "tests/unit/api/test_checks_compare.py",
-          "tests/unit/api/test_clone_lock_timeout_order.py",
-          "tests/unit/api/test_contributions.py",
-          "tests/unit/api/test_coverage_batch5_routes.py",
-          "tests/unit/api/test_csrf.py",
-          "tests/unit/api/test_delivery_log.py",
-          "tests/unit/api/test_determination_endpoint.py",
-          "tests/unit/api/test_egress_broker_proxy.py",
-          "tests/unit/api/test_error_handling.py",
-          "tests/unit/api/test_execution_origin_surfaces.py",
-          "tests/unit/api/test_far1832_lock_order.py",
-          "tests/unit/api/test_far2819_create_pipeline_from_template_txn.py",
-          "tests/unit/api/test_feedback_org_scoping.py",
-          "tests/unit/api/test_health.py",
-          "tests/unit/api/test_hitl_resilience.py",
-          "tests/unit/api/test_in_app_notifications_account_boundary.py",
-          "tests/unit/api/test_io_split_surface.py",
-          "tests/unit/api/test_library_licence_gate_install.py",
-          "tests/unit/api/test_library_tier_backend_mapping_patch.py",
-          "tests/unit/api/test_mcp_audit_coverage.py",
-          "tests/unit/api/test_mcp_oauth_team_scope.py",
-          "tests/unit/api/test_mcp_setup.py",
-          "tests/unit/api/test_me_feature_visibility.py",
-          "tests/unit/api/test_model_backend_base_url_helpers.py",
-          "tests/unit/api/test_node_category_endpoint.py",
-          "tests/unit/api/test_observability_alert_route.py",
-          "tests/unit/api/test_onboarding_reference_stop_states.py",
-          "tests/unit/api/test_output_diff_properties.py",
-          "tests/unit/api/test_pipeline_circuit_breaker_threshold.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 1/2)",
-        "kind": "job",
-        "paths": [
-          "src/__tests__/AdminConnectorsView.spec.ts",
-          "src/__tests__/AdminErrorsView.spec.ts",
-          "src/__tests__/AdminHousekeepingView.spec.ts",
-          "src/__tests__/AdminModelBackendsView.spec.ts",
-          "src/__tests__/AdminNotificationDeliveryLogView.spec.ts",
-          "src/__tests__/AdminSystemOrgsView.spec.ts",
-          "src/__tests__/AdminUpdateCheckView.spec.ts",
-          "src/__tests__/AdminUsersView.spec.ts",
-          "src/__tests__/AgentSnippetsView.spec.ts",
-          "src/__tests__/AgentsManagementViews.spec.ts",
-          "src/__tests__/AssistantChat.spec.ts",
-          "src/__tests__/CheckEditorView.spec.ts",
-          "src/__tests__/CheckEditorViewPolicyGate.spec.ts",
-          "src/__tests__/DashboardView-branches.spec.ts",
-          "src/__tests__/GovernanceStackView.spec.ts",
-          "src/__tests__/HitlReviewCard.spec.ts",
-          "src/__tests__/LifecycleMapList.spec.ts",
-          "src/__tests__/LifecycleMapView.spec.ts",
-          "src/__tests__/PipelineEditorKeyboard.spec.ts",
-          "src/__tests__/PipelineEditorView.spec.ts",
-          "src/__tests__/PipelineEditorViewBranch.spec.ts",
-          "src/__tests__/PipelineEditorViewMobileFit.spec.ts",
-          "src/__tests__/PipelineEditorViewNodeRunner.spec.ts",
-          "src/__tests__/PipelineListView.spec.ts",
-          "src/__tests__/RunDetailViewCoverage.spec.ts",
-          "src/__tests__/SchemaEditorView.spec.ts",
-          "src/__tests__/SettingsHitlReviewView.spec.ts",
-          "src/__tests__/SettingsMcpView.spec.ts",
-          "src/__tests__/SettingsTriggerEventLogView.spec.ts",
-          "src/__tests__/SettingsTriggersView.spec.ts",
-          "src/__tests__/SystemMapComponents.coverage.spec.ts",
-          "src/__tests__/VariantBatchCompareView.spec.ts",
-          "src/__tests__/VariantCompareView.spec.ts",
-          "src/__tests__/VariantGroupBuilder.spec.ts",
-          "src/__tests__/agentResourceEditors.spec.ts",
-          "src/__tests__/components/FirstRunWizardModal.spec.ts",
-          "src/__tests__/components/OnboardingModelStep.spec.ts",
-          "src/__tests__/components/PipelineSnapshotCompare.spec.ts",
-          "src/__tests__/components/PipelineSnapshotTimeline.spec.ts",
-          "src/__tests__/design-system-components.spec.ts",
-          "src/__tests__/determination/DeterminationEvidence.spec.ts",
-          "src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts",
-          "src/__tests__/monitor-backends.spec.ts",
-          "src/__tests__/pipeline/CompositeEditorView.spec.ts",
-          "src/__tests__/planStore.spec.ts",
-          "src/__tests__/routerGuards.spec.ts",
-          "src/__tests__/useAssistantStream.spec.ts",
-          "src/__tests__/useFirstRun.spec.ts",
-          "src/__tests__/usePipelineEditorCanvasInteraction.spec.ts",
-          "src/__tests__/usePipelineEditorRunFlow.spec.ts"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": [
-          "src/__tests__/AdminAuditView.spec.ts",
-          "src/__tests__/AdminConnectorsView.spec.ts",
-          "src/__tests__/AdminFeaturesView.spec.ts",
-          "src/__tests__/AdminModelBackendsView.spec.ts",
-          "src/__tests__/AdminSystemOrgsView.spec.ts",
-          "src/__tests__/AdminUsersView.spec.ts",
-          "src/__tests__/AgentEditorResources.spec.ts",
-          "src/__tests__/AgentEditorView.spec.ts",
-          "src/__tests__/AgentSnippetsView.spec.ts",
-          "src/__tests__/AgentsManagementViews.spec.ts",
-          "src/__tests__/AnalyticsView.spec.ts",
-          "src/__tests__/CheckEditorView.spec.ts",
-          "src/__tests__/CheckEditorViewPolicyGate.spec.ts",
-          "src/__tests__/CheckEditorViewTypedJudge.spec.ts",
-          "src/__tests__/CollectionDetailView.spec.ts",
-          "src/__tests__/DashboardView-branches.spec.ts",
-          "src/__tests__/DashboardView.spec.ts",
-          "src/__tests__/DirectoryCheckPanel.spec.ts",
-          "src/__tests__/HitlReviewCard.spec.ts",
-          "src/__tests__/LifecycleMapEditor.spec.ts",
-          "src/__tests__/LifecycleMapView.spec.ts",
-          "src/__tests__/ParameterSchemasView.spec.ts",
-          "src/__tests__/PipelineEditorHistoricVersion.spec.ts",
-          "src/__tests__/PipelineEditorView.spec.ts",
-          "src/__tests__/PipelineEditorViewCoverage.spec.ts",
-          "src/__tests__/PipelineEditorViewMobileFit.spec.ts",
-          "src/__tests__/PipelineListView.spec.ts",
-          "src/__tests__/RunDetailView.spec.ts",
-          "src/__tests__/RunDetailViewCoverage.spec.ts",
-          "src/__tests__/RunsListView.spec.ts",
-          "src/__tests__/SchemaEditorView.spec.ts",
-          "src/__tests__/SettingsHitlReviewView.spec.ts",
-          "src/__tests__/SettingsLicenseView.spec.ts",
-          "src/__tests__/SettingsMcpView.spec.ts",
-          "src/__tests__/SettingsSsoView.spec.ts",
-          "src/__tests__/SettingsTriggersView.spec.ts",
-          "src/__tests__/SystemMapDetailView.spec.ts",
-          "src/__tests__/VariantCompareView.spec.ts",
-          "src/__tests__/agentResourceEditors.spec.ts",
-          "src/__tests__/architecture/no-swallowed-api-errors.spec.ts",
-          "src/__tests__/components/OnboardingSourceStep.spec.ts",
-          "src/__tests__/components/PipelineSnapshotCompare.spec.ts",
-          "src/__tests__/components/PipelineSnapshotTimeline.spec.ts",
-          "src/__tests__/components/SourceForgeTargetPicker.spec.ts",
-          "src/__tests__/design-system-components.spec.ts",
-          "src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts",
-          "src/__tests__/pipeline/CompositeEditorView.spec.ts",
-          "src/__tests__/planStore.spec.ts",
-          "src/__tests__/useEventStream.test.ts",
-          "src/__tests__/useRunEventStream.spec.ts"
-        ]
-      }
-    ],
-    "groups_done": [
-      "file:backend/tests/architecture/test_brand_consistency.py",
-      "file:backend/tests/integration/test_tool_event_ingest.py",
-      "file:backend/tests/unit/db/test_bootstrap_role.py",
-      "file:tests/architecture/test_brand_consistency.py",
-      "file:tests/integration/test_sso_licence_degradation.py",
-      "file:tests/integration/test_tool_event_ingest.py",
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: frontend unit (shard 1/2)"
-    ],
-    "run_id": 53057314670
-  },
-  "run_id": 53057314670,
-  "updated_at": "2027-01-01T00:36:30Z",
-  "validation_conclusion": "failure",
+  "run_id": 53063640985,
+  "updated_at": "2027-01-01T00:40:22Z",
   "validation_pr_number": 5049,
   "version": 1
 }
