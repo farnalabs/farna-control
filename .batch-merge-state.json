@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "a6804160406a09356db12248daf0e39735e29e2f",
-  "batch_head_sha": "3ff2f575afe0713028158097d11a893e9b3b6511",
+  "batch_head_sha": "898f23431514d03024fa3ebd05ee157674897d20",
   "batch_id": "1798825712-fcbfee28",
   "branch": "batch/1798825712-fcbfee28",
   "checkpointed_at": "2027-01-01T17:48:46Z",
@@ -127,13 +127,7 @@
       ],
       "number": 5075,
       "title": "feat(FAR-3807): preinstall Langfuse OpenCode trace plugin in runner image"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3651-loop-edge-persistence",
       "head_sha": "3fb8b4efe861bc662a392b59a4afee1d62c7829b",
@@ -151,8 +145,13 @@
       "title": "feat(FAR-3651): persist loop edge metadata in pipeline graphs"
     }
   ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T18:33:25Z",
+  "updated_at": "2027-01-01T18:37:26Z",
   "version": 1
 }
