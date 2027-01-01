@@ -256,20 +256,24 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ "$DEFERRED_COUNT" -gt 0 ]; then
-            echo "### Approved conflicts (owned by the Batch Merge conflict stage — NOT dispatched here):" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "These PRs are APPROVED, based on main, carry no manual-delivery label and are not the base of another open PR: Batch Merge selects them and resolves the conflict on its batch branch, so the Branch Fixer is not dispatched for them from this workflow." >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "$DEFERRED" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Approved conflicts (owned by the Batch Merge conflict stage — NOT dispatched here):"
+              echo ""
+              echo "These PRs are APPROVED, based on main, carry no manual-delivery label and are not the base of another open PR: Batch Merge selects them and resolves the conflict on its batch branch, so the Branch Fixer is not dispatched for them from this workflow."
+              echo ""
+              echo "$DEFERRED" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"'
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$NOT_DEFERRABLE_COUNT" -gt 0 ]; then
-            echo "### Approved conflicts NOT deferrable to Batch Merge (hold label, non-main base, or stack root):" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "Batch Merge cannot own these (it skips hold-labelled PRs and conflicting stack members, including a stack root another open PR is based on): the held ones go to the notify path and the rest to dispatch, except cant-autofix PRs which are skipped." >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "$NOT_DEFERRABLE" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Approved conflicts NOT deferrable to Batch Merge (hold label, non-main base, or stack root):"
+              echo ""
+              echo "Batch Merge cannot own these (it skips hold-labelled PRs and conflicting stack members, including a stack root another open PR is based on): the held ones go to the notify path and the rest to dispatch, except cant-autofix PRs which are skipped."
+              echo ""
+              echo "$NOT_DEFERRABLE" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"'
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$DISPATCH_COUNT" -gt 0 ]; then
             echo "### Dispatching Branch Fixer for:" >> "$GITHUB_STEP_SUMMARY"
