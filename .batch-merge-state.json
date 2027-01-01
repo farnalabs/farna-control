@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "a3e74bce26d11a5d1e3351dc5cb41183ee4016ad",
   "batch_head_sha": "f5adf95d11ab1582f3aa872e3dadd52211cd6efe",
   "batch_id": "1798799434-050e9939",
@@ -28,7 +28,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2027-01-01T10:31:11Z",
+  "dispatched_at": "2027-01-01T11:07:33Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -169,37 +169,6 @@
       "title": "fix(FAR-3795): harden tool-event ingest (settings window, dedicated permission, rate limit, durable 401 audit, recoverable stream)"
     }
   ],
-  "failed_at": "2027-01-01T10:57:08Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164519105845,
-      "name": "Validation: coverage + changed lines"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164519728109,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164519105845,
-        "name": "Validation: coverage + changed lines"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164519728109,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 53125970787
-  },
   "included": [
     {
       "head_ref": "deliver/far-3804-observability-ui",
@@ -218,8 +187,10 @@
     "batch_size": 1,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    53125970787
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -233,25 +204,8 @@
     }
   ],
   "repair_commit": "f5adf95d11ab1582f3aa872e3dadd52211cd6efe",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: coverage + changed lines"
-        ],
-        "key": "job:Validation: coverage + changed lines",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: coverage + changed lines"
-    ],
-    "run_id": 53125970787
-  },
-  "run_id": 53125970787,
-  "updated_at": "2027-01-01T11:07:30Z",
-  "validation_conclusion": "failure",
+  "run_id": 53129791502,
+  "updated_at": "2027-01-01T11:08:04Z",
   "validation_pr_number": 5069,
   "version": 1
 }
