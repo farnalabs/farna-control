@@ -3,14 +3,15 @@ dispatch for conflicted PRs (FAR-805), run on push to main with the hourly
 cron kept only as a fallback (FAR-3606), and share one canonical Branch Fixer
 committer identity with ci.yml (FAR-3603).
 
-FAR-3825 scopes the dispatch: APPROVED conflicting PRs are owned by the Batch
-Merge conflict stage (excluded from the dispatch and manual-delivery notify
-sets and reported as merge-queue owned), while not-yet-approved conflicts are
-still dispatched under a bounded per-PR cooldown recorded as an idempotent
-marker comment. The detect and dispatch steps are EXECUTED here against a fake
-`gh` and a fake dispatch script, so the jq filters, the reviewDecision request
-and the cooldown marker logic are proven by running them rather than by
-matching source substrings.
+FAR-3825 scopes the dispatch: a conflicting PR is deferred to the Batch Merge
+conflict stage ONLY when it is APPROVED, based directly on main and carries no
+manual-delivery label (Batch Merge skips hold-labelled PRs and conflicting
+stack members). Approved conflicts that Batch Merge cannot own, and all
+not-yet-approved conflicts, are dispatched or notified under a bounded per-PR
+cooldown recorded as an idempotent marker comment. The detect and dispatch
+steps are EXECUTED here against a fake `gh` and a fake dispatch script, so the
+jq filters, the API field request and the cooldown marker logic are proven by
+running them rather than by matching source substrings.
 
 CI does not exercise ``.github/workflows/pr-conflict-reconcile.yml`` itself
 (it only runs on push/schedule/manual dispatch), so this test is the only gate
@@ -573,10 +574,12 @@ def _open_pr(
     draft: bool = False,
     labels: tuple[str, ...] = (),
     review_decision: str = "",
+    base_ref_name: str = "main",
 ) -> dict:
     return {
         "number": number,
         "headRefName": head,
+        "baseRefName": base_ref_name,
         "mergeable": mergeable,
         "isDraft": draft,
         "labels": [{"name": name} for name in labels],
@@ -592,34 +595,95 @@ _OPEN_PRS_FIXTURE = [
     _open_pr(505, "feat/unreviewed-conflict"),
     _open_pr(506, "feat/mergeable", mergeable="MERGEABLE", review_decision="APPROVED"),
     _open_pr(507, "feat/draft-conflict", draft=True, review_decision="CHANGES_REQUESTED"),
+    _open_pr(508, "feat/approved-stacked-conflict", review_decision="APPROVED", base_ref_name="feat/stack-parent"),
 ]
 
 
-@pytest.mark.posix_only
-def test_detect_excludes_approved_conflicts_from_dispatch_and_reports_them_merge_queue_owned(tmp_path: Path) -> None:
-    """FAR-3825: an APPROVED conflicting PR is excluded from the dispatch set AND
-    from the manual-delivery notify set and is reported as owned by the Batch
-    Merge conflict stage; a not-yet-approved conflicting PR is still dispatched;
-    the detect step asks the API for reviewDecision."""
+def _run_detect(tmp_path: Path, fixture: list[dict]) -> tuple[subprocess.CompletedProcess[str], list[dict], list[dict], str]:
     _install_fake_gh(tmp_path)
-    (tmp_path / "open_prs_fixture.json").write_text(json.dumps(_OPEN_PRS_FIXTURE), encoding="utf-8")
+    (tmp_path / "open_prs_fixture.json").write_text(json.dumps(fixture), encoding="utf-8")
     result = _run_step(tmp_path, "Find conflicted open PRs", _step_env(tmp_path))
     assert result.returncode == 0, result.stderr
-
     dispatch = json.loads((tmp_path / "dispatch_prs.json").read_text(encoding="utf-8"))
     notify = json.loads((tmp_path / "notify_prs.json").read_text(encoding="utf-8"))
-    assert [pr["number"] for pr in dispatch] == [505, 502], "only not-yet-approved conflicts are dispatched (newest first); the APPROVED #501/#504 must be excluded"
-    assert [pr["number"] for pr in notify] == [503], "the APPROVED manual-delivery #504 must not get the manual-delivery note"
-
     summary = (tmp_path / "github_summary.md").read_text(encoding="utf-8")
-    assert "Batch Merge conflict stage" in summary, "the summary must name the Batch Merge conflict stage as the owner of approved conflicts"
-    approved_section = summary.split("### Approved conflicts", 1)[1].split("### ", 1)[0]
-    assert "PR #501" in approved_section
-    assert "PR #504" in approved_section
-    assert "PR #502" not in approved_section
+    return result, dispatch, notify, summary
+
+
+@pytest.mark.posix_only
+def test_detect_defers_only_matching_approved_conflicts_and_routes_the_rest(tmp_path: Path) -> None:
+    """FAR-3825: only an APPROVED, main-based, non-hold-labelled conflicting PR is
+    deferred to Batch Merge. An approved manual-delivery conflict goes to the
+    human notify path; an approved stacked conflict is dispatched; not-yet-
+    approved conflicts are dispatched; the detect step asks the API for
+    baseRefName and reviewDecision."""
+    _, dispatch, notify, summary = _run_detect(tmp_path, _OPEN_PRS_FIXTURE)
+
+    assert [pr["number"] for pr in dispatch] == [508, 505, 502], "approved stacked #508 and not-yet-approved #505/#502 are dispatched (newest first); only the main-based approved #501 is deferred"
+    assert [pr["number"] for pr in notify] == [504, 503], "approved manual-delivery #504 must reach the human notify path, not be silently dropped"
+
+    assert "Batch Merge conflict stage" in summary, "the summary must name the Batch Merge conflict stage as the owner of deferred conflicts"
+    assert "| Deferred to Batch Merge | 1 |" in summary, "only the main-based approved #501 is deferred; unapproved conflicts must not be"
+    deferred_section = summary.split("### Approved conflicts (owned by the Batch Merge conflict stage", 1)[1].split("### ", 1)[0]
+    assert "PR #501" in deferred_section
+    assert "PR #502" not in deferred_section
+    assert "PR #504" not in deferred_section
+    assert "PR #505" not in deferred_section
+    assert "PR #508" not in deferred_section
+    not_deferrable_section = summary.split("### Approved conflicts NOT deferrable to Batch Merge", 1)[1].split("### ", 1)[0]
+    assert "PR #504" in not_deferrable_section
+    assert "PR #508" in not_deferrable_section
+    assert "PR #502" not in not_deferrable_section
+
+    for header in ("Dispatched to Branch Fixer", "Notified (human", "Deferred to Batch Merge", "not deferrable here"):
+        assert header in summary, f"the summary must distinguish {header!r}"
 
     gh_calls = (tmp_path / "gh_calls.log").read_text(encoding="utf-8")
-    assert "--json number,headRefName,mergeable,isDraft,labels,reviewDecision" in gh_calls, "the detect step must request reviewDecision from gh pr list"
+    assert "--json number,headRefName,baseRefName,mergeable,isDraft,labels,reviewDecision" in gh_calls, "the detect step must request baseRefName and reviewDecision from gh pr list"
+
+
+@pytest.mark.posix_only
+def test_approved_stacked_conflict_is_dispatched_not_deferred(tmp_path: Path) -> None:
+    """FAR-3825: Batch Merge excludes a conflicting stack member whole-stack, so
+    an APPROVED conflict whose base is another branch must not be deferred."""
+    _, dispatch, notify, summary = _run_detect(
+        tmp_path,
+        [_open_pr(601, "feat/approved-stacked", review_decision="APPROVED", base_ref_name="feat/stack-parent")],
+    )
+    assert [pr["number"] for pr in dispatch] == [601], "an approved stacked conflict must be dispatched by this workflow"
+    assert not notify
+    assert "Deferred to Batch Merge" in summary
+    assert "| Deferred to Batch Merge | 0 |" in summary, "a stacked conflict must not be counted as deferred"
+    assert "### Approved conflicts (owned by the Batch Merge conflict stage" not in summary
+
+
+@pytest.mark.posix_only
+def test_approved_main_based_conflict_is_deferred_and_reported_merge_queue_owned(tmp_path: Path) -> None:
+    """FAR-3825: the Batch Merge conflict stage can own an APPROVED main-based
+    conflict, so this workflow reports it instead of dispatching or notifying."""
+    _, dispatch, notify, summary = _run_detect(
+        tmp_path,
+        [_open_pr(602, "feat/approved-main", review_decision="APPROVED", base_ref_name="main")],
+    )
+    assert not dispatch, "a deferred approved conflict must not be dispatched"
+    assert not notify, "a deferred approved conflict must not get the manual-delivery note"
+    assert "| Deferred to Batch Merge | 1 |" in summary
+    deferred_section = summary.split("### Approved conflicts (owned by the Batch Merge conflict stage", 1)[1]
+    assert "PR #602" in deferred_section
+
+
+@pytest.mark.posix_only
+def test_approved_manual_delivery_conflict_is_notified_not_deferred(tmp_path: Path) -> None:
+    """FAR-3825: Batch Merge skips hold-labelled PRs, so an APPROVED
+    manual-delivery conflict must take this workflow's human notify path."""
+    _, dispatch, notify, summary = _run_detect(
+        tmp_path,
+        [_open_pr(603, "feat/approved-manual-delivery", labels=("manual-delivery",), review_decision="APPROVED")],
+    )
+    assert not dispatch
+    assert [pr["number"] for pr in notify] == [603], "an approved manual-delivery conflict must be notified, never deferred"
+    assert "| Deferred to Batch Merge | 0 |" in summary
+    assert "| Notified (human — manual-delivery) | 1 |" in summary
 
 
 def _cooldown_marker(head: str, at_epoch: int) -> str:

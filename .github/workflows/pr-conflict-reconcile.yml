@@ -16,18 +16,24 @@
 # lifecycle supervisor (FAR-3604/3605, built separately) is to stop dispatching
 # conflict fixes, leaving this workflow as the single dispatch path.
 #
-# OWNERSHIP SPLIT (FAR-3825) - only NOT-YET-APPROVED conflicts are this
-# workflow's. Do not widen it back: the two paths below overlap otherwise.
-#   - APPROVED + CONFLICTING PRs are owned by the Batch Merge pipeline's conflict
-#     stage. Batch Merge selects approved PRs, merges them on a batch branch and
-#     resolves a conflict there (bounded attempts, then a drop notice), so this
-#     workflow does NOT dispatch the Branch Fixer for them and does not post the
-#     manual-delivery note for them either. Dispatching approved conflicts as
-#     well duplicated the same work: the fingerprint below varies with the tip of
-#     main, so such a PR was re-dispatched roughly hourly, and since FAR-3801
-#     raised the Branch Fixer v3 Conflict node budget to 3300s each duplicate
-#     attempt can burn about 50 minutes. They are reported in the detect step
-#     summary as merge-queue (Batch Merge conflict stage) owned.
+# OWNERSHIP SPLIT (FAR-3825) - defer a conflicting PR to Batch Merge ONLY when
+# it is APPROVED, has no label in HOLD_LABELS (currently manual-delivery), and
+# is based directly on main. Do not widen that condition: Batch Merge excludes
+# hold-labelled PRs and conflicting members of a stack, so those cases must stay
+# visible to this workflow.
+#   - APPROVED + CONFLICTING + main-base + no hold label: deferred to the Batch
+#     Merge conflict stage. Batch Merge selects approved PRs, merges them on a
+#     batch branch and resolves a conflict there (bounded attempts, then a drop
+#     notice). Dispatching here would duplicate that work: the fingerprint below
+#     varies with the tip of main, so such a PR was re-dispatched roughly hourly,
+#     and since FAR-3801 raised the Branch Fixer v3 Conflict node budget to 3300s
+#     each duplicate attempt can burn about 50 minutes.
+#   - Batch Merge deliberately unstacks a PR whose base branch head is already an
+#     ancestor of main (see _base_branch_is_main_based), and this workflow may
+#     dispatch that PR instead. That conservative overlap is accepted: it is a
+#     duplicate attempt, never a stranded PR.
+#   - All other conflicts, including approved stacked PRs and approved PRs with a
+#     hold label, remain this workflow's: dispatch or notify as appropriate.
 #   - Not-yet-approved conflicts (reviewDecision CHANGES_REQUESTED /
 #     REVIEW_REQUIRED: Batch Merge will not select them because its selection
 #     requires APPROVED) are this workflow's, under a bounded per-PR cooldown
@@ -131,7 +137,7 @@ jobs:
           # code instead of letting `set -e` fire.
           GH_RC=0
           gh pr list --repo farnalabs/farna-control --state open --limit 1000 \
-            --json number,headRefName,mergeable,isDraft,labels,reviewDecision \
+            --json number,headRefName,baseRefName,mergeable,isDraft,labels,reviewDecision \
             > /tmp/open_prs.json 2>/tmp/gh_pr_list_stderr.txt || GH_RC=$?
 
           # Validate the API call succeeded (fail open loudly, FAR-528)
@@ -155,44 +161,59 @@ jobs:
             exit 0
           fi
 
-          # Split conflicting non-draft past cant-autofix PRs into three sets
-          # (FAR-3825 adds the review-state split):
-          #   APPROVED → merge-queue owned (Batch Merge conflict stage): reported
-          #              only, never dispatched and never notified - Batch Merge
-          #              selects approved PRs and resolves their conflicts on the
-          #              batch branch. Dispatching here duplicated that work
-          #              roughly hourly (see the header OWNERSHIP SPLIT note).
-          #   not APPROVED + WITHOUT manual-delivery → dispatch (cap 5, newest first)
-          #   not APPROVED + WITH manual-delivery → notify (post comment + warning)
-          # Drafts and PRs with cant-autofix → skip entirely.
+          # Split conflicting non-draft PRs into four sets (FAR-3825):
+          #   DEFERRED → APPROVED + main base + no manual-delivery: the Batch
+          #              Merge conflict stage can own these, so report them only.
+          #              Batch Merge does NOT select hold-labelled PRs, conflicting
+          #              stack members, or PRs based on another branch, so those
+          #              stay with this workflow below.
+          #   NOT_DEFERRABLE → APPROVED + conflicting + non-draft but NOT
+          #              deferrable here (hold label or non-main base): reported
+          #              separately; a non-held one still reaches DISPATCH.
+          #   DISPATCH → everything conflicting, non-draft, not cant-autofix,
+          #              not manual-delivery, and not deferred (cap 5, newest first)
+          #   NOTIFY → manual-delivery conflicts that are not cant-autofix
+          #            (human path, regardless of review state)
+          # Drafts and PRs with cant-autofix → skip dispatch/notify.
 
-          APPROVED=$(jq '[.[] |
+          DEFERRED=$(jq '[.[] |
             select(.mergeable == "CONFLICTING") |
             select(.isDraft == false) |
-            select(.reviewDecision == "APPROVED")
+            select(.reviewDecision == "APPROVED") |
+            select([.labels // [] | .[].name] | index("manual-delivery") | not) |
+            select(.baseRefName == "main")
+          ] | sort_by(-.number)' /tmp/open_prs.json)
+
+          NOT_DEFERRABLE=$(jq '[.[] |
+            select(.mergeable == "CONFLICTING") |
+            select(.isDraft == false) |
+            select(.reviewDecision == "APPROVED") |
+            select(((.baseRefName // "") != "main") or
+                   (([.labels // [] | .[].name] | index("manual-delivery")) != null))
           ] | sort_by(-.number)' /tmp/open_prs.json)
 
           DISPATCH=$(jq '[.[] |
             select(.mergeable == "CONFLICTING") |
             select(.isDraft == false) |
-            select(.reviewDecision != "APPROVED") |
             select([.labels // [] | .[].name] | index("cant-autofix") | not) |
-            select([.labels // [] | .[].name] | index("manual-delivery") | not)
+            select([.labels // [] | .[].name] | index("manual-delivery") | not) |
+            select(((.reviewDecision == "APPROVED") and (.baseRefName == "main")) | not)
           ] | sort_by(-.number) | .[:5]' /tmp/open_prs.json)
 
           NOTIFY=$(jq '[.[] |
             select(.mergeable == "CONFLICTING") |
             select(.isDraft == false) |
-            select(.reviewDecision != "APPROVED") |
             select([.labels // [] | .[].name] | index("cant-autofix") | not) |
             select([.labels // [] | .[].name] | index("manual-delivery"))
           ] | sort_by(-.number)' /tmp/open_prs.json)
 
-          APPROVED_COUNT=$(echo "$APPROVED" | jq 'length')
+          DEFERRED_COUNT=$(echo "$DEFERRED" | jq 'length')
+          NOT_DEFERRABLE_COUNT=$(echo "$NOT_DEFERRABLE" | jq 'length')
           DISPATCH_COUNT=$(echo "$DISPATCH" | jq 'length')
           NOTIFY_COUNT=$(echo "$NOTIFY" | jq 'length')
 
-          echo "approved=$APPROVED_COUNT"
+          echo "deferred=$DEFERRED_COUNT"
+          echo "not_deferrable=$NOT_DEFERRABLE_COUNT"
           echo "dispatch=$DISPATCH_COUNT"
           echo "notify=$NOTIFY_COUNT"
           echo "api_failed=false" >> "${GITHUB_OUTPUT:-/dev/null}"
@@ -206,18 +227,27 @@ jobs:
             echo ""
             echo "| Category | Count |"
             echo "|----------|-------|"
-            echo "| Conflicted PRs (dispatch) | $DISPATCH_COUNT |"
-            echo "| Conflicted PRs (manual-delivery, notify only) | $NOTIFY_COUNT |"
-            echo "| Conflicted PRs (approved — owned by the Batch Merge conflict stage) | $APPROVED_COUNT |"
+            echo "| Dispatched to Branch Fixer | $DISPATCH_COUNT |"
+            echo "| Notified (human — manual-delivery) | $NOTIFY_COUNT |"
+            echo "| Deferred to Batch Merge | $DEFERRED_COUNT |"
+            echo "| Approved conflicts not deferrable here | $NOT_DEFERRABLE_COUNT |"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$APPROVED_COUNT" -gt 0 ]; then
+          if [ "$DEFERRED_COUNT" -gt 0 ]; then
             echo "### Approved conflicts (owned by the Batch Merge conflict stage — NOT dispatched here):" >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "These PRs are APPROVED and CONFLICTING: Batch Merge selects them and resolves the conflict on its batch branch, so the Branch Fixer is not dispatched for them from this workflow." >> "$GITHUB_STEP_SUMMARY"
+            echo "These PRs are APPROVED, based on main and carry no manual-delivery label: Batch Merge selects them and resolves the conflict on its batch branch, so the Branch Fixer is not dispatched for them from this workflow." >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "$APPROVED" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
+            echo "$DEFERRED" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$NOT_DEFERRABLE_COUNT" -gt 0 ]; then
+            echo "### Approved conflicts NOT deferrable to Batch Merge (hold label or non-main base):" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Batch Merge cannot own these (it skips hold-labelled PRs and conflicting stack members), so they are handled by this workflow's dispatch or notify path." >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "$NOT_DEFERRABLE" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$DISPATCH_COUNT" -gt 0 ]; then
@@ -228,7 +258,7 @@ jobs:
             echo "### Manual-delivery PRs (notify only):" >> "$GITHUB_STEP_SUMMARY"
             echo "$NOTIFY" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ "$APPROVED_COUNT" -eq 0 ] && [ "$DISPATCH_COUNT" -eq 0 ] && [ "$NOTIFY_COUNT" -eq 0 ]; then
+          if [ "$DEFERRED_COUNT" -eq 0 ] && [ "$DISPATCH_COUNT" -eq 0 ] && [ "$NOTIFY_COUNT" -eq 0 ]; then
             echo "No conflicted PRs found." >> "$GITHUB_STEP_SUMMARY"
           fi
 
