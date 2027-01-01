@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4e219f595e0d1bfa42d8580d8b067184858151e4",
-  "batch_head_sha": "4e219f595e0d1bfa42d8580d8b067184858151e4",
+  "batch_head_sha": "715a9066c0daec5cf659a1936e6614a0e5bbf8e0",
   "batch_id": "1798819235-1124f5cb",
   "branch": "batch/1798819235-1124f5cb",
   "checkpointed_at": "2027-01-01T16:00:48Z",
@@ -125,12 +125,7 @@
       "title": "fix(FAR-3820): stop unit-test unattributed persistence dialling the system DB"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3807-langfuse-plugin",
       "head_sha": "6467e6bfaf834e5d3bb719825197983be002a0e5",
@@ -145,7 +140,13 @@
       ],
       "number": 5075,
       "title": "feat(FAR-3807): preinstall Langfuse OpenCode trace plugin in runner image"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3825-conflict-scope-v2",
       "head_sha": "9d42722cafe7eb5fe72687c01c27e0aaf3139ff5",
@@ -173,6 +174,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T16:00:52Z",
+  "updated_at": "2027-01-01T16:07:04Z",
   "version": 1
 }
