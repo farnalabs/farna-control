@@ -276,7 +276,7 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       regression segments include `check_definition_version` and
       `question_set_hash` so a rubric or threshold edit cannot silently shift a
       pass rate
-      <!-- behaviour: evals-20 | tests: backend/tests/unit/core/check_engine/test_typed_judge_cascade.py::test_cascade_escalates_low_confidence_and_failed_rung_is_error, backend/tests/unit/core/check_engine/test_execute_check_suite_run.py::test_score_case_escalation_over_ceiling_propagates_not_error_row, backend/tests/unit/core/check_engine/test_result_serialization.py::test_serializes_questions_rungs_and_naming_labels, frontend/src/__tests__/CheckResultDetail.spec.ts::renders server supplied confidence judge and cost labels verbatim, frontend/src/__tests__/CheckResultDetail.spec.ts::renders the explanation detail visibly and the server heuristic label verbatim -->
+      <!-- behaviour: evals-20 | tests: backend/tests/unit/core/check_engine/test_typed_judge_cascade.py::test_cascade_escalates_low_confidence_and_failed_rung_is_error, backend/tests/unit/core/check_engine/test_execute_check_suite_run.py::test_score_case_real_cascade_over_ceiling_propagates_without_error_row, backend/tests/unit/core/check_engine/test_execute_check_suite_run.py::test_execute_suite_run_real_cascade_over_ceiling_fails_without_error_rows, backend/tests/unit/core/check_engine/test_result_serialization.py::test_serializes_questions_rungs_and_naming_labels, frontend/src/__tests__/CheckResultDetail.spec.ts::renders server supplied confidence judge and cost labels verbatim, frontend/src/__tests__/CheckResultDetail.spec.ts::renders the explanation detail visibly and the server heuristic label verbatim -->
 
 ## Known Gaps
 

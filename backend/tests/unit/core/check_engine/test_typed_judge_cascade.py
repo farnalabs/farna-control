@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from farna.core.check_engine import CheckDefinition, CheckType, suite_run_judge
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType, suite_run_judge
 from farna.core.check_engine import typed_judge as typed_judge_pkg
 from farna.core.check_engine import typed_judge_backends as backing_mod
 from farna.core.check_engine.typed_judge import (
@@ -487,6 +487,55 @@ class TestModelBackendCascadeWiring:
         assert typed_judge_pkg.CascadeRung is not None
 
 
+class TestCheckEngineReservationPropagation:
+    def test_sync_engine_propagates_cascade_reservation_rejection(self) -> None:
+        def _rejecting_judge(output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
+            raise CascadeReservationRejectedError("over ceiling")
+
+        definition = CheckDefinition(
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            name="judge",
+            check_type=CheckType.MODEL_JUDGE,
+            config=_config(enabled=True),
+        )
+
+        with pytest.raises(CascadeReservationRejectedError):
+            CheckEngine().evaluate_result(
+                {"output": "value"},
+                definition,
+                model_judge_callable=_rejecting_judge,
+            )
+
+    def test_async_engine_propagates_cascade_reservation_rejection(self) -> None:
+        from farna.core.check_engine.execute_suite_run import CheckSuiteRunSpendExceededError
+
+        class _RejectingAsyncJudge:
+            async def ajudge(
+                self,
+                output: dict[str, Any],
+                check_def: CheckDefinition,
+            ) -> dict[str, Any]:
+                raise CheckSuiteRunSpendExceededError("over ceiling")
+
+        definition = CheckDefinition(
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            name="judge",
+            check_type=CheckType.MODEL_JUDGE,
+            config=_config(enabled=True),
+        )
+
+        with pytest.raises(CheckSuiteRunSpendExceededError):
+            asyncio.run(
+                CheckEngine().evaluate_result_async(
+                    {"output": "value"},
+                    definition,
+                    model_judge_callable=_RejectingAsyncJudge(),
+                )
+            )
+
+
 class TestCascadeEdgeBranches:
     def test_aggregate_cost_of_no_rungs_is_unpriced(self) -> None:
         assert _aggregate_cost([]) == (CostBasis.UNPRICED, None)
@@ -511,6 +560,13 @@ class TestCascadeEdgeBranches:
 
         with pytest.raises(KeyboardInterrupt):
             asyncio.run(_run_escalation_rung(_interrupt))
+
+    def test_escalation_rung_reraises_cascade_reservation_rejection(self) -> None:
+        async def _reject() -> JudgeVerdict:
+            raise CascadeReservationRejectedError("over ceiling")
+
+        with pytest.raises(CascadeReservationRejectedError):
+            asyncio.run(_run_escalation_rung(_reject))
 
     def test_cascade_rung_error_state_validation(self) -> None:
         with pytest.raises(ValueError, match="error_code"):

@@ -32,7 +32,7 @@ def test_revision_continues_the_single_linear_head_and_is_expand_only() -> None:
 
     assert module.revision == "0419_tool_event_ingest"
     assert module.down_revision == "0418_guardrail_evasion_measurements"
-    assert assert_single_linear_head(script_directory()) == "0421_definition_workspace_scope"
+    assert assert_single_linear_head(script_directory()) == "0422_check_results_cascade_cost_provenance"
     assert not classify_file(_MIGRATION_PATH)
 
 

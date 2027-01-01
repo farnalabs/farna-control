@@ -1338,6 +1338,43 @@ class TestTrendQueriesOrgLevelScope:
         assert spend["total_spend_usd"] == 5.0
 
 
+class TestLoadCheckStatsErrorOnly:
+    async def test_error_only_org_reports_null_pass_rate_and_error_rate(self) -> None:
+        from farna.api.routes.dashboard import _load_check_stats
+
+        session = _ScriptedSession(
+            [
+                _MockResult(rows=[_MockRow(total=0, passed=0, error_count=2)]),
+                _MockResult(rows=[]),
+            ]
+        )
+
+        stats, per_team = await _load_check_stats(session, _ORG_ID)
+
+        assert stats is not None
+        assert stats["total_checks"] == 0
+        assert stats["passed_checks"] == 0
+        assert stats["error_count"] == 2
+        assert stats["overall_pass_rate"] is None
+        assert stats["error_rate"] == 100.0
+        assert not per_team
+
+    async def test_zero_check_stats_returns_none(self) -> None:
+        from farna.api.routes.dashboard import _load_check_stats
+
+        session = _ScriptedSession(
+            [
+                _MockResult(rows=[_MockRow(total=0, passed=0, error_count=0)]),
+                _MockResult(rows=[]),
+            ]
+        )
+
+        stats, per_team = await _load_check_stats(session, _ORG_ID)
+
+        assert stats is None
+        assert not per_team
+
+
 class TestAdminDashboardSummaryAlias:
     """GET /api/v1/admin/dashboard/summary (FAR-2860).
 
