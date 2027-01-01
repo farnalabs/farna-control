@@ -1400,6 +1400,99 @@ def test_acceptance_rationale_lookup_returns_none_when_missing_or_short(monkeypa
     assert acceptances.blocking_index_acceptance_rationale("ok") == "a justified plain build"
 
 
+def test_declared_constraint_replacement_acceptance_requires_a_same_name_recreate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(
+        tmp_path,
+        "accepted_ck.py",
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_t', 't', type_='check')\n    op.create_check_constraint('ck_t', 't', 'x IS NOT NULL', postgresql_not_valid=True)\n    op.execute('ALTER TABLE t VALIDATE CONSTRAINT ck_t')  # migration-gate: additive-sql\n",
+    )
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {})
+    assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"accepted_ck": "atomic widening of ck_t to accept loop"})
+    assert not gate.classify_file(path)
+
+
+def test_declared_constraint_replacement_rejects_a_different_constraint_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(
+        tmp_path,
+        "accepted_ck_other_name.py",
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_old', 't', type_='check')\n    op.create_check_constraint('ck_new', 't', 'x IS NOT NULL', postgresql_not_valid=True)\n    op.execute('ALTER TABLE t VALIDATE CONSTRAINT ck_new')  # migration-gate: additive-sql\n",
+    )
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"accepted_ck_other_name": "atomic widening declared for another constraint"})
+    assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
+
+
+def test_declared_constraint_replacement_does_not_waive_a_bare_drop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(
+        tmp_path,
+        "accepted_ck_bare_drop.py",
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_t', 't', type_='check')\n",
+    )
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"accepted_ck_bare_drop": "atomic widening of ck_t to accept loop"})
+    assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
+
+
+def test_declared_constraint_replacement_rejects_a_missing_validate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(
+        tmp_path,
+        "accepted_ck_no_validate.py",
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_t', 't', type_='check')\n    op.create_check_constraint('ck_t', 't', 'x IS NOT NULL', postgresql_not_valid=True)\n",
+    )
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"accepted_ck_no_validate": "atomic widening of ck_t to accept loop"})
+    assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
+
+
+def test_declared_constraint_replacement_rejects_a_validate_for_another_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(
+        tmp_path,
+        "accepted_ck_wrong_validate.py",
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_t', 't', type_='check')\n    op.create_check_constraint('ck_t', 't', 'x IS NOT NULL', postgresql_not_valid=True)\n    op.execute('ALTER TABLE t VALIDATE CONSTRAINT ck_other')  # migration-gate: additive-sql\n",
+    )
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"accepted_ck_wrong_validate": "atomic widening of ck_t to accept loop"})
+    assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
+
+
+def test_declared_constraint_replacement_rejects_a_unique_constraint_of_another_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(
+        tmp_path,
+        "accepted_ck_unique_other_table.py",
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_t', 't', type_='check')\n    op.create_unique_constraint('ck_t', 'other', ['x'], postgresql_not_valid=True)\n    op.execute('ALTER TABLE t VALIDATE CONSTRAINT ck_t')  # migration-gate: additive-sql\n",
+    )
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"accepted_ck_unique_other_table": "atomic widening of ck_t to accept loop"})
+    assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
+
+
+def test_constraint_name_helpers_handle_kwargs_and_non_string_names() -> None:
+    ops = [
+        _op("create_check_constraint", constraint_name='"public"."CK_New"', table_name='"Public"."T"'),
+        _op("create_unique_constraint", "ck_u", "t"),
+        _op("create_check_constraint", 123, "t"),
+        _op("create_check_constraint", "ck_t", ""),
+        _op("create_check_constraint", "ck_t"),
+        _op("drop_constraint", constraint_name="ck_old", table_name='"public"."T"'),
+        _op("drop_constraint", 123, "t"),
+        _op("drop_column", "ck_t", "t"),
+    ]
+    assert gate._recreated_check_constraints(ops) == {("t", "ck_new")}
+    assert gate._dropped_constraint(ops[5]) == ("t", "ck_old")
+    assert gate._dropped_constraint(ops[6]) is None
+    assert gate._dropped_constraint(ops[7]) is None
+    assert gate._validated_constraints(
+        [
+            _op("execute", "ALTER TABLE public.t VALIDATE CONSTRAINT ck_t;"),
+            _op("execute", "SELECT 1"),
+            _op("create_check_constraint", "ck_t", "t"),
+        ]
+    ) == {("t", "ck_t")}
+
+
+def test_constraint_replacement_acceptance_rationale_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"short": "tiny", "ok": "a justified atomic widening"})
+    assert acceptances.constraint_replacement_acceptance_rationale("missing") is None
+    assert acceptances.constraint_replacement_acceptance_rationale("short") is None
+    assert acceptances.constraint_replacement_acceptance_rationale("ok") == "a justified atomic widening"
+
+
 def test_declared_acceptance_does_not_waive_contraction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(acceptances, "BLOCKING_INDEX_ACCEPTANCES", {"accepted_drop": "runs is small and the partial build is fast"})
     path = _write(
@@ -1481,6 +1574,8 @@ def test_acceptance_keys_name_existing_migration_revisions() -> None:
             revisions.add(match.group(1))
     missing = set(acceptances.BLOCKING_INDEX_ACCEPTANCES) - revisions
     assert not missing
+    missing_constraints = set(acceptances.CONSTRAINT_REPLACEMENT_ACCEPTANCES) - revisions
+    assert not missing_constraints
 
 
 def test_recreated_index_names_handles_kwargs_and_non_string_names() -> None:

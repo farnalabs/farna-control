@@ -1,4 +1,4 @@
-"""0418 - persist loop-edge routing metadata on pipeline_edges.
+"""0419 - persist loop-edge routing metadata on pipeline_edges.
 
 The graph compiler and validator already support ``loop`` edges carrying a
 ``max_iterations`` cap and a ``default_target`` exit node, but persistence did
@@ -14,15 +14,33 @@ predicate is satisfied by every existing row.
 
 Cost / safety
 -------------
-Drop-and-recreate a CHECK constraint plus two nullable ``ADD COLUMN``
-statements on ``pipeline_edges``. Widening the vocabulary only grows the
-accepted set, and nullable adds do not rewrite the table on PostgreSQL 11+.
+Expand-only:
+
+* two nullable ``ADD COLUMN`` statements, no server default, so PostgreSQL 11+
+  adds them as metadata only (no table rewrite, no backfill);
+* ``ck_pipeline_edges_type`` is replaced ATOMICALLY inside the migration
+  transaction: ``DROP CONSTRAINT`` then ``ADD CONSTRAINT ... NOT VALID`` and a
+  separate ``VALIDATE CONSTRAINT`` (``SHARE UPDATE EXCLUSIVE``, not the
+  write-blocking full-table scan an immediately-valid add takes). The widened
+  vocabulary is a STRICT SUPERSET of the three-value predicate, so every
+  existing row and every write a still-running previous release can make stays
+  valid, and no other session observes the constraint missing between the two
+  statements.
+
+  A same-name constraint replacement is contraction (the gate cannot prove the
+  new predicate does not narrow the vocabulary), so this revision carries an
+  explicit declared acceptance in
+  ``farna.migration_gate.acceptances`` (``CONSTRAINT_REPLACEMENT_ACCEPTANCES``).
+  The gate honours it only when the same migration recreates a CHECK
+  constraint of the same name on the same table and includes a matching
+  ``VALIDATE CONSTRAINT`` for it; the recreate itself is still held to the
+  NOT VALID + VALIDATE rule.
 
 Downgrade
 ---------
-Drops the two columns and restores the three-value predicate. **REFUSES** (as
-any CHECK re-validation does) if a ``loop`` edge row was written after this
-migration - delete those rows before downgrading.
+Drops the two columns and restores the three-value predicate (NOT VALID, then
+VALIDATE). **REFUSES** (as any CHECK re-validation does) if a ``loop`` edge row
+was written after this migration - delete those rows before downgrading.
 
 Revision ID: 0419_pipeline_edge_loop_fields
 Revises: 0418_guardrail_evasion_measurements
@@ -48,8 +66,15 @@ WIDENED_TYPE_CHECK = "edge_type IN ('normal', 'reject', 'conditional', 'loop')"
 
 
 def _replace_type_check(predicate: str) -> None:
+    """Atomically replace the CHECK with a NOT VALID add and a separate validate."""
     op.drop_constraint(_CHECK_CONSTRAINT_NAME, _TABLE_NAME, type_="check")
-    op.create_check_constraint(_CHECK_CONSTRAINT_NAME, _TABLE_NAME, predicate)
+    op.create_check_constraint(
+        _CHECK_CONSTRAINT_NAME,
+        _TABLE_NAME,
+        predicate,
+        postgresql_not_valid=True,
+    )
+    op.execute("ALTER TABLE pipeline_edges VALIDATE CONSTRAINT ck_pipeline_edges_type")  # migration-gate: additive-sql
 
 
 def upgrade() -> None:
