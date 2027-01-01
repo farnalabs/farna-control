@@ -531,7 +531,12 @@ async def test_harness_config_enabled_carries_exact_tags_and_disabled_is_unchang
     factory = async_sessionmaker(app_engine, expire_on_commit=False)
     run_id = enabled["run_id"]
     attempt_key = _attempt_key(run_id, "node-h", 2)
-    instance_tag = f"farna:instance=trace-e2e-a-{enabled['org_id'].hex[:8]}"
+    expected_tags = (
+        f"farna:run_id={run_id}",
+        "farna:node_id=node-h",
+        "farna:attempt=2",
+        f"farna:instance=trace-e2e-a-{enabled['org_id'].hex[:8]}",
+    )
     try:
         with (
             patch("farna.core.secrets_backend.create_secrets_backend", return_value=MagicMock()),
@@ -554,12 +559,7 @@ async def test_harness_config_enabled_carries_exact_tags_and_disabled_is_unchang
         assert payload.base_url == _HOST
         assert payload.public_key == "pk-lf-public"
         assert payload.secret_key == "sk-lf-secret"
-        assert payload.tags == (
-            f"farna:run_id={run_id}",
-            "farna:node_id=node-h",
-            "farna:attempt=2",
-            instance_tag,
-        )
+        assert payload.tags == expected_tags
 
         envs = _build_sandbox_envs(
             run_id=str(run_id),
@@ -579,7 +579,7 @@ async def test_harness_config_enabled_carries_exact_tags_and_disabled_is_unchang
         assert parsed["plugin"] == [
             [
                 "@langfuse/opencode-observability-plugin",
-                {"tags": [f"farna:run_id={run_id}", "farna:node_id=node-h", "farna:attempt=2", instance_tag]},
+                {"tags": list(expected_tags)},
             ],
         ]
 
