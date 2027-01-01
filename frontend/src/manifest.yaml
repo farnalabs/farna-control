@@ -6792,6 +6792,9 @@ elements:
       - testid: pipeline-list-truncated-note
         type: element
         dynamic_testid: false
+      - testid: pipeline-list-clear-workspace-filter
+        type: link
+        dynamic_testid: false
       - testid: filter-bar-search
         type: input
         dynamic_testid: false

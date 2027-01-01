@@ -107,7 +107,7 @@
              them from the list page, so it sits above the loading/error/empty/
              table branches rather than inside the table branch — an empty or
              failed list must not strand the user with the toggle unreachable. -->
-        <p v-if="workspaceFilterId" class="mb-3 text-sm text-muted-foreground">{{ $t('views.PipelineListView.filtered_to_workspace') }} <router-link to="/pipelines" class="font-medium underline">{{ $t('views.PipelineListView.clear_workspace_filter') }}</router-link></p>
+        <p v-if="workspaceFilterId" class="mb-3 text-sm text-muted-foreground">{{ $t('views.PipelineListView.filtered_to_workspace') }} <router-link to="/pipelines" class="font-medium underline" data-testid="pipeline-list-clear-workspace-filter">{{ $t('views.PipelineListView.clear_workspace_filter') }}</router-link></p>
         <div class="mb-4 flex items-center">
           <Checkbox
             :model-value="showArchived"
