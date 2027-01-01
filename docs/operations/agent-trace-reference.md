@@ -1,6 +1,6 @@
 # Agent trace reference
 
-> Last updated: 2026-12-31
+> Last updated: 2027-01-01
 >
 > Scope: the optional typed pointer a run keeps to the trace its agent harness wrote to the customer's own Langfuse instance. Decision record: `Repos/devtools/adr/080-agent-trace-reference.md` (ADR 080).
 
@@ -8,7 +8,7 @@ A run keeps one small typed reference per node attempt, pointing at the trace th
 
 ## 1. What a trace reference is, and is not
 
-- **A pointer only.** A `run_trace_refs` row stores host, project id, the three correlation tags, the observed OpenCode session id, an optional outbound link and the status. No trace content is stored; there is no embedded viewer and no render-time call to Langfuse.
+- **A pointer only.** A `run_trace_refs` row stores host, project id, the three stored correlation tags, the observed OpenCode session id, an optional outbound link and the status. No trace content is stored; there is no embedded viewer and no render-time call to Langfuse.
 - **Not evidence.** The harness writes the trace with sandbox-held credentials and the sandbox is agent-writable, so the trace is harness-reported. It is not audit evidence, not tamper-proof, and not in the signed evidence pack.
 - **Default off.** Nothing is injected into a sandbox unless the organisation enables an agent trace destination; an unconfigured deployment is unchanged.
 
@@ -52,9 +52,11 @@ No production caller passes an explicit status or `confirmed_at` today. Upserts 
 
 ## 3. Correlation facts
 
-Farna writes three Langfuse trace tags at sandbox boot through the OpenCode plugin's `tags` option (`build_tags` in `core/trace_refs.py`, shared with `build_agent_trace_tags`): `farna:run_id=<run_id>`, `farna:node_id=<node_id>`, `farna:attempt=<n>`.
+Farna writes three base Langfuse trace tags at sandbox boot through the OpenCode plugin's `tags` option (`build_tags` in `core/trace_refs.py`, shared with `build_agent_trace_tags`): `farna:run_id=<run_id>`, `farna:node_id=<node_id>`, `farna:attempt=<n>`. When a usable organisation slug is available it appends a fourth tag: `farna:instance=<slug>`.
 
-**Attempt semantics.** `<n>` is the numeric suffix of the dispatch attempt key (`run:<run_id>:node:<node_id>:<suffix>`), the run's claim count at dispatch (`runs.claim_count`, see `runner_capacity._reserve_runner_dispatch_slot`). `parse_attempt_number` returns `1` when the suffix is not digits (for example a fail-open hashed claim suffix or a missing key). It is not a per-node attempt counter; the meaning is tracked in FAR-3805.
+**Attempt semantics.** `<n>` is the dispatch claim number carried by the node dispatch attempt key (`run:<run_id>:node:<node_id>:<claim_count>`), the run's claim count at the moment the node dispatch was reserved (`runs.claim_count`, see `runner_capacity._reserve_runner_dispatch_slot`). It increments on re-claim/re-dispatch of the run, and is not a per-node retry counter or a model-retry count inside one sandbox. `parse_attempt_number` (which derives `farna:attempt` and the `run_trace_refs.attempt` value), `opencode_trace_config.attempt_number_from_attempt_key` and `trace_refs.build_tags` all read that same suffix and share this meaning; no per-node counter or schema column was added. `parse_attempt_number` returns `1` when the suffix is not digits (for example a fail-open hashed claim suffix or a missing key).
+
+**Optional `farna:instance` tag.** The slug is the organisation slug and is non-secret. It is omitted when no usable slug exists or the best-effort slug read fails; the read failure logs `sandbox_agent.agent_trace.instance_slug_read_failed` and dispatch continues. Normalisation trims surrounding whitespace, rejects `None`, empty values, control characters and any character outside ASCII letters, digits, underscore, dot, colon and hyphen (a disallowed slug is rejected and the tag omitted, never rewritten), then truncates deterministically. Langfuse documents a maximum of 200 characters per tag (https://langfuse.com/docs/tracing-features/tags) and drops over-length tags; the `farna:instance=` prefix is 15 characters, so a slug is capped at 185 characters and the full tag is always at most 200. The instance tag is a dispatch-time plugin tag only: `run_trace_refs` keeps its three stored tag columns (`run_tag`, `node_tag`, `attempt_tag`) with no schema change.
 
 **Observed session id.** `parse_session_id` in `backend/src/farna/core/agent_event_evidence.py` reads the top-level `sessionID` from the retained OpenCode JSONL stream; it is stored as `session_id` on the ref. The Langfuse plugin stamps the same value as `session.id` (ADR 080); verified in FAR-3802, where sessionId equalled the opencode `sessionID` observed in the stream.
 
@@ -85,7 +87,7 @@ It returns `None` while the destination is off; a settings-read failure logs `sa
 `_build_sandbox_envs` then injects, after node `env_vars_extra` so a node cannot redirect the destination:
 
 - `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL`; the keys are sandbox-visible by design because the harness writes the trace with them.
-- a merged `OPENCODE_CONFIG_CONTENT` (`build_opencode_trace_config` in `core/opencode_trace_config.py`), applied after the egress-helper config so provider routing and the plugin both survive. The entry is `["@langfuse/opencode-observability-plugin", {"tags": [run_tag, node_tag, attempt_tag]}]`; existing keys and plugins are preserved and duplicates collapsed. Invalid existing JSON or a non-list `plugin` raises `OpenCodeTraceConfigError`, surfaced as `AgentTraceUnavailableError`.
+- a merged `OPENCODE_CONFIG_CONTENT` (`build_opencode_trace_config` in `core/opencode_trace_config.py`), applied after the egress-helper config so provider routing and the plugin both survive. The entry is `["@langfuse/opencode-observability-plugin", {"tags": [run_tag, node_tag, attempt_tag]}]`, with the optional `farna:instance=<slug>` appended when a usable slug is readable; existing keys and plugins are preserved and duplicates collapsed. Invalid existing JSON or a non-list `plugin` raises `OpenCodeTraceConfigError`, surfaced as `AgentTraceUnavailableError`.
 
 ### Trace-ref target on the Farna side
 
@@ -106,7 +108,7 @@ Recording is fail-open: it reads merged node telemetry (`agent_stdout` plus `att
 | FAR-3802 | Verified against self-hosted Langfuse 4.108.0 and opencode 1.18.35 with plugin 0.7.0. OpenCode fetched the plugin from npm, honoured `OPENCODE_CONFIG_CONTENT` and loaded it. The plugin read `LANGFUSE_BASE_URL` (fallback `LANGFUSE_BASEURL`). All observations carried the exact tags `farna:run_id`, `farna:node_id`, `farna:attempt`, and `sessionId` equalled the opencode `sessionID` observed in the stream. The generation captured the prompt and the output including the model's reasoning ("thinking") block and `usage_details` with reasoning tokens; the plugin README and source confirm tool content is sent too. Remaining item: the Farna runner sandbox's ability to resolve the plugin (not preinstalled; no npm egress allowance found) is tracked as FAR-3807 and was not covered by the host verification. |
 | FAR-3803 | Confirmation read-back and sweep not built; `confirmed`, `pending`, `stale` and `absent` are reserved; no read credential exists. Read-back API finding: Langfuse 4.108 (events-only mode) returns 404 for the legacy `GET /api/public/traces` (list and by id: "This endpoint is not available on deployments running in Langfuse v4 events_only mode"). The v4 read API is `GET /api/public/v2/observations` (requires `fromStartTime`; the `sessionId` and `tags` filters were verified to return the trace's observations). FAR-3803 must target this v2 observations API, not the legacy traces endpoint. |
 | FAR-3804 | Settings UI built in `SettingsObservabilityView.vue`; the block is also configurable through the settings API. |
-| FAR-3805 | `farna:attempt` semantics decision and optional `farna:instance` tag (`farna:instance` not implemented). |
+| FAR-3805 | Implemented: `farna:attempt` kept as the dispatch claim number (suffix of the dispatch attempt key; increments on re-claim/re-dispatch, not a model-retry count inside one sandbox) and documented across `parse_attempt_number`, `attempt_number_from_attempt_key`, `build_tags` and `run_trace_refs.attempt`; optional `farna:instance=<slug>` tag appended at dispatch when the organisation slug is readable (non-secret, normalised, omitted on unreadable/unusable slug, capped at 185 slug chars so the tag stays within Langfuse's 200-character limit); no schema column added. |
 | FAR-3806 | Run-detail Agent trace block follow-ups: copy-failure styling and a RunDetailView wiring test. |
 
 ## 6. Investigation: start in Farna

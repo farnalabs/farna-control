@@ -1145,6 +1145,33 @@ async def _resolve_agent_trace_credentials(
     return public_key, secret_key
 
 
+async def _read_org_slug_best_effort(
+    session_factory: Callable[..., Any],
+    org_uuid: uuid.UUID,
+) -> str | None:
+    from sqlalchemy import select
+
+    from farna.db.models.organisation import Organisation
+    from farna.db.rls import set_rls_org
+    from farna.db.soft_delete import include_soft_deleted
+
+    try:
+        async with _org_session_context(session_factory) as session:
+            await set_rls_org(session, org_uuid)
+            result = await session.execute(include_soft_deleted(select(Organisation.slug).where(Organisation.id == org_uuid)))
+            slug = result.scalar_one_or_none()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "sandbox_agent.agent_trace.instance_slug_read_failed",
+            extra={"org_id": str(org_uuid)},
+            exc_info=True,
+        )
+        return None
+    return slug.strip() if isinstance(slug, str) and slug.strip() else None
+
+
 async def _resolve_agent_trace_payload(
     *,
     session_factory: Callable[..., Any] | None,
@@ -1190,8 +1217,9 @@ async def _resolve_agent_trace_payload(
     if not supported:
         raise AgentTraceUnavailableError(f"agent tracing is enabled for this organisation but node {node_id!r} cannot be traced: {reason}")
     public_key, secret_key = await _resolve_agent_trace_credentials(session_factory, org_uuid, public_key_ref, secret_key_ref)
+    instance_slug = await _read_org_slug_best_effort(session_factory, org_uuid)
     attempt = attempt_number_from_attempt_key(attempt_key)
-    tags = build_agent_trace_tags(run_id=run_id, node_id=node_id, attempt=attempt)
+    tags = build_agent_trace_tags(run_id=run_id, node_id=node_id, attempt=attempt, instance=instance_slug)
     return LangfuseDestination(
         base_url=base_url,
         public_key=public_key,

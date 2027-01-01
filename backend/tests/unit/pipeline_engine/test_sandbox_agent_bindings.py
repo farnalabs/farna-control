@@ -648,12 +648,15 @@ _LANGFUSE_TRACE_CONFIG = {
 }
 
 
-def _fake_trace_session_factory() -> MagicMock:
+def _fake_trace_session_factory(*, slug: Any = None, slug_error: BaseException | None = None) -> MagicMock:
     session = MagicMock()
     begin_cm = MagicMock()
     begin_cm.__aenter__ = AsyncMock(return_value=None)
     begin_cm.__aexit__ = AsyncMock(return_value=False)
     session.begin = MagicMock(return_value=begin_cm)
+    slug_result = MagicMock()
+    slug_result.scalar_one_or_none = MagicMock(return_value=slug)
+    session.execute = AsyncMock(side_effect=slug_error, return_value=slug_result) if slug_error is None else AsyncMock(side_effect=slug_error)
     factory_cm = MagicMock()
     factory_cm.__aenter__ = AsyncMock(return_value=session)
     factory_cm.__aexit__ = AsyncMock(return_value=False)
@@ -704,6 +707,7 @@ async def test_resolve_agent_trace_payload_resolves_refs_and_tags() -> None:
             new=AsyncMock(side_effect=["pk-lf-public", "sk-lf-secret"]),
         ) as resolve_mock,
         patch("farna.settings.get_settings", new=MagicMock(return_value=MagicMock(fernet_key="a" * 32))),
+        patch("farna.core.pipeline_engine.node_sandbox_commands._read_org_slug_best_effort", new=AsyncMock(return_value="acme-prod")),
     ):
         payload = await _resolve_agent_trace_payload(
             session_factory=factory,
@@ -718,10 +722,109 @@ async def test_resolve_agent_trace_payload_resolves_refs_and_tags() -> None:
     assert payload.base_url == "https://langfuse.example.com"
     assert payload.public_key == "pk-lf-public"
     assert payload.secret_key == "sk-lf-secret"
-    assert payload.tags == ("farna:run_id=run-1", "farna:node_id=node-1", "farna:attempt=4")
+    assert payload.tags == (
+        "farna:run_id=run-1",
+        "farna:node_id=node-1",
+        "farna:attempt=4",
+        "farna:instance=acme-prod",
+    )
     assert resolve_mock.await_args_list[0].args[1] == "secretref://langfuse-public"
     assert resolve_mock.await_args_list[1].args[1] == "secretref://langfuse-secret"
     assert "sk-lf-secret" not in repr(payload)
+
+
+async def test_resolve_agent_trace_payload_includes_instance_tag_when_slug_readable() -> None:
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
+
+    factory = _fake_trace_session_factory(slug="  acme-org_1.prod:eu  ")
+    with (
+        patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=_LANGFUSE_TRACE_CONFIG)),
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        patch("farna.core.secrets_backend.create_secrets_backend", new=MagicMock(return_value=MagicMock())),
+        patch("farna.core.secrets_backend.resolve_credential", new=AsyncMock(side_effect=["pk-lf-public", "sk-lf-secret"])),
+        patch("farna.settings.get_settings", new=MagicMock(return_value=MagicMock(fernet_key="a" * 32))),
+    ):
+        payload = await _resolve_agent_trace_payload(
+            session_factory=factory,
+            org_id=_ORG_ID,
+            run_id="run-1",
+            node_id="node-1",
+            attempt_key="run:run-1:node:node-1:4",
+            node_def={"template_id": "opencode"},
+            sandbox_mode="llm",
+        )
+
+    assert payload is not None
+    assert payload.tags == (
+        "farna:run_id=run-1",
+        "farna:node_id=node-1",
+        "farna:attempt=4",
+        "farna:instance=acme-org_1.prod:eu",
+    )
+    assert "sk-lf-secret" not in repr(payload)
+
+
+async def test_read_org_slug_best_effort_returns_none_and_logs_on_read_failure(caplog: pytest.LogCaptureFixture) -> None:
+    from farna.core.pipeline_engine.node_sandbox_commands import _read_org_slug_best_effort
+
+    factory = _fake_trace_session_factory(slug_error=RuntimeError("db down"))
+    with (
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.node_runner"),
+    ):
+        slug = await _read_org_slug_best_effort(factory, uuid.UUID(_ORG_ID))
+
+    assert slug is None
+    assert "sandbox_agent.agent_trace.instance_slug_read_failed" in caplog.text
+
+
+async def test_read_org_slug_best_effort_propagates_cancellation() -> None:
+    from farna.core.pipeline_engine.node_sandbox_commands import _read_org_slug_best_effort
+
+    factory = _fake_trace_session_factory(slug_error=asyncio.CancelledError())
+    with (
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await _read_org_slug_best_effort(factory, uuid.UUID(_ORG_ID))
+
+
+@pytest.mark.parametrize("slug", [None, "", 123])
+async def test_read_org_slug_best_effort_returns_none_for_unusable_scalar(slug: Any) -> None:
+    from farna.core.pipeline_engine.node_sandbox_commands import _read_org_slug_best_effort
+
+    factory = _fake_trace_session_factory(slug=slug)
+    with patch("farna.db.rls.set_rls_org", new=AsyncMock()):
+        result = await _read_org_slug_best_effort(factory, uuid.UUID(_ORG_ID))
+
+    assert result is None
+
+
+async def test_resolve_agent_trace_payload_omits_unreadable_instance_slug() -> None:
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
+
+    factory = _fake_trace_session_factory()
+    with (
+        patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=_LANGFUSE_TRACE_CONFIG)),
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        patch("farna.core.secrets_backend.create_secrets_backend", new=MagicMock(return_value=MagicMock())),
+        patch("farna.core.secrets_backend.resolve_credential", new=AsyncMock(side_effect=["pk-lf-public", "sk-lf-secret"])),
+        patch("farna.settings.get_settings", new=MagicMock(return_value=MagicMock(fernet_key="a" * 32))),
+        patch("farna.core.pipeline_engine.node_sandbox_commands._read_org_slug_best_effort", new=AsyncMock(return_value=None)),
+    ):
+        payload = await _resolve_agent_trace_payload(
+            session_factory=factory,
+            org_id=_ORG_ID,
+            run_id="run-1",
+            node_id="node-1",
+            attempt_key="run:run-1:node:node-1:4",
+            node_def={"template_id": "opencode"},
+            sandbox_mode="llm",
+        )
+
+    assert payload is not None
+    assert len(payload.tags) == 3
+    assert all(not tag.startswith("farna:instance=") for tag in payload.tags)
 
 
 async def test_resolve_agent_trace_payload_fails_loud_for_non_opencode_node() -> None:

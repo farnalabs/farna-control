@@ -8,7 +8,9 @@ index, not a join key or proof. A harness-reported trace is never called
 This module is the single source of truth for:
 * the status ladder and its derivation from observed facts,
 * the exact tag strings (``farna:run_id=...`` / ``farna:node_id=...`` /
-  ``farna:attempt=...``),
+  ``farna:attempt=...`` plus the optional ``farna:instance=<org-slug>``),
+* the per-node dispatch claim semantics of ``farna:attempt`` (shared with
+  :func:`parse_attempt_number` and ``opencode_trace_config``),
 * the Langfuse link builder (http/https hosts only; host and project id are
   snapshotted per ref so links never drift),
 * the fail-open record/upsert helper and the run loader,
@@ -21,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -59,6 +62,11 @@ _MAX_SESSION_ID_LEN: Final[int] = 255
 _MAX_NODE_ID_LEN: Final[int] = 512
 _MAX_TAG_LEN: Final[int] = 512
 
+_LANGFUSE_MAX_TAG_LEN: Final[int] = 200
+_INSTANCE_TAG_PREFIX: Final[str] = "farna:instance="
+_MAX_INSTANCE_SLUG_LEN: Final[int] = _LANGFUSE_MAX_TAG_LEN - len(_INSTANCE_TAG_PREFIX)
+_INSTANCE_SLUG_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_.:-]+")
+
 _STATUS_RANK: Final[dict[str, int]] = {
     TRACE_STATUS_ABSENT: 0,
     TRACE_STATUS_UNVERIFIABLE: 0,
@@ -76,6 +84,7 @@ __all__ = [
     "TRACE_PROVIDER_LANGFUSE",
     "TRACE_STATUS_LADDER",
     "LangfuseTarget",
+    "build_instance_tag",
     "build_tags",
     "build_trace_link",
     "derive_trace_status",
@@ -191,13 +200,60 @@ def build_trace_link(
     return link, TRACE_LINK_KIND_SESSION
 
 
-def build_tags(*, run_id: uuid.UUID | str, node_id: str, attempt: int) -> tuple[str, str, str]:
-    """Return the exact ``(run_tag, node_tag, attempt_tag)`` strings."""
-    return (
+def _normalise_instance_slug(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
+        return None
+    if _INSTANCE_SLUG_RE.fullmatch(candidate) is None:
+        return None
+    return candidate[:_MAX_INSTANCE_SLUG_LEN]
+
+
+def build_instance_tag(instance: Any) -> str | None:
+    """Return the optional ``farna:instance=<slug>`` tag, or ``None``.
+
+    The slug is the non-secret organisation slug. A missing, empty, control or
+    disallowed-character slug yields ``None`` so the caller omits the tag. A
+    slug longer than 185 chars is truncated deterministically so the completed
+    tag stays within Langfuse's 200-character per-tag limit (tags over the limit
+    are dropped by Langfuse).
+    """
+    slug = _normalise_instance_slug(instance)
+    if slug is None:
+        return None
+    return f"{_INSTANCE_TAG_PREFIX}{slug}"
+
+
+def build_tags(
+    *,
+    run_id: uuid.UUID | str,
+    node_id: str,
+    attempt: int,
+    instance: str | None = None,
+) -> tuple[str, ...]:
+    """Return the exact farna correlation tags for one node dispatch.
+
+    Always returns ``(run_tag, node_tag, attempt_tag)``; appends
+    ``farna:instance=<slug>`` when a usable instance slug is supplied.
+
+    ``attempt`` is the per-node dispatch claim number carried by the dispatch
+    attempt key (``run:<run_id>:node:<node_id>:<claim_count>``). It increments
+    on re-claim/re-dispatch of the run and is NOT a model-retry count inside
+    one sandbox.
+    """
+    tags = [
         f"farna:run_id={run_id}",
         f"farna:node_id={node_id}",
         f"farna:attempt={attempt}",
-    )
+    ]
+    instance_tag = build_instance_tag(instance)
+    if instance_tag is not None:
+        tags.append(instance_tag)
+    return tuple(tags)
 
 
 def trace_ref_provenance() -> dict[str, str]:
@@ -230,7 +286,13 @@ def derive_trace_status(
 
 
 def parse_attempt_number(attempt_key: str | None) -> int:
-    """The numeric attempt suffix of an attempt key, falling back to ``1``."""
+    """Return the dispatch claim number suffix of an attempt key (default ``1``).
+
+    The suffix of ``run:<run_id>:node:<node_id>:<claim_count>`` is the
+    per-node dispatch claim number: it increments when the run is
+    re-claimed/re-dispatched, and is not a model-retry count inside one
+    sandbox. Non-numeric or missing suffixes fall back to ``1``.
+    """
     if isinstance(attempt_key, str):
         _, sep, suffix = attempt_key.rpartition(":")
         if sep and suffix.isdigit():
@@ -452,7 +514,8 @@ async def record_trace_ref(
         _log.warning("trace_refs.invalid_status", extra={"run_id": str(run_id), "status": status})
         return False
     link, link_kind = build_trace_link(host=safe_host, project_id=safe_project, session_id=safe_session)
-    run_tag, node_tag, attempt_tag = build_tags(run_id=run_id, node_id=safe_node_id, attempt=attempt)
+    tags = build_tags(run_id=run_id, node_id=safe_node_id, attempt=attempt)
+    run_tag, node_tag, attempt_tag = tags[0], tags[1], tags[2]
     if len(node_tag) > _MAX_TAG_LEN:
         _log.warning("trace_refs.node_tag_too_long", extra={"run_id": str(run_id), "node_id_len": len(safe_node_id)})
         return False
