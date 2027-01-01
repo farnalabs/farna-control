@@ -157,6 +157,37 @@
       "title": "feat(FAR-3679) [partial]: workspace scoping for external agents, MCP servers, parameter schemas and composite templates"
     }
   ],
+  "failed_at": "2027-01-01T05:23:04Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 164404537028,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164411602640,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 164404537028,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164411602640,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 53091647378
+  },
   "included": [
     {
       "head_ref": "fix/pr-4939-review-followup",
@@ -176,10 +207,11 @@
     "batch_size": 1,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 53091647378,
-  "updated_at": "2027-01-01T05:00:40Z",
+  "updated_at": "2027-01-01T05:23:04Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5057,
   "version": 1
 }
