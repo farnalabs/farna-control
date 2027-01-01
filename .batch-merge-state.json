@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "91513d4429d27ac46864c8b6d1a42d017b358d30",
   "batch_head_sha": "9ff6aab994c4c60eb504998ae4d500209951c3de",
   "batch_id": "1798767815-7f70a21b",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2027-01-01T01:43:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "53da38e8-c02d-48f9-abc4-a08fbd6e5649",
   "created_at": "2027-01-01T01:43:35Z",
   "deterministic_repair": {
     "at": "2027-01-01T03:06:40Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2027-01-01T02:39:09Z",
+  "dispatched_at": "2027-01-01T03:12:07Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -162,37 +161,6 @@
       "title": "chore(deps): update javascript dependencies"
     }
   ],
-  "failed_at": "2027-01-01T03:06:06Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164366634023,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164366770062,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164366634023,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164366770062,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 53077124949
-  },
   "included": [
     {
       "head_ref": "deliver/far-2086-tool-event-ingest",
@@ -252,9 +220,10 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    53072001236
+    53072001236,
+    53077124949
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -323,25 +292,8 @@
     }
   ],
   "repair_commit": "9ff6aab994c4c60eb504998ae4d500209951c3de",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 53077124949
-  },
-  "run_id": 53077124949,
-  "updated_at": "2027-01-01T03:12:04Z",
-  "validation_conclusion": "failure",
+  "run_id": 53080566295,
+  "updated_at": "2027-01-01T03:12:38Z",
   "validation_pr_number": 5052,
   "version": 1
 }
