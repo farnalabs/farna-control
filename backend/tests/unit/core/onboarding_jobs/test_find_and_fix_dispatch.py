@@ -2562,6 +2562,83 @@ async def test_resolve_workspace_root_requires_exact_allowlisted_folder_and_writ
     assert isinstance(adapter, _LocalCodeSourceAdapter)
 
 
+async def test_resolve_workspace_root_reports_missing_allowlisted_folder(tmp_path: Path) -> None:
+    folder_path = tmp_path / "vanished"
+    folder_path.mkdir()
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(folder_path)}, policy=policy)
+    folder = SimpleNamespace(id=uuid.uuid4(), path=str(folder_path), read_only=False)
+
+    async def _list_and_remove(*_args: Any, **_kwargs: Any) -> list[Any]:
+        folder_path.rmdir()
+        return [folder]
+
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(side_effect=_list_and_remove)),
+        pytest.raises(FindFixError, match="workspace_path_not_found") as excinfo,
+    ):
+        await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    message = str(excinfo.value)
+    assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "workspace_path_changed" not in message
+    assert str(folder_path) not in message
+    assert excinfo.value.__cause__ is not None
+
+
+async def test_resolve_workspace_root_reports_allowlisted_folder_that_is_not_a_directory(tmp_path: Path) -> None:
+    folder_path = tmp_path / "replaced-with-file"
+    folder_path.mkdir()
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(folder_path)}, policy=policy)
+    folder = SimpleNamespace(id=uuid.uuid4(), path=str(folder_path), read_only=False)
+
+    async def _list_and_replace_with_file(*_args: Any, **_kwargs: Any) -> list[Any]:
+        folder_path.rmdir()
+        folder_path.write_text("not a directory", encoding="utf-8")
+        return [folder]
+
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(side_effect=_list_and_replace_with_file)),
+        pytest.raises(FindFixError, match="workspace_path_not_directory") as excinfo,
+    ):
+        await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    message = str(excinfo.value)
+    assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "workspace_path_changed" not in message
+    assert str(folder_path) not in message
+    assert excinfo.value.__cause__ is not None
+
+
 async def test_resolve_workspace_root_refuses_retargeted_allowlisted_symlink(tmp_path: Path) -> None:
     original = tmp_path / "original"
     replacement = tmp_path / "replacement"
