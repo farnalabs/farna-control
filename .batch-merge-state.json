@@ -150,8 +150,8 @@
       "title": "fix(FAR-3820): stop unit-test unattributed persistence dialling the system DB"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T16:38:42Z",
+  "updated_at": "2027-01-01T16:38:46Z",
   "version": 1
 }
