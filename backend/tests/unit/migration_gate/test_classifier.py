@@ -1462,7 +1462,7 @@ def test_declared_constraint_replacement_rejects_a_unique_constraint_of_another_
     assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
 
 
-@pytest.mark.parametrize("drop_type", ["unique", 123])
+@pytest.mark.parametrize("drop_type", ["unique", 123, None])
 def test_declared_constraint_replacement_rejects_dropping_a_non_check_constraint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drop_type: object) -> None:
     path = _write(
         tmp_path,
@@ -1480,11 +1480,13 @@ def test_constraint_name_helpers_handle_kwargs_and_non_string_names() -> None:
         _op("create_check_constraint", 123, "t"),
         _op("create_check_constraint", "ck_t", ""),
         _op("create_check_constraint", "ck_t"),
-        _op("drop_constraint", constraint_name="ck_old", table_name='"public"."T"'),
+        _op("drop_constraint", constraint_name="ck_old", table_name='"public"."T"', type_="check"),
         _op("drop_constraint", 123, "t"),
         _op("drop_column", "ck_t", "t"),
         _op("drop_constraint", "ck_t", "t", "CHECK"),
         _op("drop_constraint", "ck_t", "t", "unique"),
+        _op("drop_constraint", "ck_missing", "t"),
+        _op("drop_constraint", "ck_none", "t", None),
     ]
     assert gate._recreated_check_constraints(ops) == {("t", "ck_new")}
     assert gate._dropped_constraint(ops[5]) == ("t", "ck_old")
@@ -1492,6 +1494,8 @@ def test_constraint_name_helpers_handle_kwargs_and_non_string_names() -> None:
     assert gate._dropped_constraint(ops[7]) is None
     assert gate._dropped_constraint(ops[8]) == ("t", "ck_t")
     assert gate._dropped_constraint(ops[9]) is None
+    assert gate._dropped_constraint(ops[10]) is None
+    assert gate._dropped_constraint(ops[11]) is None
     assert gate._validated_constraints(
         [
             _op("execute", "ALTER TABLE public.t VALIDATE CONSTRAINT ck_t;"),
