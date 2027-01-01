@@ -7,7 +7,9 @@ enforcement or seam coverage.
 
 ``RunToolEventStream`` persists the per-run ordering/rejection state across
 requests: the last accepted ``seq``, the accepted/rejected counters, and the
-``unavailable`` reported fact.
+``unavailable`` reported fact. ``unavailable`` is a recoverable state: a later
+genuinely accepted event clears it (and resets the rejection streak) so a quiet
+spell cannot leave the stream permanently unavailable.
 """
 
 from __future__ import annotations

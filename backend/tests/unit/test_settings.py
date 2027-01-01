@@ -585,3 +585,23 @@ def test_fernet_key_old_is_normalised_too() -> None:
     assert "+" not in settings.fernet_key_old
     assert "/" not in settings.fernet_key_old
     Fernet(settings.fernet_key_old.encode())
+
+
+# ---------------------------------------------------------------------------
+# tool_event_stream_absence_window_seconds (FAR-3795)
+# ---------------------------------------------------------------------------
+
+
+def test_tool_event_stream_absence_window_default() -> None:
+    assert _make().tool_event_stream_absence_window_seconds == 1800
+
+
+def test_tool_event_stream_absence_window_env_override() -> None:
+    assert _make(TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS="900").tool_event_stream_absence_window_seconds == 900
+
+
+def test_tool_event_stream_absence_window_rejects_out_of_bounds() -> None:
+    with pytest.raises(ValidationError):
+        _make(TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS="0")
+    with pytest.raises(ValidationError):
+        _make(TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS="604801")

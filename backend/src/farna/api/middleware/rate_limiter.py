@@ -113,6 +113,13 @@ _RE_MANUAL_SUBMIT_SEGMENT = re.compile(
 
 # The single placeholder tail shared by BOTH budgeted HITL surfaces.
 _HITL_BUCKET_TAIL = "/runs/<run_id>/hitl/<review_id>"
+_TOOL_EVENT_PATH_MARKER = "/tool-events"
+_TOOL_EVENT_RULE = RateLimitRule(path_prefix="/api/v1/runs/{run_id}/tool-events", max_requests=600, window_s=60)
+
+
+def _is_tool_event_path(path: str) -> bool:
+    """Whether *path* is the run-scoped tool-event ingest endpoint."""
+    return path.startswith("/api/v1/runs/") and path.endswith(_TOOL_EVENT_PATH_MARKER)
 
 
 def _is_hitl_budget_path(path: str) -> bool:
@@ -450,6 +457,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     def _rule_for(self, request: Request) -> RateLimitRule:
         path = request.url.path
+        if _is_tool_event_path(path):
+            return _TOOL_EVENT_RULE
         if _is_hitl_budget_path(path):
             return self.HITL_RULE
         # FAR-856: GET-specific rules take precedence for GET requests.

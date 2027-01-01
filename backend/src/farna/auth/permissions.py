@@ -94,6 +94,11 @@ PERMISSIONS: dict[str, str] = {
     # runs
     "run.trigger": "runner",
     "run.cancel": "runner",
+    # FAR-3795: reported runtime tool-event ingest is runner/operator/admin
+    # scoped, never viewer scoped, and intentionally separate from run.trigger.
+    # The underscore namespace avoids near-collision with viewer-level
+    # ``tool.*`` / ``run.status`` keys; a typo fails closed at import.
+    "tool_event.ingest": "runner",
     "run.list": "viewer",
     "run.output": "runner",
     "run.checks": "runner",

@@ -456,7 +456,9 @@ def require_permission_any_credential(permission: str) -> Any:
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="tenant_or_api_key")
 
 
-_RUN_SCOPED_TOOL_EVENT_PERMISSION = "run.trigger"
+# FAR-3795: tool-event ingest is its own runner-scoped capability. It must not
+# inherit ``run.trigger`` because that key describes run admission semantics.
+_RUN_SCOPED_TOOL_EVENT_PERMISSION = "tool_event.ingest"
 
 
 @dataclass(frozen=True)
@@ -500,6 +502,9 @@ async def _record_tool_event_auth_rejection(
 ) -> None:
     if principal_org_id is None:
         logger.warning("tool_event.auth_rejection_unauthenticated", extra={"run_id": str(run_id), "reason": reason})
+        from farna.core.guardrails.tool_event_ingest import record_unauthenticated_auth_rejection
+
+        await record_unauthenticated_auth_rejection(run_id=run_id, reason=reason)
         return
     from farna.core.guardrails.tool_event_ingest import dispatch_stream_unavailable_alert, record_auth_rejection
     from farna.db.rls import set_rls_org
