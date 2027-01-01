@@ -21,11 +21,11 @@ from farna.db.models.error_event import (
 from farna.migration_gate import classify_file, classify_stop
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0418_unattributed_preauth_errors.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0419_unattributed_preauth_errors.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0418_unattributed_preauth_errors", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0419_unattributed_preauth_errors", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -112,17 +112,46 @@ def test_upgrade_statements_are_metadata_only_and_idempotent() -> None:
     assert "TYPE" not in migration._DROP_ORG_NOT_NULL_SQL
     assert "ADD COLUMN IF NOT EXISTS attribution" in migration._ADD_ATTRIBUTION_COLUMN_SQL
     assert "NOT VALID" in migration._ADD_ATTRIBUTION_CHECK_SQL
-    assert "IF NOT EXISTS" in migration._ADD_ATTRIBUTION_CHECK_SQL
+    assert migration._ADD_ATTRIBUTION_CHECK_SQL.startswith("ALTER TABLE public.error_events ADD CONSTRAINT ck_error_events_attribution")
+    assert "DO $$" not in migration._ADD_ATTRIBUTION_CHECK_SQL
     assert "NOT VALID" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
-    assert "IF NOT EXISTS" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL.startswith("ALTER TABLE public.error_events ADD CONSTRAINT ck_error_events_attribution_consistent")
+    assert "DO $$" not in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert "organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed'" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert "organisation_id IS NOT NULL" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert "attribution IS NULL OR attribution = 'organisation'" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert "pg_constraint" in str(migration._CONSTRAINT_EXISTS_SQL)
+    assert "conname = :name" in str(migration._CONSTRAINT_EXISTS_SQL)
+    assert "to_regclass(:table)" in str(migration._CONSTRAINT_EXISTS_SQL)
     assert "VALIDATE CONSTRAINT ck_error_events_attribution" in migration._VALIDATE_ATTRIBUTION_CHECK_SQL
     assert "VALIDATE CONSTRAINT ck_error_events_attribution_consistent" in migration._VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert migration._CREATE_INDEX_SQL.startswith("CREATE INDEX IF NOT EXISTS ix_error_events_unattributed_created_at")
     assert migration._CREATE_INDEX_SQL.endswith(f"WHERE {UNATTRIBUTED_EVENT_PREDICATE}")
     assert migration._ENABLE_AGGREGATE_RLS_SQL == "ALTER TABLE public.unattributed_error_aggregates ENABLE ROW LEVEL SECURITY"
+
+
+def test_upgrade_skips_constraints_that_already_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = _load_migration()
+    executed: list[str] = []
+
+    class _Res:
+        def scalar(self) -> int:
+            return 1
+
+    fake_bind = type("_FakeBind", (), {"dialect": type("_D", (), {"name": "postgresql"})()})()
+    fake_bind.execute = lambda *_a, **_k: _Res()  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(op, "get_bind", lambda: fake_bind)
+    monkeypatch.setattr(op, "execute", executed.append)
+    monkeypatch.setattr(op, "create_table", lambda *_a, **_k: None)
+    monkeypatch.setattr(op, "create_index", lambda *_a, **_k: None)
+
+    migration.upgrade()
+
+    assert migration._ADD_ATTRIBUTION_CHECK_SQL not in executed
+    assert migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL not in executed
+    assert migration._VALIDATE_ATTRIBUTION_CHECK_SQL in executed
+    assert migration._VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL in executed
 
 
 def test_upgrade_creates_table_only_when_absent(monkeypatch: pytest.MonkeyPatch) -> None:

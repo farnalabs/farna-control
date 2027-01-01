@@ -1,57 +1,60 @@
+"""Unattributed pre-auth error capture.
+
+Adds the nullable ``error_events.attribution`` column, relaxes
+``error_events.organisation_id`` to nullable for failures that never carried an
+organisation, and creates the bounded ``unattributed_error_aggregates`` table
+that holds pre-auth and unhandled no-organisation failures.
+
+Expand-only shape
+-----------------
+``error_events.attribution`` is added NULLABLE and both attribution CHECK
+constraints are added ``NOT VALID`` and validated in separate statements, so a
+populated ``error_events`` table is never scanned under an exclusive lock. The
+partial index is built in the same migration, before any unattributed row
+exists, so its predicate matches no existing rows.
+
+Downgrade
+---------
+Deletes every unattributed ``error_events`` row (the append-only delete trigger
+is disabled for the delete and restored afterwards), then drops the index, the
+constraints, the column and the aggregate table. **DATA LOSS**: every
+unattributed error row written by this shape is discarded.
+
+Revision ID: 0419_unattributed_preauth_errors
+Revises: 0418_guardrail_evasion_measurements
+"""
+
 from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0418_unattributed_preauth_errors"
-down_revision: str | None = "0417_run_trace_refs"
+revision: str = "0419_unattributed_preauth_errors"
+down_revision: str | None = "0418_guardrail_evasion_measurements"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
 _TABLE = "error_events"
 _AGGREGATE_TABLE = "unattributed_error_aggregates"
 _INDEX_NAME = "ix_error_events_unattributed_created_at"
+_ATTRIBUTION_CHECK = "ck_error_events_attribution"
+_ATTRIBUTION_CONSISTENT_CHECK = "ck_error_events_attribution_consistent"
 
 _ADD_ATTRIBUTION_COLUMN_SQL = "ALTER TABLE public.error_events ADD COLUMN IF NOT EXISTS attribution character varying(20)"
 _DROP_ORG_NOT_NULL_SQL = "ALTER TABLE public.error_events ALTER COLUMN organisation_id DROP NOT NULL"
 _CREATE_INDEX_SQL = f"CREATE INDEX IF NOT EXISTS {_INDEX_NAME} ON public.error_events USING btree (created_at) WHERE attribution = 'unattributed' AND organisation_id IS NULL"
 
-_ADD_ATTRIBUTION_CHECK_SQL = """
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-         WHERE conname = 'ck_error_events_attribution'
-           AND conrelid = 'public.error_events'::regclass
-    ) THEN
-        ALTER TABLE public.error_events
-            ADD CONSTRAINT ck_error_events_attribution
-            CHECK (attribution IN ('organisation', 'unattributed')) NOT VALID;
-    END IF;
-END $$;
-"""
+_ADD_ATTRIBUTION_CHECK_SQL = "ALTER TABLE public.error_events ADD CONSTRAINT ck_error_events_attribution CHECK (attribution IN ('organisation', 'unattributed')) NOT VALID"
 
-_ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL = """
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-         WHERE conname = 'ck_error_events_attribution_consistent'
-           AND conrelid = 'public.error_events'::regclass
-    ) THEN
-        ALTER TABLE public.error_events
-            ADD CONSTRAINT ck_error_events_attribution_consistent
-            CHECK (
-                (organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed') OR
-                (organisation_id IS NOT NULL AND (attribution IS NULL OR attribution = 'organisation'))
-            ) NOT VALID;
-    END IF;
-END $$;
-"""
+_ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL = (
+    "ALTER TABLE public.error_events ADD CONSTRAINT ck_error_events_attribution_consistent CHECK ((organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed') OR (organisation_id IS NOT NULL AND (attribution IS NULL OR attribution = 'organisation'))) NOT VALID"
+)
 
 _VALIDATE_ATTRIBUTION_CHECK_SQL = "ALTER TABLE public.error_events VALIDATE CONSTRAINT ck_error_events_attribution"
 _VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL = "ALTER TABLE public.error_events VALIDATE CONSTRAINT ck_error_events_attribution_consistent"
+
+_CONSTRAINT_EXISTS_SQL = sa.text("SELECT 1 FROM pg_constraint WHERE conname = :name AND conrelid = to_regclass(:table)")
 
 _OWNER_IF_ROLE_EXISTS = """
 DO $$
@@ -91,6 +94,18 @@ def _table_exists(name: str) -> bool:
     return op.get_bind().execute(sa.text("SELECT to_regclass(:name)::text"), {"name": f"public.{name}"}).scalar() is not None
 
 
+def _constraint_exists(name: str) -> bool:
+    # migration-gate: data-only
+    return op.get_bind().execute(_CONSTRAINT_EXISTS_SQL, {"name": name, "table": f"public.{_TABLE}"}).scalar() is not None
+
+
+def _add_constraint_if_absent(name: str, statement: str) -> None:
+    if _constraint_exists(name):
+        return
+    # migration-gate: additive-sql
+    op.execute(statement)
+
+
 def upgrade() -> None:
     if not _is_postgres():
         return
@@ -99,10 +114,8 @@ def upgrade() -> None:
     op.execute(_DROP_ORG_NOT_NULL_SQL)
     # migration-gate: additive-sql
     op.execute(_ADD_ATTRIBUTION_COLUMN_SQL)
-    # migration-gate: additive-sql
-    op.execute(_ADD_ATTRIBUTION_CHECK_SQL)
-    # migration-gate: additive-sql
-    op.execute(_ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL)
+    _add_constraint_if_absent(_ATTRIBUTION_CHECK, _ADD_ATTRIBUTION_CHECK_SQL)
+    _add_constraint_if_absent(_ATTRIBUTION_CONSISTENT_CHECK, _ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL)
     # migration-gate: additive-sql
     op.execute(_VALIDATE_ATTRIBUTION_CHECK_SQL)
     # migration-gate: additive-sql
