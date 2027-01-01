@@ -2992,8 +2992,8 @@ _REVIEWER_STARTER_COLLECTION_DESCRIPTION = (
     "Reviewer Starter installs the two review specialists and a ready review pipeline: a Python reviewer and a "
     "TypeScript/Vue reviewer built on one shared Reviewer contract with the work, evidence, scope and safety rules, "
     "a structured verdict, discover-first stack presets and scoped migration safety guidance. Both reviewers are "
-    "read-only and need only a model backend and a sandbox runner; no connector, secret or write access is required. "
-    "This is the reviewer-only slice, not a full implementer or fixer roster."
+    "read-only; installation needs only a model backend and the review step runs on a sandbox runner. No connector, "
+    "secret or write access is required. This is the reviewer-only slice, not a full implementer or fixer roster."
 )
 _REVIEWER_STARTER_TEMPLATE_DESCRIPTION = (
     "Review a change with the Reviewer Starter reviewers. The review node references the Python reviewer by default; "
@@ -3012,7 +3012,7 @@ def _reviewer_starter_picker() -> dict[str, Any]:
             {"stack": "python", "agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
             {"stack": "typescript-vue", "agent_slug": _REVIEWER_STARTER_VUE_SLUG, "agent_version": 1},
         ],
-        "note": (f"Both reviewer agents are installed by this collection. The review node binds {_REVIEWER_STARTER_PYTHON_SLUG} by default; for a TypeScript/Vue repository repoint the node to {_REVIEWER_STARTER_VUE_SLUG} in the pipeline graph."),
+        "note": (f"The review node binds {_REVIEWER_STARTER_PYTHON_SLUG} by default; for a TypeScript/Vue repository repoint the node to {_REVIEWER_STARTER_VUE_SLUG} in the pipeline graph."),
     }
 
 

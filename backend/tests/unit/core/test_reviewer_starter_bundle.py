@@ -1,5 +1,3 @@
-"""FAR-3726 Reviewer Starter bundle and review pipeline tests."""
-
 from __future__ import annotations
 
 import json
@@ -182,7 +180,6 @@ class TestReviewerStarterCatalogue:
 
     @pytest.mark.parametrize("slug", _REVIEWER_SLUGS)
     def test_catalogue_reviewers_carry_the_contract_shape(self, slug: str) -> None:
-        """Seed drift: both reviewer agents extend reviewer-base with the contract settings."""
         content = _reviewer_agent(slug).content_json or {}
         assert content["slug"] == slug
         assert content["agent_version"] == 1
@@ -194,7 +191,6 @@ class TestReviewerStarterCatalogue:
         assert content["required_environment_capabilities"] == ["harness:opencodev1"]
 
     def test_template_references_the_python_reviewer_and_embeds_the_vue_reviewer(self) -> None:
-        """Seed drift: the template's embedded reviewer copy is derived from the primitive."""
         content = _template().content_json
         node = content["graph_nodes"][0]
         assert (node["agent_slug"], node["agent_version"]) == ("python-reviewer", 1)
@@ -340,10 +336,6 @@ class TestReviewerStarterInstall:
         session: AsyncSession,
         registry: None,
     ) -> None:
-        """A fresh org creating a pipeline straight from the template must not hit the
-        reviewer's base-blueprint parent: the template references the reviewer by
-        slug/version (the Starter Factory recipe shape), so create-pipeline leaves the
-        node unbound instead of materialising an orphan child whose base is absent."""
         await seed_model_backend(session)
         name, _description, graph_nodes, edges, _agent_count, edge_count = _build_pipeline_from_template(_template(), None, None)
         assert name == "Reviewer Starter Review Pipeline"
@@ -354,6 +346,7 @@ class TestReviewerStarterInstall:
         node = graph_nodes[0]
         assert node["node_type"] == "sandbox_agent"
         assert not node.get("agent_id")
+        assert not node.get("agent_slug")
         assert node["template_id"] == "opencode"
         assert node["read_only"] is True
         validation = await GraphValidator().validate_definition(

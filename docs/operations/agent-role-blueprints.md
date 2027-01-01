@@ -164,8 +164,11 @@ agent's validated plan without writing, so a fresh organisation sees the
 collection as installable; a child extending a missing, unpublished or wrong-kind
 parent is still refused. Each planned parent is keyed on the slug install will
 actually assign in the target organisation (including the `-2`/`-3` suffix when an
-existing agent already holds the declared slug), so a colliding declared slug
-resolves the child exactly as install does.
+existing agent already holds the declared slug), so preflight and install refuse
+a colliding declared parent identically. The pack installs into a fresh
+organisation (or one without the `reviewer-base` slug); where an existing org
+agent already holds `reviewer-base`, the child's declared `extends` resolves
+neither in preflight nor in install.
 
 Backing claim: this pack is the reviewer-only slice backed by the FAR-3705
 per-target evidence — `python-reviewer` and `vue-typescript-reviewer` each passed
