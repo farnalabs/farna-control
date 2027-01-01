@@ -93,52 +93,33 @@ _log = logging.getLogger(__name__)
 
 OBSERVATIONS_PATH: Final[str] = "/api/public/v2/observations"
 
-#: Langfuse's public read API can lag the write path by ~10 minutes, so a
-#: never-seen trace is only declared ``absent`` once this window has passed.
 GRACE_WINDOW_SECONDS: Final[int] = 600
 
-#: Minimum spacing between two read-backs of the same unverified ref.
 RECHECK_INTERVAL_SECONDS: Final[int] = 300
 
-#: Slower re-audit cadence for a ref that already settled as confirmed/stale, so
-#: the sweep never polls every historic confirmation every five minutes.
 CONFIRMED_RECHECK_INTERVAL_SECONDS: Final[int] = 24 * 3600
 
-#: Read window relative to the ref's creation time. A run parked in HITL can
-#: dispatch its node days before the ref row is recorded at run finalise, so
-#: the window must span the run lifetime, not only its final hours. The filters
-#: (unique session id or run tag) cannot false-match an older trace, so the
-#: window is set to the typical Langfuse retention period.
 READBACK_LOOKBACK_SECONDS: Final[int] = 30 * 24 * 3600
 
-#: Bounded response body and per-request timeout.
 MAX_RESPONSE_BYTES: Final[int] = 2 * 1024 * 1024
 OBSERVATIONS_TIMEOUT: Final[httpx.Timeout] = httpx.Timeout(10.0, connect=5.0)
 
-#: Bounded per-tick work for the sweep inside the 60s reconcile.
 MAX_REFS_PER_ORG_PER_TICK: Final[int] = 50
 SWEEP_BUDGET_SECONDS: Final[float] = 15.0
 
-#: Field groups requested from the v4 observations endpoint. ``tags`` is only
-#: returned in the ``trace_context`` group; ``sessionId`` is in ``basic``.
 OBSERVATIONS_FIELDS: Final[str] = "core,basic,trace_context"
 
-#: Unverified statuses: re-read at :data:`RECHECK_INTERVAL_SECONDS`.
 UNVERIFIED_STATUSES: Final[tuple[str, ...]] = (
     TRACE_STATUS_CONFIGURED,
     TRACE_STATUS_SESSION_SEEN,
     TRACE_STATUS_PENDING,
 )
 
-#: Settled re-checkable statuses: re-audited at the slower cadence.
 SETTLED_RECHECK_STATUSES: Final[tuple[str, ...]] = (
     TRACE_STATUS_CONFIRMED,
     TRACE_STATUS_STALE,
 )
 
-#: Statuses a transient read failure must never move: ``absent`` is settled
-#: (no late re-open) and a confirmed/stale ref keeps its standing through an
-#: outage.
 _SETTLED_STATUSES: Final[frozenset[str]] = frozenset(
     {
         TRACE_STATUS_CONFIRMED,
@@ -267,7 +248,6 @@ def apply_readback_outcome(
     ref becomes ``absent`` and a previously confirmed ref becomes ``stale``.
     """
     if current_status not in TRACE_STATUS_LADDER or current_status == TRACE_STATUS_UNVERIFIABLE:
-        # Unverifiable (or an unknown state) is never rewritten by a read-back.
         return current_status, confirmed_at
     if outcome is ReadbackOutcome.MATCH:
         if current_status == TRACE_STATUS_CONFIRMED and confirmed_at is not None:
@@ -277,7 +257,6 @@ def apply_readback_outcome(
         if current_status in _SETTLED_STATUSES:
             return current_status, confirmed_at
         return TRACE_STATUS_PENDING, confirmed_at
-    # NO_MATCH
     if current_status == TRACE_STATUS_CONFIRMED:
         return TRACE_STATUS_STALE, confirmed_at
     if current_status in {TRACE_STATUS_STALE, TRACE_STATUS_ABSENT}:
@@ -400,8 +379,6 @@ def _interpret_observations_body(
     if _observation_matches(items, session_id=session_id, run_tag=run_tag, node_tag=node_tag, attempt_tag=attempt_tag):
         return ReadbackOutcome.MATCH
     if _has_pagination_cursor(payload):
-        # A page that still carries a cursor is partial: an unmatched one is
-        # inconclusive, never evidence of absence.
         _log.warning(
             "trace_readback.inconclusive_page_with_cursor",
             extra={"failure_kind": ReadbackFailureKind.CONTRACT.value},
@@ -607,9 +584,6 @@ async def _apply_planned_updates(
     now: datetime,
 ) -> None:
     for planned in updates:
-        # Compare-and-set on the status the snapshot observed: a concurrent
-        # writer (a run finishing while its ref was in flight) wins and the
-        # next tick re-evaluates from the fresh row.
         await session.execute(
             update(RunTraceRef)
             .where(
@@ -625,9 +599,6 @@ async def _apply_planned_updates(
         )
 
 
-#: Every status a read-back transition can land on, mapped to its sweep
-#: counter key. A transition to any other status is a programming error, and
-#: the direct index lookup fails loudly rather than booking an unnamed bucket.
 _STATUS_COUNTER_KEYS: Final[dict[str, str]] = {
     TRACE_STATUS_CONFIRMED: "confirmed",
     TRACE_STATUS_PENDING: "pending",
