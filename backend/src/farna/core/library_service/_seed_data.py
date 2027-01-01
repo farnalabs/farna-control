@@ -3314,7 +3314,7 @@ def _reviewer_starter_pipeline() -> dict[str, Any]:
         "graph_nodes": [
             _starter_sandbox_node(
                 "review-change",
-                label="Review Change",
+                label="Review Change with Reviewer Starter",
                 agent_slug=_REVIEWER_STARTER_PYTHON_SLUG,
                 position={"x": 50, "y": 100},
                 prompt=("Review the change under review and return the structured verdict defined by the reviewer verdict contract.\n\nChange under review:\n{{ input }}"),
