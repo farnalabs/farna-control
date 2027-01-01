@@ -437,7 +437,7 @@ async def test_strict_rls_tables_fail_closed_with_empty_org_context(
             )
             await conn.execute(
                 text(
-                    "INSERT INTO parameter_schemas (id, organisation_id, name, account_id, parameters) VALUES (:id, :oid, 'schema1', :aid, '[]'::json)",
+                    "INSERT INTO parameter_schemas (id, organisation_id, workspace_id, name, account_id, parameters) VALUES (:id, :oid, test_default_workspace(:oid), 'schema1', :aid, '[]'::json)",
                 ),
                 {"id": str(schema_id), "oid": str(org_id), "aid": str(account_id)},
             )
