@@ -528,6 +528,38 @@ class TestTargetResolution:
         assert target.project_id == "env-proj"
 
 
+class TestOrgTargetResolution:
+    async def test_settings_read_failure_falls_back_to_env_and_logs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setenv("LANGFUSE_HOST", "https://env.langfuse.test")
+        monkeypatch.setenv("LANGFUSE_PROJECT_ID", "env-proj")
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(side_effect=RuntimeError("db down"))):
+            target = await resolve_langfuse_target_for_org(_FakeSession(), _ORG_ID)
+
+        assert target.host == "https://env.langfuse.test"
+        assert target.project_id == "env-proj"
+        assert "trace_refs.org_settings_read_failed" in caplog.text
+
+    async def test_settings_read_cancellation_propagates(self) -> None:
+        with (
+            patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(side_effect=asyncio.CancelledError)),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await resolve_langfuse_target_for_org(_FakeSession(), _ORG_ID)
+
+    async def test_non_dict_org_settings_yield_unconfigured_target(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+        monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=["not", "a", "dict"])):
+            target = await resolve_langfuse_target_for_org(_FakeSession(), _ORG_ID)
+
+        assert target.host is None
+        assert target.project_id is None
+
+
 class TestContractSerialization:
     def test_contract_includes_shared_keys_and_iso_confirmed_at(self) -> None:
         row = RunTraceRef(

@@ -27,6 +27,8 @@ ERROR_FILE = "/home/user/.farna/bootstrap-error.json"
 RUNNER_MANIFEST_PATH = "/home/user/.farna/runner-manifest.json"
 RUNNER_COMMAND_PATH = "/home/user/.farna/harness-command.sh"
 PROVENANCE_FILE = "bootstrap-provenance.json"
+PREINSTALLED_TRACE_PLUGIN_PATH = "/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin/dist/index.js"
+_TRACE_PLUGIN_PACKAGE = "@langfuse/opencode-observability-plugin"
 
 MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 MAX_BUNDLE_FILES = 512
@@ -546,6 +548,55 @@ def _write_provenance(
         return
 
 
+def _trace_plugin_spec_matches(spec: str) -> bool:
+    return spec == _TRACE_PLUGIN_PACKAGE or spec.startswith(f"{_TRACE_PLUGIN_PACKAGE}@")
+
+
+def _rewrite_trace_plugin_entry(entry: Any, plugin_file_url: str) -> Any:
+    if isinstance(entry, str):
+        return plugin_file_url if _trace_plugin_spec_matches(entry) else entry
+    if isinstance(entry, list) and entry and isinstance(entry[0], str) and _trace_plugin_spec_matches(entry[0]):
+        return [plugin_file_url, *entry[1:]]
+    return entry
+
+
+def rewrite_trace_plugin_config(content: str, plugin_file_url: str) -> str:
+    """Point Langfuse trace plugin entries at the preinstalled file URL.
+
+    Matches the bare package spec and versioned spellings
+    (``@langfuse/opencode-observability-plugin@<version>``), preserving each
+    entry's options (such as ``tags``) and every unrelated plugin entry.
+    Returns *content* unchanged when it is not a JSON object with a list
+    ``plugin`` field, or when no entry names the trace plugin. Applying the
+    rewrite twice is a no-op.
+    """
+    try:
+        parsed = json.loads(content)
+    except (TypeError, ValueError):
+        return content
+    if not isinstance(parsed, dict):
+        return content
+    plugins = parsed.get("plugin")
+    if not isinstance(plugins, list):
+        return content
+    rewritten = [_rewrite_trace_plugin_entry(entry, plugin_file_url) for entry in plugins]
+    if rewritten == plugins:
+        return content
+    parsed["plugin"] = rewritten
+    return json.dumps(parsed, separators=(",", ":"), sort_keys=True)
+
+
+def _file_url_for_path(path: Path) -> str:
+    return "file:///" + path.as_posix().lstrip("/")
+
+
+def _preinstalled_trace_plugin_file_url() -> str | None:
+    path = Path(PREINSTALLED_TRACE_PLUGIN_PATH)
+    if not path.is_file():
+        return None
+    return _file_url_for_path(path)
+
+
 def _harness_env(output_dir: Path, manifest: RunnerManifest) -> dict[str, str]:
     env = _runtime_env(fetch=False)
     env["FARNA_BOOTSTRAP_PROFILE"] = str(output_dir)
@@ -559,6 +610,11 @@ def _harness_env(output_dir: Path, manifest: RunnerManifest) -> dict[str, str]:
             env["OPENCODE_CONFIG"] = str(config_path)
         if config_dir.is_dir():
             env["OPENCODE_CONFIG_DIR"] = str(config_dir)
+        config_content = env.get("OPENCODE_CONFIG_CONTENT")
+        if isinstance(config_content, str):
+            plugin_file_url = _preinstalled_trace_plugin_file_url()
+            if plugin_file_url is not None:
+                env["OPENCODE_CONFIG_CONTENT"] = rewrite_trace_plugin_config(config_content, plugin_file_url)
     return env
 
 

@@ -14219,6 +14219,16 @@ export interface components {
              * @default false
              */
             has_secret_key_ref: boolean;
+            /**
+             * Has Read Public Key Ref
+             * @default false
+             */
+            has_read_public_key_ref: boolean;
+            /**
+             * Has Read Secret Key Ref
+             * @default false
+             */
+            has_read_secret_key_ref: boolean;
         };
         /** AgentTraceSettingsUpdate */
         AgentTraceSettingsUpdate: {
@@ -14234,6 +14244,10 @@ export interface components {
             public_key_ref?: string | null;
             /** Secret Key Ref */
             secret_key_ref?: string | null;
+            /** Read Public Key Ref */
+            read_public_key_ref?: string | null;
+            /** Read Secret Key Ref */
+            read_secret_key_ref?: string | null;
         };
         /** AgentUpdate */
         AgentUpdate: {
