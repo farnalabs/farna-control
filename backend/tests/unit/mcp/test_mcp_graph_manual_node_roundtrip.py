@@ -217,3 +217,25 @@ def test_mcp_rejects_loop_edge_without_default_target() -> None:
     assert error is not None
     assert error["error"] == "validation_failed"
     assert "requires default_target" in error["detail"]
+
+
+def test_mcp_rejects_edge_with_unknown_on_failure_target() -> None:
+    source_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    ghost_id = uuid.uuid4()
+    nodes = [{"id": str(node_id), "node_type": "agent", "agent_id": str(uuid.uuid4()), "position": {"x": 0, "y": 0}} for node_id in (source_id, target_id)]
+    edges = [
+        {
+            "source_node_id": str(source_id),
+            "target_node_id": str(target_id),
+            "edge_type": "conditional",
+            "on_failure_target": str(ghost_id),
+        }
+    ]
+
+    error = _validate_graph_update(nodes, edges)
+
+    assert error is not None
+    assert error["error"] == "validation_failed"
+    assert "on_failure_target" in error["detail"]
+    assert str(ghost_id) in error["detail"]
