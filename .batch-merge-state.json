@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "5d8b5d5210114be2320c22217febc6b0832c09f3",
-  "batch_head_sha": "5d8b5d5210114be2320c22217febc6b0832c09f3",
+  "batch_head_sha": "f293025884e29f0bd77c2656ae759d7908212c1f",
   "batch_id": "1798790373-9c1a0df8",
   "branch": "batch/1798790373-9c1a0df8",
-  "checkpointed_at": "2027-01-01T07:59:46Z",
+  "checkpointed_at": "2027-01-01T07:59:51Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2027-01-01T07:59:51Z",
+      "head_sha": "f293025884e29f0bd77c2656ae759d7908212c1f",
+      "included_count": 1,
+      "pending_count": 2,
+      "pr_number": 5053
+    }
+  ],
   "created_at": "2027-01-01T07:59:33Z",
   "dispatched_at": null,
   "excluded": [
@@ -143,12 +151,7 @@
       "title": "fix(FAR-3759): match allowlisted workspace by stored path before revalidating"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3798-system-maps-init-error",
       "head_sha": "7404076b160b890296cfc0e8e49f773f51a48b77",
@@ -159,7 +162,13 @@
       ],
       "number": 5053,
       "title": "fix(FAR-3798): return 503 with the initialisation cause when a discovery model backend failed hub init"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3679-definition-workspace",
       "head_sha": "ae2c6f185d9d0dec62d0698f616648df6e86fd65",
@@ -189,6 +198,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-01T07:59:46Z",
+  "updated_at": "2027-01-01T07:59:51Z",
   "version": 1
 }
