@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "91513d4429d27ac46864c8b6d1a42d017b358d30",
   "batch_head_sha": "c24e3315e388c89486babdb911285c51d4ac0f50",
   "batch_id": "1798767815-7f70a21b",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2027-01-01T01:43:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "de3e989b-8085-4c48-a352-849ec0d2d32d",
   "created_at": "2027-01-01T01:43:35Z",
   "deterministic_repair": {
     "at": "2027-01-01T02:19:50Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2027-01-01T01:52:49Z",
+  "dispatched_at": "2027-01-01T02:39:09Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -162,57 +161,6 @@
       "title": "chore(deps): update javascript dependencies"
     }
   ],
-  "failed_at": "2027-01-01T02:13:28Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164341434113,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164341434299,
-      "name": "Validation: frontend unit (shard 1/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164341622085,
-      "name": "Validation: integration shard 3/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164348600755,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164341434113,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164341434299,
-        "name": "Validation: frontend unit (shard 1/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164341622085,
-        "name": "Validation: integration shard 3/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164348600755,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 53072001236
-  },
   "included": [
     {
       "head_ref": "deliver/far-2086-tool-event-ingest",
@@ -272,8 +220,10 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    53072001236
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -332,169 +282,8 @@
     }
   ],
   "repair_commit": "c24e3315e388c89486babdb911285c51d4ac0f50",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "file:backend/tests/integration/test_tool_event_ingest.py",
-        "kind": "test_file",
-        "paths": [
-          "backend/tests/integration/test_tool_event_ingest.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "file:tests/integration/test_sso_licence_degradation.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/integration/test_sso_licence_degradation.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "file:tests/integration/test_tool_event_ingest.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/integration/test_tool_event_ingest.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 1/2)",
-        "kind": "job",
-        "paths": [
-          "src/__tests__/AdminConnectorsView.spec.ts",
-          "src/__tests__/AdminErrorsView.spec.ts",
-          "src/__tests__/AdminHousekeepingView.spec.ts",
-          "src/__tests__/AdminModelBackendsView.spec.ts",
-          "src/__tests__/AdminNotificationDeliveryLogView.spec.ts",
-          "src/__tests__/AdminSystemOrgsView.spec.ts",
-          "src/__tests__/AdminUpdateCheckView.spec.ts",
-          "src/__tests__/AdminUsersView.spec.ts",
-          "src/__tests__/AgentSnippetsView.spec.ts",
-          "src/__tests__/AgentsManagementViews.spec.ts",
-          "src/__tests__/AssistantChat.spec.ts",
-          "src/__tests__/CheckEditorView.spec.ts",
-          "src/__tests__/CheckEditorViewPolicyGate.spec.ts",
-          "src/__tests__/DashboardView-branches.spec.ts",
-          "src/__tests__/GovernanceStackView.spec.ts",
-          "src/__tests__/HitlReviewCard.spec.ts",
-          "src/__tests__/LifecycleMapList.spec.ts",
-          "src/__tests__/LifecycleMapView.spec.ts",
-          "src/__tests__/PipelineEditorKeyboard.spec.ts",
-          "src/__tests__/PipelineEditorView.spec.ts",
-          "src/__tests__/PipelineEditorViewBranch.spec.ts",
-          "src/__tests__/PipelineEditorViewMobileFit.spec.ts",
-          "src/__tests__/PipelineEditorViewNodeRunner.spec.ts",
-          "src/__tests__/PipelineListView.spec.ts",
-          "src/__tests__/RunDetailViewCoverage.spec.ts",
-          "src/__tests__/SchemaEditorView.spec.ts",
-          "src/__tests__/SettingsHitlReviewView.spec.ts",
-          "src/__tests__/SettingsMcpView.spec.ts",
-          "src/__tests__/SettingsTriggerEventLogView.spec.ts",
-          "src/__tests__/SettingsTriggersView.spec.ts",
-          "src/__tests__/SystemMapComponents.coverage.spec.ts",
-          "src/__tests__/VariantBatchCompareView.spec.ts",
-          "src/__tests__/VariantCompareView.spec.ts",
-          "src/__tests__/VariantGroupBuilder.spec.ts",
-          "src/__tests__/agentResourceEditors.spec.ts",
-          "src/__tests__/components/FirstRunWizardModal.spec.ts",
-          "src/__tests__/components/OnboardingModelStep.spec.ts",
-          "src/__tests__/components/PipelineSnapshotCompare.spec.ts",
-          "src/__tests__/components/PipelineSnapshotTimeline.spec.ts",
-          "src/__tests__/design-system-components.spec.ts",
-          "src/__tests__/determination/DeterminationEvidence.spec.ts",
-          "src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts",
-          "src/__tests__/monitor-backends.spec.ts",
-          "src/__tests__/pipeline/CompositeEditorView.spec.ts",
-          "src/__tests__/planStore.spec.ts",
-          "src/__tests__/routerGuards.spec.ts",
-          "src/__tests__/useAssistantStream.spec.ts",
-          "src/__tests__/useFirstRun.spec.ts",
-          "src/__tests__/usePipelineEditorCanvasInteraction.spec.ts",
-          "src/__tests__/usePipelineEditorRunFlow.spec.ts"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": [
-          "src/__tests__/AdminAuditView.spec.ts",
-          "src/__tests__/AdminConnectorsView.spec.ts",
-          "src/__tests__/AdminCostBreakdownView.spec.ts",
-          "src/__tests__/AdminFeaturesView.spec.ts",
-          "src/__tests__/AdminModelBackendsView.spec.ts",
-          "src/__tests__/AdminSystemOrgsView.spec.ts",
-          "src/__tests__/AdminUsersView.spec.ts",
-          "src/__tests__/AgentEditorResources.spec.ts",
-          "src/__tests__/AgentEditorView.spec.ts",
-          "src/__tests__/AgentSnippetsView.spec.ts",
-          "src/__tests__/AgentsManagementViews.spec.ts",
-          "src/__tests__/AnalyticsView.spec.ts",
-          "src/__tests__/CheckEditorView.spec.ts",
-          "src/__tests__/CheckEditorViewPolicyGate.spec.ts",
-          "src/__tests__/CheckEditorViewTypedJudge.spec.ts",
-          "src/__tests__/CollectionDetailView.spec.ts",
-          "src/__tests__/DashboardView-branches.spec.ts",
-          "src/__tests__/DashboardView.spec.ts",
-          "src/__tests__/DirectoryCheckPanel.spec.ts",
-          "src/__tests__/HitlReviewCard.spec.ts",
-          "src/__tests__/LifecycleMapView.spec.ts",
-          "src/__tests__/ParameterSchemasView.spec.ts",
-          "src/__tests__/PipelineEditorHistoricVersion.spec.ts",
-          "src/__tests__/PipelineEditorView.spec.ts",
-          "src/__tests__/PipelineEditorViewCoverage.spec.ts",
-          "src/__tests__/PipelineEditorViewMobileFit.spec.ts",
-          "src/__tests__/PipelineListView.spec.ts",
-          "src/__tests__/RunDetailView.spec.ts",
-          "src/__tests__/RunDetailViewCoverage.spec.ts",
-          "src/__tests__/RunsListView.spec.ts",
-          "src/__tests__/SchemaEditorView.spec.ts",
-          "src/__tests__/SettingsHitlReviewView.spec.ts",
-          "src/__tests__/SettingsLicenseView.spec.ts",
-          "src/__tests__/SettingsMcpView.spec.ts",
-          "src/__tests__/SettingsSsoView.spec.ts",
-          "src/__tests__/SettingsTriggersView.spec.ts",
-          "src/__tests__/SystemMapDetailView.spec.ts",
-          "src/__tests__/VariantCompareView.spec.ts",
-          "src/__tests__/agentResourceEditors.spec.ts",
-          "src/__tests__/architecture/no-swallowed-api-errors.spec.ts",
-          "src/__tests__/components/OnboardingSourceStep.spec.ts",
-          "src/__tests__/components/PipelineSnapshotCompare.spec.ts",
-          "src/__tests__/components/PipelineSnapshotTimeline.spec.ts",
-          "src/__tests__/components/SourceForgeTargetPicker.spec.ts",
-          "src/__tests__/design-system-components.spec.ts",
-          "src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts",
-          "src/__tests__/pipeline/CompositeEditorView.spec.ts",
-          "src/__tests__/planStore.spec.ts",
-          "src/__tests__/useEventStream.test.ts",
-          "src/__tests__/useRunEventStream.spec.ts"
-        ]
-      }
-    ],
-    "groups_done": [
-      "file:backend/tests/integration/test_tool_event_ingest.py",
-      "file:tests/integration/test_sso_licence_degradation.py",
-      "file:tests/integration/test_tool_event_ingest.py",
-      "job:Validation: frontend unit (shard 1/2)",
-      "job:Validation: frontend unit parity (4 workers)"
-    ],
-    "run_id": 53072001236
-  },
-  "run_id": 53072001236,
-  "updated_at": "2027-01-01T02:39:05Z",
-  "validation_conclusion": "failure",
+  "run_id": 53077124949,
+  "updated_at": "2027-01-01T02:39:39Z",
   "validation_pr_number": 5052,
   "version": 1
 }
