@@ -86,6 +86,18 @@ routes:
         deprecated: false
         exact: true
 
+    /workspaces:
+        name: workspaces
+        breadcrumb: Workspaces
+        parent: /
+        product_map: [feat-workspaces]
+        sidebar_group: pipelines
+        sidebar_order: 15
+        type: list_page
+        exact: true
+        <<: *community
+        deprecated: false
+
     /analytics:
         name: analytics
         breadcrumb: Analytics
@@ -2821,6 +2833,85 @@ elements:
         dynamic_testid: false
       - testid: workspace-rules-detection-only-output-row
         type: element
+        dynamic_testid: false
+    /workspaces:
+      - testid: workspaces-page
+        type: element
+        dynamic_testid: false
+      - testid: page-header-right
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-create
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-intro
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-status
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-lookup-notice
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-load-error
+        type: alert
+        dynamic_testid: false
+      - testid: error-alert-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-empty-create
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-list
+        type: list
+        dynamic_testid: false
+      - testid: workspaces-filter-input
+        type: textbox
+        dynamic_testid: false
+      - testid: workspaces-filter-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-form-submit
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-form-cancel
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-form-name
+        type: textbox
+        dynamic_testid: false
+      - testid: workspaces-form-description
+        type: textbox
+        dynamic_testid: false
+      - testid: workspaces-form-error
+        type: alert
+        dynamic_testid: false
+      - testid: workspaces-visibility
+        type: radiogroup
+        dynamic_testid: false
+      - testid: workspaces-delete-submit
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-delete-cancel
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-delete-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-delete-blocked
+        type: alert
+        dynamic_testid: false
+      - testid: workspaces-delete-blocked-link
+        type: link
+        dynamic_testid: false
+      - testid: workspaces-delete-error
+        type: alert
         dynamic_testid: false
     /library/collections/:id:
       - testid: collection-install
@@ -6709,6 +6800,9 @@ elements:
       - testid: pipeline-list-truncated-note
         type: element
         dynamic_testid: false
+      - testid: pipeline-list-clear-workspace-filter
+        type: link
+        dynamic_testid: false
       - testid: filter-bar-search
         type: input
         dynamic_testid: false
@@ -6756,6 +6850,9 @@ elements:
         type: element
         dynamic_testid: false
       - testid: pipeline-editor-node-runner-error
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-summary
         type: element
         dynamic_testid: false
       - testid: composite-save-as-name
@@ -6919,6 +7016,33 @@ elements:
         type: element
         dynamic_testid: false
       - testid: pipeline-editor-node-runner-profiles-retry
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-summary
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-section
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent
+        type: select
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-empty
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-version
+        type: select
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-versions-loading
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-versions-empty
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-error
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-versions-retry
         type: button
         dynamic_testid: false
       - testid: pipeline-editor-edit-composite-template
@@ -10985,7 +11109,7 @@ features:
             - "[x] The /settings/guardrails page offers an admin-gated Import control wired to POST /api/v1/guardrails/config/import (SettingsGuardrailsView.vue import dialog): pasting a config YAML applies it directly as the org's applied guardrail state from the page, with an in-dialog error channel for invalid/conflicting configs and a success summary (change count + applied hash) followed by a guardrail-list refresh (SettingsGuardrailsView.spec.ts)"
             - "[x] The guardrail action vocabulary admits `escalate` end to end (FAR-1694): the /settings/guardrails create form offers escalate alongside observe/warn/block/redact with a matching disclosure sentence and submits action=escalate, and in-loop an escalate guardrail suspends a sandbox_agent run to awaiting_human via a LangGraph interrupt — approving resumes with a one-shot capability exemption while rejecting fails the run closed with check.blocked, a muted guardrail only records evidence, a block guardrail wins over escalate, and an after-direction escalate guardrail is downgraded to warn (backend/tests/unit/core/guardrails/test_loop_interception_escalation.py, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py, frontend/src/__tests__/SettingsGuardrailsView.spec.ts)"
             - "[x] A pipeline created AFTER an org guardrail config apply/import inherits the applied config in the creation transaction (FAR-1593): db/crud/pipeline.create_pipeline — the ORM chokepoint user-facing creation paths funnel through (REST, MCP, templates, onboarding, library install, workflow import) — and the clone path (db/crud/pipeline._clone_pipeline_config) both call core/guardrails/materialise.seed_org_guardrail_rows_for_pipeline right after the new row flushes, in the same transaction, so the BY-PIPELINE enforcement seams (db/crud/run ingestion-edge pass, trigger_engine/pre_guardrail webhook intake) bind the org default from the first run. Before FAR-1593 the fan-out ran only at apply/import time over pipelines existing at that moment, so a post-apply pipeline carried no org-level rows while GET /api/v1/guardrails/config/drift still read clean (the drift hash deduplicates org-level rows by name across pipelines, so one covered pipeline masks an uncovered one). Pipelines created before the fix need one config re-apply to backfill; the demo seeder (db/seed_demo.py) constructs a Pipeline directly and is not customer-reachable, and a raw SQL INSERT bypasses the ORM seam by design (there is no pipelines DB trigger) and is likewise not a production creation path (core/guardrails/materialise.py, db/crud/pipeline.py, tests/integration/test_guardrail_pipeline_creation_freshness.py)"
-            - "[x] Authenticated tool-event ingest (FAR-2086): POST /api/v1/runs/{run_id}/tool-events accepts a plugin-reported event on the existing run-scoped runner API key (no new secret, listener or HMAC), records every accepted row with provenance='reported' and witnessed_via=<runtime>/plugin@<plugin_hash>, and never feeds enforcement, coverage or any observed/derived verdict; a duplicate (call_id, direction) is an idempotent 200, a stale seq or terminal run is a 409, and a forged/wrong-run/non-run-scoped credential is refused and audited; rejected events fail closed on the event, never the run; a forged/unauthenticated or cross-org credential is refused with no write into the target run, a same-org authenticated credential that passes the permission floor but fails the run-scoped-runner binding or targets another run is refused and its rejection counted/audited, a permission-floor failure keeps the existing permission-denial path, and a rejection threshold or absence window marks an existing stream unavailable as a reported fact with audit + notification events while the node keeps running (a stream exists only once a run first contacts ingest; a run whose plugin never contacts ingest has no stream row and is never swept or marked) (backend/tests/integration/test_tool_event_ingest.py::test_accepted_event_is_reported_and_never_raises_coverage_to_enforced)"
+            - "[x] Authenticated tool-event ingest (FAR-2086): POST /api/v1/runs/{run_id}/tool-events accepts a plugin-reported event on the existing run-scoped runner API key (no new secret, listener or HMAC), records every accepted row with provenance='reported' and witnessed_via=<runtime>/plugin@<plugin_hash>, and never feeds enforcement, coverage or any observed/derived verdict; a duplicate (call_id, direction) is an idempotent 200, a stale seq or terminal run is a 409, and a forged/wrong-run/non-run-scoped credential is refused and audited; rejected events fail closed on the event, never the run; a forged/unauthenticated or cross-org credential is refused with no write into the target run, a same-org authenticated credential that passes the permission floor but fails the run-scoped-runner binding or targets another run is refused and its rejection counted/audited, a permission-floor failure keeps the existing permission-denial path, and a rejection threshold or absence window marks an existing stream unavailable as a reported fact with audit + notification events while the node keeps running (a stream exists only once a run first contacts ingest; a run whose plugin never contacts ingest has no stream row and is never swept or marked) (backend/tests/integration/test_tool_event_ingest.py::test_accepted_event_is_reported_and_never_raises_coverage_to_enforced); FAR-3795 hardening: the absence window is the bounded TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS setting (default 1800s, bounds 1-604800), the route uses a dedicated tool_event.ingest runner-floor permission decoupled from run.trigger (viewer still refused), a per-IP/JWT middleware budget plus a 120/min per-run route guard with a 256 KiB body limit and 16,384-character subject bound rejects abusive ingest, an unauthenticated or invalid-credential rejection persists a throttled system-level unattributed record with no target-org write, and an unavailable stream recovers on the next accepted event with one audit record per transition so a later quiet spell can transition again (backend/tests/unit/core/guardrails/test_tool_event_ingest.py::test_ingest_accepts_event_and_recovers_unavailable_stream, backend/tests/integration/test_tool_event_ingest.py::test_unavailable_stream_recovers_on_next_accepted_event_and_can_transition_again)"
     feat-hitl:
         description: Human-in-the-loop approval gates and review
         status: covered
@@ -11038,8 +11162,9 @@ features:
         behaviours:
             - "[x] The library lists native primitives with search and type filtering"
             - "[x] Every shipped collection card and its detail page state that entry's own prerequisites, read from the primitive's `content_json.prerequisites` (a connector, model backend, sandbox runner, run input or trigger), so a buyer can judge the cost before installing; the catalogue is unordered and carries no install-order numbering, and the separate start-here path is the Simplest Workflow tutorial (FAR-2941; docs/library-catalogue-numbering.md; backend/tests/unit/library_service/test_catalogue_naming.py; frontend/src/__tests__/LibraryPrimitiveCard.spec.ts; frontend/src/__tests__/CollectionDetailView.spec.ts)"
-            - "[x] The shipped catalogue is fifteen `library_collection` entries among eighty built-in primitives, and Simplest Workflow is a `workflow` (the tutorial), never a collection; a unit test fails when either count drifts so a new entry updates the docs and the BDD total in the same change (FAR-2941; backend/tests/unit/library_service/test_catalogue_naming.py, backend/tests/bdd/features/library/browse.feature)"
+            - "[x] The shipped catalogue is sixteen `library_collection` entries among eighty-two built-in primitives, and Simplest Workflow is a `workflow` (the tutorial), never a collection; a unit test fails when either count drifts so a new entry updates the docs and the BDD total in the same change (FAR-2941; backend/tests/unit/library_service/test_catalogue_naming.py, backend/tests/bdd/features/library/browse.feature)"
             - "[x] Starter Factory (FAR-3777): the default starter package is the generic-role `starter-factory` collection (three non-executable role blueprints pinned before the three executable stack-independent generic roles, shared role/work/evidence/safety/verdict and discover-first guidance snippets only, no stack agents, no connector prerequisite, installable with only a model backend) plus three recipe pipeline templates (`starter-issue-to-pr-pipeline` implementer -> reviewer with request-changes fixer loop and HITL approval gate, `starter-pr-review-pipeline` reviewer, `starter-fix-ci-pipeline` fixer) that bind the generic roles by slug/version, declare GitHub connector requirements without requiring them to install, reuse a matching published org agent version or materialise the base-first role chain on a fresh org, and publish a working configured starter factory without a benchmark-efficacy superiority claim; optional stack specializations stay separate catalogue primitives (docs/operations/agent-role-blueprints.md, docs/library-catalogue-numbering.md, backend/tests/unit/core/test_starter_factory_bundle.py)"
+            - "[x] Reviewer Starter optional stack pack (FAR-3726): the optional reviewer-only `reviewer-starter` collection pins the non-executable `reviewer-base` v1 blueprint before `reviewer-starter-review-pipeline`, whose review node references `python-reviewer` v1 by `agent_slug`/`agent_version` (so the standalone create-pipeline path leaves it unbound instead of materialising an orphan child) and which embeds the `vue-typescript-reviewer` v1 definition, with a documented `reviewer_picker` mapping (Python bound by default; TypeScript/Vue installed so the node can be repointed); it is not the default starter package, is the reviewer-only slice backed by the FAR-3705 per-target evidence rather than a claim that the full six-agent roster is publishable, declares no connector or secret requirement, installs idempotently on a fresh organisation with only a model backend, and preflight keys each bundle-internal parent on the slug install assigns, including a collision suffix, so preflight and install agree (docs/operations/agent-role-blueprints.md, docs/library-catalogue-numbering.md, backend/tests/unit/core/test_reviewer_starter_bundle.py, backend/tests/unit/library_service/test_catalogue_naming.py)"
             - "[x] Library items can be copied into the org with the CopyToAdaptWizard"
             - "[x] Create Pipeline wizard (FAR-3645): a workflow template whose content_json.nodes names agent steps offers a required Model backend select when the organisation has more than one usable model backend (active, credentialed, not in_dev, org-visible), loaded from GET /api/v1/model-backends (every page is fetched, and a read that cannot be completed surfaces an inline error with Retry instead of looking like no backends), and sends the chosen id as model_backend_id; Create is blocked for an agent-step template while the list read is in flight or after it fails, while a template with no agent steps creates without waiting for the list; exactly one usable backend or zero usable backends shows no select and keeps the automatic path; the success notice's View pipeline link opens /pipelines/:id/editor (frontend/src/__tests__/LibraryPipelineWizard.spec.ts)"
             - "[x] Library collections AUTHORING is gated by the default-off library_collection feature flag and CONSUMPTION is not: create, update, publish and version-create 404 when the flag is off, while install, uninstall, the install reads and the update preview/upgrade stay ungated, so a default organisation can install, update and remove a shipped collection; a collection is created as a draft, its manifest pins are updated while draft, and it is published — invalid/duplicate pins, an empty manifest and more than MAX_COLLECTION_PINS are rejected 422, a duplicate slug is 409 (docs/product-map/library/library.md, backend/tests/unit/api/test_library_collection.py)"
@@ -11262,15 +11387,15 @@ features:
             - "[x] The controls save the stored automatic-check toggle (auto_check_enabled), feed URL and interval, run a manual check, and import a signed manifest from a file for an air-gapped instance (PUT /api/v1/admin/update-check/config, POST .../run, POST .../import multipart); the Check for updates button is visible to system administrators only and is disabled with copy naming FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED when egress is blocked; the mutating endpoints are gated on the system.config.manage permission and a 403 renders a clear permission state rather than an error toast; every action reports its result through a persistent polite (success) or assertive (failure) live region, and a failed check surfaces the server error (frontend/src/views/AdminUpdateCheckView.vue, frontend/src/__tests__/AdminUpdateCheckView.spec.ts)"
     feat-agents:
         description: Farna Agents management, versioned agent definitions and the reusable guidance snippet library
-        status: partial
+        status: covered
         behaviours:
             - "[x] Agents and Snippets navigation scaffolding is registered at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes under /agents, while the existing agent create and edit routes stay live and keep their live /pipelines parent so cancelling or following the breadcrumb never bounces a normal-mode user to the Dashboard. The four routes (/agents, /agents/snippets, /agents/:id, /agents/:id/versions) are visibility: unreleased (dev-mode only, hidden from the sidebar and normal navigation); /agents/new and /agents/:id/edit stay live. FAR-3527 part A delivers the management UIs for /agents, /agents/:id and /agents/:id/versions; FAR-3526 delivers the snippet library at /agents/snippets"
             - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[x] Agent list, detail, create, edit, publish and version history management UI (FAR-3527 part A): /agents lists name, description, kind badge, harness, current version, based-on parent and used-by count from non-archived pipeline references in GET /api/v1/agents metadata, with text/kind search filters, Load more pagination through remaining pages, and an empty state offering Start from blank/existing and New agent, all permission-gated with a read-only notice for callers without agent.create; /agents/:id shows the current published version, status, digest, based-on parent, used-by count, harness, resolved prompt preview (safe escaped text), version-history link and an Edit action gated on agent.update with an explicit read-only explanation otherwise; /agents/new and /agents/:id/edit expose basics (name, description, slug, kind defaulting to harness), Start from blank/existing-agent-exact-published-version/seeded-library-example (copies the base config, pins parent_version_id and shows 'Based on <Agent> vN'; switching mode clears selections/provenance, blank resets the form and a seeded example resets config defaults), harness + model_class fields, exact parent-version selection on edit, draft save (agent row plus harness draft version) and a publish action gated on agent.publish that publishes the draft and announces the version and digest; /agents/:id/versions lists versions with localized status/source, harness, digest and based-on parent version number, Load more pagination, and publishes drafts through the agent.publish gate with validation errors surfaced in an assertive error region and a digest-bearing success notice"
             - "[x] The /agents/snippets snippet library lists snippets with simple folder navigation and folder creation, debounced search and tag filter chips backed by URL query state, and reloads when the route query changes externally (back/forward or deep link) without duplicate requests for its own replace; a monotonic request token plus AbortController drops stale responses so an older filter response never overwrites a newer one (frontend/src/views/agents/AgentSnippetsView.vue, frontend/src/__tests__/AgentSnippetsView.spec.ts)"
             - "[x] The snippet viewer renders the latest version as escaped plain-text source with no v-html, and the editor creates and edits snippets with folder and comma-separated tag assignment, saving a new immutable version only when the body changed; the delete dialog warns that a snippet referenced by an agent version cannot be deleted and surfaces the server's usage conflict inside the dialog, while load, save, folder and delete failures each render in their own assertive error region and success renders in a polite live region with all visible copy translated under views.AgentSnippetsView; empty-library, empty-folder and no-match states plus loading and retry states are distinct, and static testids are registered in the product map (frontend/src/views/agents/AgentSnippetsView.vue, frontend/src/locales/en-US.js, frontend/src/__tests__/AgentSnippetsView.spec.ts, frontend/src/manifest.yaml)"
-            - "[ ] Pipeline node picker selects an exact published agent version and runner profile"
-            - "[ ] Run detail shows dispatched agent version, resolved digest and runner provenance"
+            - "[x] The pipeline editor's sandbox_agent inspector pins an exact published agent version UUID (agent + exact version selectors, no latest fallback, save sends agent_version_id, legacy inline prompt/commands remain supported when no version is pinned, a newly chosen agent without a pinned version blocks save until an exact version is chosen or the explicit legacy no-pinned-version option is selected) and shows 'Runs <Agent> vN on <effective runner> (<source>)' beside the existing runner selector/effective-runner/source controls (no duplicate runner control); server-owned validation issues and save errors render beside the node for node-kind, published-state, harness/capability, model-class and environment-profile mismatches with no client-fabricated mismatch badges; composite nodes keep their scope display and leaf inheritance, and separate child pipeline runs resolve their own runner"
+            - "[x] Run detail shows dispatched agent version, resolved digest and runner provenance"
         deferrals:
             - "Agent management UI part B (inheritance inherited/changed display, preview/diff and skills/MCP/secret/permission editors) is delivered by FAR-3528"
             - "Snippet library UI is delivered by FAR-3526"
@@ -11285,6 +11410,7 @@ features:
             - "[x] The pipeline editor exposes per-pipeline capacity-queue priority (FAR-3739): one numeric `queue_priority` field (0..9, default 5, lower runs sooner) sits next to the queue timeout field, PATCHes a valid integer to `/api/v1/pipelines/{pipeline_id}`, refuses out-of-range, non-integer or empty input without calling the API and reverts a failed write to the stored value, and renders the derived band name (0..1 Urgent, 2..4 High, 5 Normal, 6..8 Low, 9 Background) from the stored number - the number is the only stored value (frontend/src/utils/queuePriority.ts, frontend/src/components/pipeline/PipelineQueuePriorityControl.vue, frontend/src/views/PipelineEditorView.vue, frontend/src/components/pipeline/PipelineQueuePriorityControl.spec.ts, frontend/src/__tests__/PipelineEditorViewQueuePriority.spec.ts)"
             - "[x] An explicit pipeline graph save records an immutable version_kind='edit' / created_kind='edit' snapshot in the SAME transaction as the write, AFTER the graph rows and the policy-gate reconciliation — on every explicit-save path (PUT /api/v1/pipelines/{pipeline_id}/graph, PATCH /api/v1/pipelines/{pipeline_id} carrying graph_json, the node-targeted PATCH /api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}, the two node-conversion saves, and the MCP update_pipeline_graph tool). A save whose incoming graph is semantically identical to the live one records no snapshot (no-op suppression), and a snapshot that cannot be allocated fails the whole save closed — a save never commits without its history (backend/src/farna/db/crud/pipeline.py replace_pipeline_graph + _record_edit_snapshot_if_needed, backend/src/farna/db/crud/pipeline_snapshot.py create_snapshot_edit, backend/src/farna/api/routes/pipelines.py, backend/src/farna/api/mcp_server.py)"
             - "[x] Pipeline graphs are written against a canonical node/edge contract (FAR-2457): the editor validates the graph payload on every whole-graph and edge save (and the auto-layout input) through validateCanonicalGraph so an unknown top-level, node or edge field fails the save with a visible error instead of being silently dropped by the API extra=ignore model; build_graph_from_json rejects the same unknown keys for imported graphs and stored run snapshots that bypass the API while underscore-prefixed engine keys and the legacy compiler-read aliases (source/target/type, model_backend_id, prompt_template, routing_prompt, manual_prompt, allowed_hosts, input_schema_json, output_schema_version, loop_intercept, prompt) stay accepted so historical snapshots compile; a frontend graph write that bypasses the canonical helper is rejected by scripts/run_validate_graph_schema.py and the .semgrep/canonical-graph-write.yml rule in pre-commit and CI (backend/src/farna/core/pipeline_engine/graph_cache.py, frontend/src/types/pipeline-graph.ts, backend/tests/unit/core/test_graph_cache.py, frontend/src/__tests__/graph-schema.spec.ts)"
+            - "[x] Loop edges persist their routing metadata end to end (FAR-3651): edge_type loop is admitted by ck_pipeline_edges_type and PipelineGraphEdge/PipelineEdge carry nullable max_iterations and default_target; the write path, graph read, run snapshot, clone, snapshot diff/rollback and library/template/workflow export-import serializers preserve both fields, default_target is remapped as a node reference when template/workflow node ids are regenerated, and a loop edge with a missing or unknown default_target or a non-negative-int max_iterations violation is rejected at REST/MCP save time (backend/src/farna/db/migrations/versions/0422_pipeline_edge_loop_fields.py, backend/src/farna/db/models/pipeline_edge.py, backend/src/farna/api/routes/pipelines.py, backend/src/farna/core/pipeline_engine/graph_cache.py)"
             - "[x] Snapshots carry a channel tag (none/stable/canary) set on explicit save; the trigger release-channel resolver hook (resolve_channel_binding / resolve_snapshot_for_channel / resolve_snapshot_id_for_trigger) exists and is unit-tested but no trigger fire path calls it, and the trigger write gate rejects release_channel as an unrecognised config_json key, so a trigger cannot bind a channel through the API and the pin-capable types (cron, polling, ongoing, agent_signal) can pin a concrete snapshot_id instead (backend/src/farna/core/release_channels.py, backend/src/farna/db/crud/pipeline_snapshot_versioning.py, backend/src/farna/core/trigger_engine/__init__.py, backend/src/farna/core/trigger_validation.py)"
             - "[x] diff_snapshots surfaces port-signature deltas with impact oracle"
             - "[x] Run recovery and retry are shipped across the run surface: checkpoint/resume replays a failed run from its last checkpoint (pipelines/checkpoint_resume.feature), a terminal run re-runs via POST /api/v1/runs/{run_id}/rerun, and a failed node recovers via POST /api/v1/runs/{run_id}/nodes/{node_id}/recover (run-level details under feat-runs, docs/product-map/pipelines/pipelines.md)"
@@ -11728,6 +11854,17 @@ features:
             - "[x] /variants/compare lists comparison groups in the shared DataTable (name, pipeline, variants, declared checks, selection strategy, runs, degraded checks, actions) with a pipeline select and a name search; it requests the endpoint's 100-row page ceiling and prints a 'Showing N comparisons' count (plus a capped-list notice at 100) because the endpoint returns a bare array with no total, and it surfaces a pipeline-name read failure instead of silently showing ids. A row selects the comparison IN PLACE (the per-node comparison table and output diff viewer render below it) and never navigates to the batch-detail route; the pipeline_id deep link still opens the builder (VariantCompareView.vue, VariantCompareView.spec.ts, variant-compare-groups.spec.ts)"
             - "[x] The comparison builder lets the operator turn degraded checks on for the group (default off) and sends it as the `degraded_checks` field of CreateVariantGroupRequest; the backend persists it and, when on, adds `_degraded_checks: true` to every run's input payload — it does NOT skip or weaken check execution, so the help copy says a pipeline only reacts if its templates read that input. The comparisons table renders a 'degraded' badge (with a tooltip stating the same) only when the returned group has degraded_checks true (VariantGroupBuilder.vue, VariantCompareView.vue, locales/en-US.js, VariantGroupBuilder.spec.ts, VariantCompareView.spec.ts)"
             - "[x] User-visible copy on the variants surface standardises on 'comparison' (table columns, empty state, the inline explainer link to /checks, and the builder title/subtitle) while 'variant group' stays the code and route vocabulary; the declared-check column is labelled 'Declared checks' with a tooltip because variants[].check_definition_ids are declarations the UI builder writes empty, NOT the scores a run received (VariantCompareView.vue, VariantGroupBuilder.vue, locales/en-US.js)"
+    feat-workspaces:
+        description: Workspace management page listing the workspaces a caller can open with admin-only create rename describe visibility and delete guarded by referenced items
+        status: covered
+        behaviours:
+            - "[x] The /workspaces page lists every workspace the caller can open with its owner team and visibility stated as consequences, its pipeline item count and created date, and groups the list with a filter input once more than eight workspaces exist (frontend/src/views/WorkspacesView.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] Organisation admins create, rename and describe workspaces and see the visibility control state its consequences while the team-private option stays disabled and explained as a later phase; non-admin callers see no create edit or delete controls (frontend/src/components/workspaces/WorkspaceFormDialog.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] Deleting a workspace blocked by referencing pipelines shows the blocking count and a link to the pipelines list filtered to that workspace instead of removing the workspace (frontend/src/components/workspaces/WorkspaceDeleteDialog.vue, frontend/src/lib/api/workspaces.ts, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] An admin opening a workspace owned by a team they do not belong to sees an admin view marker, and the empty and error states explain the workspace concept and offer retry and create actions (frontend/src/views/WorkspacesView.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
+        deferrals:
+            - "Phase 1 exposes org-visible workspaces only; team-private workspace creation is unavailable until a later phase (ADR 077 section 12)"
+            - "Item counts issue one pipeline-list request per workspace (N+1) until the workspace API exposes a pipeline count field"
 sidebar_groups:
     pipelines:
         label: PIPELINES

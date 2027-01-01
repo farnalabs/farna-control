@@ -110,6 +110,8 @@ class TestSerializeEdges:
         assert len(result) == 1
         assert result[0]["id"] == str(e1.id)
         assert result[0]["edge_type"] == "normal"
+        assert result[0]["max_iterations"] is None
+        assert result[0]["default_target"] is None
 
     def test_empty_list(self) -> None:
         assert not _serialize_edges([])

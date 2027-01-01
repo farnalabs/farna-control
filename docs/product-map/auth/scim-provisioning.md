@@ -10,7 +10,7 @@ code:
   - backend/src/farna/auth/scim_auth.py
   - backend/src/farna/db/crud/scim.py
   - backend/src/farna/core/scim_managed.py
-  - backend/src/farna/db/migrations/versions/0422_scim_managed_marker.py
+  - backend/src/farna/db/migrations/versions/0423_scim_managed_marker.py
   - backend/src/farna/db/migrations/versions/0387_scim_user_attributes.py
   - backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py
   - backend/src/farna/scim/schema.py
@@ -35,7 +35,7 @@ unit-tests:
   - backend/tests/unit/scim/test_scim_user_attributes.py
   - backend/tests/unit/scim/test_scim_lifecycle.py
   - backend/tests/unit/scim/test_scim_managed_lock.py
-  - backend/tests/unit/db/test_migration_0422_scim_managed_marker.py
+  - backend/tests/unit/db/test_migration_0423_scim_managed_marker.py
   - backend/tests/unit/scim/test_scim_mutation_audit.py
   - backend/tests/unit/scim/test_scim_break_glass.py
   - backend/tests/unit/scim/test_scim_active_real_session.py

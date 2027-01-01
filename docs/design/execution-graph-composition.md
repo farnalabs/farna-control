@@ -13,9 +13,9 @@ Farna Control owns the orchestration layer – the visual, composable pipeline o
 
 ## 2. Current state (what already exists – do not reinvent)
 
-- Graph storage: nodes as JSON on `Pipeline.graph_nodes_json`; edges as a real table `PipelineEdge` (`edge_type ∈ {normal,reject,conditional}`, `condition_expression` JMESPath, `hitl_review_config`).
+- Graph storage: nodes as JSON on `Pipeline.graph_nodes_json`; edges as a real table `PipelineEdge` (`edge_type ∈ {normal,reject,conditional,loop}`, `condition_expression` JMESPath, `hitl_review_config`, and for loop edges `max_iterations` + `default_target`).
 - Execution: LangGraph `StateGraph`, compiled per-snapshot, cached by `(pipeline_id, snapshot_id)`. Fan-out is native (multiple normal edges → parallel superstep). Fan-in is implicit via a state reducer (list concat; `run_context` dict last-write-wins – a known hazard).
-- Routing: conditional edges (JMESPath), reject edges (HITL kickback), LLM routing (`routing_mode="llm"` + `routing_label`), and a `loop` edge type that exists *only* in compiled `graph_json` (not in the API schema – a discrepancy).
+- Routing: conditional edges (JMESPath), reject edges (HITL kickback), LLM routing (`routing_mode="llm"` + `routing_label`), and a `loop` edge type persisted on `PipelineEdge` with `max_iterations` and `default_target` and compiled into `graph_json`.
 - HITL: an **edge gate**, realized as a synthetic `hitl_review_{src}_{tgt}` node at compile time. Separate `manual` node type = human *produces* output.
 - Retry: pipeline-level `retry_policy` (run-level re-dispatch, max 5, jittered backoff - the in-job sleep is configurable via the optional run-level `backoff_schedule: {delay_seconds: 1-300, multiplier?: 1.0-10.0}` key, default 45s × 2.0, code-held 300s cap, +25% jitter; see ADR 028) + transient node-level requeue. **No per-edge retry.** Retries blanket-disabled if any node has `idempotent=false`.
 - Scoping: no per-node tool allow-list. Tool access is inherited from the referenced `Agent` (`connector_type_refs`, `model_backend_id`, `required_environment_capabilities`) + sandbox capability scoping + per-node `env_vars`/`context_files`.
@@ -80,7 +80,7 @@ A node declares a least-privilege contract: `allowed_connectors: [instance-id|ty
 
 | Entity | Change |
 |---|---|
-| `PipelineEdge` | +`source_port`, `target_port`, `edge_type` adds `loop`+`router`, +`retry` JSON, +`on_failure_target` |
+| `PipelineEdge` | +`source_port`, `target_port`, `edge_type` adds `loop`+`router`, +`retry` JSON, +`on_failure_target`, +`max_iterations`, +`default_target` |
 | `PipelineGraphNode` | +`inputs`/`outputs` ports, +`fan_out`, +`retry`, +`capability_scope`, new `node_type: hitl`/`router`/`join` |
 | `Pipeline` | +live edit-version chain; `retry_policy` becomes *default* (nodes override) |
 | `PipelineSnapshot` | already pins everything; diff gains semantic/impact layer |

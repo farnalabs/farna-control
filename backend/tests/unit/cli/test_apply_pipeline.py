@@ -533,6 +533,8 @@ entities:
             target_node_id: {_N1}
             edge_type: normal
             on_failure_target: {_N1}
+            max_iterations: 3
+            default_target: {_N1}
 """
 
 # An explicit ``retry: null`` is the default value but must still route through
@@ -651,6 +653,8 @@ def _graph_payload_with_edge_failure(*, retry_max_attempts: int = 2) -> dict:
                 "edge_type": "normal",
                 "retry": None,
                 "on_failure_target": _N1,
+                "max_iterations": 3,
+                "default_target": _N1,
                 "source_port": "out",
                 "target_port": "in",
             },
@@ -719,6 +723,8 @@ class TestGraphEdgeFailurePolicy:
         declared_edges = config.entities.pipelines[0].graph.edges
         assert any(edge.retry == {"max_attempts": 2, "backoff": 1.0, "on": ["error"]} for edge in declared_edges)
         assert any(edge.on_failure_target == _N1 for edge in declared_edges)
+        assert any(edge.max_iterations == 3 for edge in declared_edges)
+        assert any(edge.default_target == _N1 for edge in declared_edges)
 
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
@@ -772,6 +778,60 @@ class TestGraphEdgeFailurePolicy:
         edges = update.graph_json.edges
         assert any(edge.retry is not None for edge in edges)
         assert any(edge.on_failure_target == _N1 for edge in edges)
+        assert any(edge.max_iterations == 3 for edge in edges)
+        assert any(edge.default_target == _N1 for edge in edges)
+
+    @pytest.mark.parametrize("invalid_max_iterations", [-1, True, "3"])
+    def test_apply_graph_edge_rejects_invalid_max_iterations(self, invalid_max_iterations: object) -> None:
+        from pydantic import ValidationError
+
+        from farna.cli.apply.models import ApplyGraphEdge
+
+        with pytest.raises(ValidationError, match="max_iterations must be a non-negative integer"):
+            ApplyGraphEdge.model_validate(
+                {
+                    "id": _E1,
+                    "source_node_id": _N1,
+                    "target_node_id": _N2,
+                    "edge_type": "loop",
+                    "max_iterations": invalid_max_iterations,
+                    "default_target": _N1,
+                }
+            )
+
+    def test_apply_graph_edge_accepts_loop_fields(self) -> None:
+        from farna.cli.apply.models import ApplyGraphEdge
+
+        edge = ApplyGraphEdge.model_validate(
+            {
+                "id": _E1,
+                "source_node_id": _N1,
+                "target_node_id": _N2,
+                "edge_type": "loop",
+                "max_iterations": 0,
+                "default_target": _N1,
+            }
+        )
+
+        assert edge.max_iterations == 0
+        assert edge.default_target == _N1
+
+    def test_apply_graph_edge_accepts_explicit_null_max_iterations(self) -> None:
+        from farna.cli.apply.models import ApplyGraphEdge
+
+        edge = ApplyGraphEdge.model_validate(
+            {
+                "id": _E1,
+                "source_node_id": _N1,
+                "target_node_id": _N2,
+                "edge_type": "loop",
+                "max_iterations": None,
+                "default_target": _N1,
+            }
+        )
+
+        assert edge.max_iterations is None
+        assert edge.default_target == _N1
 
     def test_explicit_null_retry_validates_and_round_trips(self) -> None:
         """``retry: null`` is validated (no-op) and survives the API contract."""

@@ -79,6 +79,8 @@ class AgentTraceSettingsUpdate(BaseModel):
     project_id: str | None = None
     public_key_ref: str | None = None
     secret_key_ref: str | None = None
+    read_public_key_ref: str | None = None
+    read_secret_key_ref: str | None = None
 
 
 class AgentTraceSettingsResponse(BaseModel):
@@ -88,6 +90,8 @@ class AgentTraceSettingsResponse(BaseModel):
     project_id: str = ""
     has_public_key_ref: bool = False
     has_secret_key_ref: bool = False
+    has_read_public_key_ref: bool = False
+    has_read_secret_key_ref: bool = False
 
     model_config = {"from_attributes": False}
 
@@ -136,6 +140,8 @@ _DEFAULT_AGENT_TRACE_CONFIG: dict[str, Any] = {
     "project_id": "",
     "public_key_ref": "",
     "secret_key_ref": "",
+    "read_public_key_ref": "",
+    "read_secret_key_ref": "",
 }
 
 _DEFAULT_OTEL_CONFIG: dict[str, Any] = {
@@ -181,6 +187,8 @@ def _agent_trace_to_response(trace_config: Any) -> AgentTraceSettingsResponse:
         project_id=str(trace.get("project_id") or ""),
         has_public_key_ref=bool(trace.get("public_key_ref")),
         has_secret_key_ref=bool(trace.get("secret_key_ref")),
+        has_read_public_key_ref=bool(trace.get("read_public_key_ref")),
+        has_read_secret_key_ref=bool(trace.get("read_secret_key_ref")),
     )
 
 
@@ -229,13 +237,24 @@ def _agent_trace_merge_base(existing: Any) -> dict[str, Any]:
         "project_id": str(base.get("project_id") or "").strip(),
         "public_key_ref": str(base.get("public_key_ref") or "").strip(),
         "secret_key_ref": str(base.get("secret_key_ref") or "").strip(),
+        "read_public_key_ref": str(base.get("read_public_key_ref") or "").strip(),
+        "read_secret_key_ref": str(base.get("read_secret_key_ref") or "").strip(),
     }
 
 
 def _agent_trace_supplied_fields(update: AgentTraceSettingsUpdate) -> dict[str, Any]:
     """The normalised fields the caller actually supplied (the atomic nested patch)."""
     supplied_fields: dict[str, Any] = {}
-    for field_name in ("enabled", "provider", "host", "project_id", "public_key_ref", "secret_key_ref"):
+    for field_name in (
+        "enabled",
+        "provider",
+        "host",
+        "project_id",
+        "public_key_ref",
+        "secret_key_ref",
+        "read_public_key_ref",
+        "read_secret_key_ref",
+    ):
         supplied = getattr(update, field_name)
         if supplied is None:
             continue
@@ -267,6 +286,7 @@ async def _validate_enabled_agent_trace(merged: dict[str, Any]) -> None:
         )
     merged["public_key_ref"] = _validate_agent_trace_secret_ref(str(merged["public_key_ref"]), "public_key_ref")
     merged["secret_key_ref"] = _validate_agent_trace_secret_ref(str(merged["secret_key_ref"]), "secret_key_ref")
+    _validate_optional_agent_trace_read_refs(merged)
     try:
         await validate_outbound_url_async(str(merged["host"]))
     except ValueError as exc:
@@ -276,11 +296,19 @@ async def _validate_enabled_agent_trace(merged: dict[str, Any]) -> None:
         ) from None
 
 
+def _validate_optional_agent_trace_read_refs(merged: dict[str, Any]) -> None:
+    """The optional Langfuse read-back refs are vault refs when supplied, never raw secrets."""
+    for field_name in ("read_public_key_ref", "read_secret_key_ref"):
+        if merged.get(field_name):
+            merged[field_name] = _validate_agent_trace_secret_ref(str(merged[field_name]), field_name)
+
+
 def _validate_disabled_agent_trace_refs(merged: dict[str, Any]) -> None:
-    """A disabled block still may not store a raw secret in either ref field."""
+    """A disabled block still may not store a raw secret in any ref field."""
     for field_name in ("public_key_ref", "secret_key_ref"):
         if merged[field_name]:
             merged[field_name] = _validate_agent_trace_secret_ref(str(merged[field_name]), field_name)
+    _validate_optional_agent_trace_read_refs(merged)
 
 
 async def _merge_and_validate_agent_trace_settings(

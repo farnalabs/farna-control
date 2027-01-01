@@ -142,6 +142,8 @@ async def test_load_pipeline_and_edges_serializes_edge_condition() -> None:
         edge_type="conditional",
         hitl_review_config={"label": "Review"},
         condition_expression="value > 0",
+        max_iterations=3,
+        default_target="exit-node",
         created_at=1,
     )
     session = AsyncMock()
@@ -150,6 +152,8 @@ async def test_load_pipeline_and_edges_serializes_edge_condition() -> None:
     assert result_pipeline is pipeline
     assert nodes == [{"id": "node"}]
     assert edges[0]["condition_expression"] == "value > 0"
+    assert edges[0]["max_iterations"] == 3
+    assert edges[0]["default_target"] == "exit-node"
 
 
 def test_snapshot_pure_helpers_cover_defaults_and_conflicts() -> None:

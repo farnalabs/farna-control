@@ -717,6 +717,9 @@ def _live_field_template_content(*, triggers: list[dict[str, object]] | None = N
                 "condition_expression": "status == 'ok'",
                 # FAR-2927: failure policy must survive template materialisation.
                 "retry": {"max_attempts": 2, "backoff": 1.0, "on": ["error"]},
+                # FAR-3651: loop metadata survives and default_target remaps.
+                "max_iterations": 4,
+                "default_target": "router",
             },
             {
                 "source_node_id": "hitl",
@@ -783,6 +786,8 @@ def test_create_from_template_preserves_live_graph_fields(client: TestClient) ->
     conditional = next(edge for edge in edges if edge.edge_type == "conditional")
     assert conditional.condition_expression == "status == 'ok'"
     assert conditional.retry == {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
+    assert conditional.max_iterations == 4
+    assert conditional.default_target == by_type["router"]["id"]
     gated = next(edge for edge in edges if edge.hitl_review_config)
     assert gated.hitl_review_config == {"label": "Approve", "human_only": True}
     # FAR-2927: the compensation target is a node reference and is remapped onto

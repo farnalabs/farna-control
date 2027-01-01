@@ -95,18 +95,31 @@ class _FakeSystemSession(_FakeSession):
         return _EmptyResult()
 
 
-async def test_record_auth_rejection_skips_unauthenticated() -> None:
+async def test_record_auth_rejection_skips_unauthenticated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unauthenticated rejections write no target-org row and use the system audit path."""
+    from farna.core.guardrails import tool_event_ingest
+
+    recorded: list[dict[str, Any]] = []
+
     async def _unexpected(*args: object, **kwargs: object) -> None:
         raise AssertionError("record_auth_rejection must not run without an authenticated org")
 
+    async def _system_audit(**kwargs: Any) -> bool:
+        recorded.append(kwargs)
+        return True
+
+    monkeypatch.setattr(tool_event_ingest, "record_auth_rejection", _unexpected)
+    monkeypatch.setattr(tool_event_ingest, "record_unauthenticated_auth_rejection", _system_audit)
+    run_id = uuid.uuid4()
     result = await _record_tool_event_auth_rejection(
         session=cast(Any, _FailingBeginSession()),
         engine=cast(Any, object()),
-        run_id=uuid.uuid4(),
+        run_id=run_id,
         reason="missing_credential",
         principal_org_id=None,
     )
     assert result is None
+    assert recorded == [{"run_id": run_id, "reason": "missing_credential"}]
 
 
 class _FailingBeginSession:
@@ -236,6 +249,15 @@ def _check():
 
     dep = require_run_scoped_tool_event_credential()
     return dep.dependency
+
+
+def test_dependency_uses_dedicated_tool_event_permission_key() -> None:
+    from farna.api.dependencies import require_run_scoped_tool_event_credential
+
+    dep = require_run_scoped_tool_event_credential()
+    assert dep.permission == "tool_event.ingest"
+    assert dep.permission_kind == "run_scoped"
+    assert dep.min_role == "runner"
 
 
 class _RecordingRejections:

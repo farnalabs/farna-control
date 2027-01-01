@@ -156,7 +156,8 @@ request.
 | ID | Port | Seam | Description |
 | --- | --- | --- | --- |
 | live-parity-runtime | agent_runtime | runtime | Live parity check for the real second runtime binding against its live target. |
-| live-parity-gateway | model_endpoint | gateway | Live parity check for the real second gateway endpoint binding against its live target. |
+| live-parity-gateway-direct-provider-endpoint | model_endpoint | gateway | Live parity check for the real direct-provider endpoint profile binding against its live target. |
+| live-parity-gateway-external-gateway-endpoint | model_endpoint | gateway | Live parity check for the real external gateway endpoint profile binding against its live target. |
 
 ### Negative-control checks
 
@@ -177,7 +178,8 @@ request.
 | Seam | Port | Reference binding | Second binding | Live target | Parity | Canonical diff | Response digest | Conformance kit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | runtime | agent_runtime | contract-reference:agent_runtime (sha256:1c3ff8df48fc03f54562e64e52f3a6fc6ad6af1f38031c32f970d1a09e035a39) | local-process-runtime (sha256:b75393c48761ed50fe02cb68f437dfe8a0d3e07b69e2a3b291f00766528d30b3) | local_process_runtime | matched | empty | sha256:1935d4c1f88ff8be169ac34dfdd5ee2cc199d1764ae1c9d73453be7f6b83e1b7 | passed (sha256:2b405cee2d4b034c6e8fa29e199b08ec722bb60297441fa21de3c9c4bd51494b) |
-| gateway | model_endpoint | contract-reference:model_endpoint (sha256:e14384f4c286d861bdcef1603aab7346e388d22b2594e18826bde7aadcae9495) | loopback-http-model-endpoint (sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a) | loopback_http_model_endpoint | matched | empty | sha256:794b3f1cd4f69dab3e9c1cf57e7f3ae5134a8cae64ab52095b210378c217c524 | passed (sha256:611204a924762174f798eb02d003f2c6707c2e014b4b46264c4f86b09a1bff18) |
+| gateway | model_endpoint | contract-reference:model_endpoint (sha256:e14384f4c286d861bdcef1603aab7346e388d22b2594e18826bde7aadcae9495) | direct-provider-endpoint (sha256:a76434bf80d9cf2bf6bc0119dfd07c5aba153b110708d38a973e3875896a83cd) | loopback_http_model_endpoint | matched | empty | sha256:794b3f1cd4f69dab3e9c1cf57e7f3ae5134a8cae64ab52095b210378c217c524 | passed (sha256:336a8c69ee663bb7424add4d2999c5bd638b5c6e0b9b446897d98a5563269e5d) |
+| gateway | model_endpoint | contract-reference:model_endpoint (sha256:e14384f4c286d861bdcef1603aab7346e388d22b2594e18826bde7aadcae9495) | external-gateway-endpoint (sha256:ecb7a02d374f55a6a2d64df1de69b20e6eab14b3a0d3b0609f8dafbd5abdaecf) | loopback_http_model_endpoint | matched | empty | sha256:794b3f1cd4f69dab3e9c1cf57e7f3ae5134a8cae64ab52095b210378c217c524 | passed (sha256:bad7b9342a350f9bcc0948ec357a27fda1ccfc9887ad6d017ef49a63612ea363) |
 
 Limitations:
 
