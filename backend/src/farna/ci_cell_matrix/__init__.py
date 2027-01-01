@@ -588,24 +588,36 @@ def _live_parity_cell_problems(cell: MatrixCell) -> list[str]:
     return problems
 
 
-def _live_parity_problems(matrix: CellMatrix, definition: MatrixDefinition) -> list[str]:
-    live_cells = matrix.of_class("live_parity")
+def _missing_seam_cells(live_cells: Sequence[MatrixCell]) -> list[str]:
     problems: list[str] = []
-    for cell in live_cells:
-        problems.extend(_live_parity_cell_problems(cell))
     for seam, expected_port in LIVE_PARITY_SEAMS.items():
-        seam_cells = [cell for cell in live_cells if cell.seam == seam and cell.ports == (expected_port,)]
-        if not seam_cells:
+        if not any(cell.seam == seam and cell.ports == (expected_port,) for cell in live_cells):
             problems.append(f"matrix must contain a live parity cell for the {seam} seam")
+    return problems
+
+
+def _entry_matches_cell(cell: MatrixCell, entry: LiveParityEntry) -> bool:
+    return cell.seam == entry.seam and cell.ports == (entry.port,) and cell.binding == entry.binding
+
+
+def _missing_binding_cells(live_cells: Sequence[MatrixCell], definition: MatrixDefinition) -> list[str]:
+    problems: list[str] = []
     for entry in definition.live_parity:
         if entry.seam not in LIVE_PARITY_SEAMS:
             continue
-        expected_binding = entry.binding
-        if expected_binding is None and len(LIVE_PARITY_SEAM_BINDINGS[entry.seam]) > 1:
+        if entry.binding is None and len(LIVE_PARITY_SEAM_BINDINGS[entry.seam]) > 1:
             continue
-        if not any(cell.seam == entry.seam and cell.ports == (entry.port,) and cell.binding == expected_binding for cell in live_cells):
-            label = f" binding {expected_binding!r}" if expected_binding is not None else ""
+        if not any(_entry_matches_cell(cell, entry) for cell in live_cells):
+            label = f" binding {entry.binding!r}" if entry.binding is not None else ""
             problems.append(f"matrix must contain a live parity cell for the {entry.seam} seam{label}")
+    return problems
+
+
+def _live_parity_problems(matrix: CellMatrix, definition: MatrixDefinition) -> list[str]:
+    live_cells = matrix.of_class("live_parity")
+    problems = [problem for cell in live_cells for problem in _live_parity_cell_problems(cell)]
+    problems.extend(_missing_seam_cells(live_cells))
+    problems.extend(_missing_binding_cells(live_cells, definition))
     return problems
 
 
