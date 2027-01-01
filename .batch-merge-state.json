@@ -139,8 +139,8 @@
       "title": "fix(FAR-3831): bound upgrade backup acknowledgement to a 24-hour freshness window"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T19:45:44Z",
+  "updated_at": "2027-01-01T19:45:48Z",
   "version": 1
 }
