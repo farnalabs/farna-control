@@ -15,9 +15,9 @@ as a plugin option (not in a separate config key).
 
 Default off: nothing is added unless the organisation opted into a trace
 destination. When an organisation HAS opted in but a dispatch cannot honour it
-(non-OpenCode harness, malformed existing config, unresolvable vault ref), the
-typed :class:`AgentTraceUnavailableError` surfaces the failure instead of a
-silent no-op.
+(malformed existing config, unresolvable vault ref), the typed
+:class:`AgentTraceUnavailableError` surfaces the failure instead of a silent
+no-op. Nodes that are determinably not an OpenCode harness skip tracing.
 """
 
 from __future__ import annotations
@@ -193,8 +193,9 @@ def node_supports_opencode_trace(node_def: dict[str, Any], sandbox_mode: str) ->
     OpenCode agent, an explicit ``harness``/``agent_harness`` field wins, an
     ``opencode`` command token is determinable, and the known OpenCode sandbox
     templates (the default template or its managed prefixed variant) are
-    treated as the OpenCode runtime. Anything else is not determinable as
-    OpenCode and fails loud.
+    treated as the OpenCode runtime. Anything else returns ``False`` so the
+    caller skips tracing for that node rather than failing an unrelated
+    dispatch (script mode and an explicit non-OpenCode harness included).
     """
     if sandbox_mode == "script":
         return False, "script-mode sandbox nodes have no OpenCode agent harness"

@@ -158,11 +158,19 @@ async def resolve_langfuse_target_for_org(session: AsyncSession, organisation_id
     source for host/project (the same setting the sandbox boot-time trace
     injection uses). An explicitly stored block — enabled or disabled — is
     authoritative and never falls back to process env. The env fallback
-    applies only when no ``agent_trace`` block was ever stored for the org.
+    applies only when no ``agent_trace`` block was ever stored for the org. A
+    settings read failure is logged and falls back to the process environment,
+    never silently treated as configured.
     """
     from farna.db.crud.observability import get_otel_config
 
-    config = await get_otel_config(session, organisation_id)
+    try:
+        config = await get_otel_config(session, organisation_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("trace_refs.org_settings_read_failed", extra={"org_id": str(organisation_id)}, exc_info=True)
+        return resolve_langfuse_target()
     if not isinstance(config, dict):
         config = {}
     if "agent_trace" in config:
@@ -505,9 +513,13 @@ async def record_run_trace_refs(
     Collects candidate streams from the merged node telemetry
     (``agent_stdout`` + ``attempt_key``) and the retained raw-output markers,
     parses the observed OpenCode ``sessionID`` and writes one row per
-    ``(node_id, attempt, provider)``. Unconfigured runs with no observed
-    session id produce no rows (nothing to point at). ANY failure is logged
-    and swallowed — a trace ref can never change a run's outcome.
+    ``(node_id, attempt, provider)``. The destination is the snapshotted
+    ``target`` when one is supplied, otherwise the organisation's stored
+    ``agent_trace`` destination (with the bounded process-env fallback
+    described on :func:`resolve_langfuse_target_for_org`). Unconfigured runs
+    with no observed session id produce no rows (nothing to point at). ANY
+    failure is logged and swallowed — a trace ref can never change a run's
+    outcome.
     """
     try:
         resolved = target if target is not None else await resolve_langfuse_target_for_org(session, organisation_id)

@@ -1158,8 +1158,9 @@ async def _resolve_agent_trace_payload(
     """Resolve an org's opt-in Langfuse trace destination for one dispatch.
 
     Returns ``None`` when tracing is off (the default, or when no org DB context
-    exists to read the setting). When the org HAS enabled a destination but the
-    dispatch cannot honour it — non-OpenCode harness, malformed settings,
+    exists to read the setting), and also when the node is determinably not an
+    OpenCode harness (for example script-mode nodes). When the org HAS enabled a
+    destination but the dispatch cannot honour it — malformed settings,
     unresolvable vault reference — raises the typed AgentTraceUnavailableError
     rather than silently sending nothing.
     """
@@ -1179,6 +1180,13 @@ async def _resolve_agent_trace_payload(
     trace_config = config.get("agent_trace")
     if not isinstance(trace_config, dict) or trace_config.get("enabled") is not True:
         return None
+    supported, reason = node_supports_opencode_trace(node_def, sandbox_mode)
+    if not supported:
+        _log.info(
+            "sandbox_agent.agent_trace.unsupported_node",
+            extra={"node_id": node_id, "reason": reason},
+        )
+        return None
     provider = str(trace_config.get("provider") or "").strip().lower()
     if provider != "langfuse":
         raise AgentTraceUnavailableError(f"agent tracing provider {provider!r} is not supported (only 'langfuse')")
@@ -1186,9 +1194,6 @@ async def _resolve_agent_trace_payload(
     _required_agent_trace_field(trace_config, "project_id")
     public_key_ref = _required_agent_trace_field(trace_config, "public_key_ref")
     secret_key_ref = _required_agent_trace_field(trace_config, "secret_key_ref")
-    supported, reason = node_supports_opencode_trace(node_def, sandbox_mode)
-    if not supported:
-        raise AgentTraceUnavailableError(f"agent tracing is enabled for this organisation but node {node_id!r} cannot be traced: {reason}")
     public_key, secret_key = await _resolve_agent_trace_credentials(session_factory, org_uuid, public_key_ref, secret_key_ref)
     attempt = attempt_number_from_attempt_key(attempt_key)
     tags = build_agent_trace_tags(run_id=run_id, node_id=node_id, attempt=attempt)
