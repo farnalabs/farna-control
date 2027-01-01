@@ -794,6 +794,20 @@ class TestTemplateAgentReferenceHelpers:
         assert len(bundle["pipeline"]["graph_nodes_json"]) == 1
         assert bundle["pipeline"]["graph_nodes_json"][0]["agent_id"] == str(implementer.id)
 
+    async def test_expand_moves_a_pinned_agent_ahead_of_the_template_that_references_it(self, session: AsyncSession) -> None:
+        implementer = _primitive(("agent", "implementer"))
+        template = _template_with_refs(
+            "template-before-agent",
+            [{"id": "n", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}],
+        )
+        expanded, resolutions = await _expand_template_agent_reference_pins(session, ORG_ID, [template, implementer])
+        assert [primitive.slug for primitive in expanded] == ["implementer-base", "implementer", "template-before-agent"]
+        assert set(resolutions) == {("implementer", 1)}
+        bundle = _build_bundle_from_pins(expanded, template_agent_resolutions=resolutions)
+        assert [agent["slug"] for agent in bundle["agents"]] == ["implementer-base", "implementer"]
+        node = bundle["pipeline"]["graph_nodes_json"][0]
+        assert node["agent_id"] == next(agent["id"] for agent in bundle["agents"] if agent["slug"] == "implementer")
+
     def test_bundle_fallback_reuses_pinned_chain_and_dedupes_repeated_refs(self) -> None:
         base = _primitive(("agent", "implementer-base"))
         template_a = _template_with_refs("uses-a", [{"id": "n1", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}])
@@ -868,6 +882,29 @@ class TestTemplateAgentReferenceHelpers:
         assert node["agent_id"] == str(agent_id)
         assert node["agent_version_id"] == str(version_id)
         assert not bundle["agents"]
+
+    def test_bundle_uses_resolved_agent_chain_pins_when_present(self) -> None:
+        from farna.core.library_service.install import _TemplateAgentResolution
+
+        template = _template_with_refs("uses-chain", [{"id": "n", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}])
+        resolutions = {
+            ("implementer", 1): _TemplateAgentResolution(
+                slug="implementer",
+                version_no=1,
+                chain_pins=(_primitive(("agent", "implementer-base")), _primitive(("agent", "implementer"))),
+            )
+        }
+        bundle = _build_bundle_from_pins([template], template_agent_resolutions=resolutions)
+        assert [agent["slug"] for agent in bundle["agents"]] == ["implementer-base", "implementer"]
+        node = bundle["pipeline"]["graph_nodes_json"][0]
+        assert node["agent_id"] == next(agent["id"] for agent in bundle["agents"] if agent["slug"] == "implementer")
+
+    def test_ordered_pins_appends_fallback_when_no_template_pin_is_present(self) -> None:
+        from farna.core.library_service.install import _ordered_pins_with_fallback
+
+        agent = _agent_pin("implementer")
+        fallback = _agent_pin("fallback-agent")
+        assert _ordered_pins_with_fallback([agent], [fallback]) == [agent, fallback]
 
     async def test_expand_refs_reuses_existing_published_harness_version(self, session: AsyncSession) -> None:
         agent = await seed_agent(session, name="Implementer", slug="implementer", kind="harness")

@@ -1608,7 +1608,9 @@ def _expand_resolved_template_pins(
     refs_per_pin: list[list[tuple[str, int]]],
     resolutions: Mapping[tuple[str, int], _TemplateAgentResolution],
 ) -> list[LibraryPrimitive]:
-    inserted_keys = {(p.primitive_type, p.slug, p.version) for p in resolved_pins}
+    pins_by_key = {(p.primitive_type, p.slug, p.version): p for p in resolved_pins}
+    emitted_keys: set[tuple[Any, ...]] = set()
+    emitted_pin_ids: set[int] = set()
     expanded: list[LibraryPrimitive] = []
     for pin, refs in zip(resolved_pins, refs_per_pin, strict=True):
         for ref in refs:
@@ -1617,11 +1619,16 @@ def _expand_resolved_template_pins(
                 continue
             for chain_pin in resolution.chain_pins:
                 key = (chain_pin.primitive_type, chain_pin.slug, chain_pin.version)
-                if key in inserted_keys:
+                if key in emitted_keys:
                     continue
-                expanded.append(chain_pin)
-                inserted_keys.add(key)
+                candidate = pins_by_key.get(key, chain_pin)
+                expanded.append(candidate)
+                emitted_keys.add(key)
+                emitted_pin_ids.add(id(candidate))
+        if id(pin) in emitted_pin_ids:
+            continue
         expanded.append(pin)
+        emitted_keys.add((pin.primitive_type, pin.slug, pin.version))
     return expanded
 
 
