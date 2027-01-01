@@ -50,6 +50,7 @@ def _make_pipeline() -> MagicMock:
     p.owner_team_id = None
     p.folder_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
@@ -175,7 +176,7 @@ def test_create_pipeline_persists_retry_policy(client: TestClient) -> None:
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Pipeline", "retry_policy": {"on": ["stall"], "max_retries": 2}},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "retry_policy": {"on": ["stall"], "max_retries": 2}},
         )
 
     assert resp.status_code == 201
@@ -218,7 +219,7 @@ def test_create_pipeline_accepts_empty_retry_policy(client: TestClient) -> None:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Pipeline", "retry_policy": {}})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "retry_policy": {}})
 
     assert resp.status_code == 201
     assert not resp.json()["retry_policy"]
@@ -236,6 +237,7 @@ def test_create_pipeline_accepts_all_valid_events(client: TestClient) -> None:
         resp = client.post(
             "/api/v1/pipelines",
             json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "name": "Pipeline",
                 "retry_policy": {"on": ["stall", "timeout", "failure", "check_failed"], "max_retries": 5},
             },
@@ -345,7 +347,7 @@ def test_create_pipeline_accepts_backoff_schedule(client: TestClient) -> None:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Pipeline", "retry_policy": _SCHEDULE_OK})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "retry_policy": _SCHEDULE_OK})
 
     assert resp.status_code == 201
     assert resp.json()["retry_policy"] == _SCHEDULE_OK
@@ -434,7 +436,7 @@ def test_create_pipeline_accepts_legacy_backoff_alongside_new_validation(client:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Pipeline", "retry_policy": legacy})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "retry_policy": legacy})
 
     assert resp.status_code == 201
 

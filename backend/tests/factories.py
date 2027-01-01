@@ -4,7 +4,7 @@ import uuid
 
 import factory
 
-from farna.db.models import Account, Organisation, Pipeline, PipelineSnapshot, Run
+from farna.db.models import Account, Organisation, Pipeline, PipelineSnapshot, Run, Workspace
 
 
 class OrganisationFactory(factory.alchemy.SQLAlchemyModelFactory):
@@ -31,6 +31,17 @@ class AccountFactory(factory.alchemy.SQLAlchemyModelFactory):
     active = True
 
 
+class WorkspaceFactory(factory.alchemy.SQLAlchemyModelFactory):
+    class Meta:
+        model = Workspace
+        sqlalchemy_session_persistence = "flush"
+
+    id = factory.LazyFunction(uuid.uuid4)
+    name = factory.Sequence(lambda n: f"Workspace {n}")
+    organisation = factory.SubFactory(OrganisationFactory)
+    visibility = "org"
+
+
 class PipelineFactory(factory.alchemy.SQLAlchemyModelFactory):
     class Meta:
         model = Pipeline
@@ -40,6 +51,7 @@ class PipelineFactory(factory.alchemy.SQLAlchemyModelFactory):
     name = factory.Sequence(lambda n: f"Pipeline {n}")
     creator = factory.SubFactory(AccountFactory)
     organisation = factory.SubFactory(OrganisationFactory)
+    workspace = factory.SubFactory(WorkspaceFactory, organisation=factory.SelfAttribute("..organisation"))
     visibility = "org"
     run_context_defaults = factory.LazyFunction(dict)
 

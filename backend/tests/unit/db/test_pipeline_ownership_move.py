@@ -103,6 +103,7 @@ def _pipeline(session: AsyncSession, org: uuid.UUID, owner_team_id: uuid.UUID | 
         account_id=uuid.uuid4(),
         visibility="org" if owner_team_id is None else "team",
         owner_team_id=owner_team_id,
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     return pipeline

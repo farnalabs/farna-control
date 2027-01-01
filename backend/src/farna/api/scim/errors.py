@@ -41,7 +41,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
 
 from farna.api.models.problem import ProblemException
-from farna.scim.schema import ERROR_SCHEMA_URN, SCIM_PATH_PREFIX
+from farna.scim.schema import ERROR_SCHEMA_URN
 
 _log = logging.getLogger(__name__)
 
@@ -76,8 +76,14 @@ _LOCATION_PREFIXES = frozenset({"body", "query", "path"})
 
 
 def is_scim_path(path: str) -> bool:
-    """Whether *path* belongs to the ``/scim/v2`` surface."""
-    return path == SCIM_PATH_PREFIX or path.startswith(f"{SCIM_PATH_PREFIX}/")
+    """Whether *path* belongs to the ``/scim`` surface (bare root, slash, or v2).
+
+    The shipped front doors proxy both ``/scim`` and ``/scim/`` to the backend
+    (AC12: no ``/scim`` response may be ``text/html``), so the whole first
+    path segment is the SCIM surface: ``/scim`` and ``/scim/...`` render a SCIM
+    error envelope, never a Problem Details body.
+    """
+    return path == "/scim" or path.startswith("/scim/")
 
 
 class ScimJSONResponse(JSONResponse):

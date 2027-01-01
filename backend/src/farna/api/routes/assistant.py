@@ -58,12 +58,13 @@ from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import ASSISTANT_USE_PERMISSION
 from farna.auth.secret_storage import decode_stored_secret_scoped
 from farna.core.assistant.config_service import AssistantConfigService
+from farna.core.assistant.context_source_service import AssistantContextSourceService
+from farna.core.assistant.page_context import AssistantPageContext, build_page_context_section
 from farna.core.assistant.skill_loader import SkillLoader
 from farna.core.audit_coverage import audited
 from farna.core.feature_flags import (
     ASSISTANT_CAPABILITY_CHAT,
     ASSISTANT_CAPABILITY_EDIT,
-    ASSISTANT_CAPABILITY_UI_READ,
     ASSISTANT_FLAG_NAME,
     PlanContext,
     assistant_capabilities_for_plan,
@@ -211,6 +212,13 @@ class RenameSessionRequest(BaseModel):
 
 
 class AppendMessageRequest(BaseModel):
+    """Persist one transcript message without invoking the assistant.
+
+    This is a storage-only endpoint used to backfill/import transcript rows.
+    Product chat turns are sent to ``POST /sessions/{id}/stream``, which accepts
+    the ``page_context`` field; ``page_context`` is not part of this request.
+    """
+
     role: str = Field(..., pattern=r"^(user|assistant|tool_use|tool_result|summary)$")
     content: str | None = None
     tool_calls_json: dict[str, Any] | None = None
@@ -231,7 +239,7 @@ class StreamRequest(BaseModel):
     )
     api_key: str | None = Field(None, description="Optional API key override. Auto-resolved from model backends if omitted.")
     mcp_api_key: str | None = Field(None, description="MCP API key for tool execution.")
-    page_context: str | None = Field(None, description="Current page context for Assistant's context-awareness.")
+    page_context: AssistantPageContext | None = Field(None, description="Typed, bounded page context for Assistant's context-awareness.")
     system_prompt: str | None = Field(None, description="System prompt override.")
 
 
@@ -584,18 +592,39 @@ def _build_stream_backend(req: StreamRequest, api_key: str) -> tuple[ModelBacken
         return None, f"Failed to initialize backend: {exc}"
 
 
+async def _load_stream_context_sources(ctx: _StreamContext) -> dict[str, str]:
+    service = AssistantContextSourceService(ctx.db_session)
+    try:
+        async with ctx.db_session.begin_nested():
+            effective = await service.get_effective_config(ctx.principal.organisation_id, ctx.principal.account_id)
+    except Exception:
+        logger.exception("Failed to load context source config for org %s", ctx.principal.organisation_id)
+        return {}
+    return effective.context_sources
+
+
 async def _build_stream_system_prompt(ctx: _StreamContext) -> str:
-    # FAR-3443: below the ui_read capability tier the page context is ignored
-    # server-side (never sent to the model), not merely hidden in the UI.
-    page_context = ctx.req.page_context if ASSISTANT_CAPABILITY_UI_READ in ctx.capabilities else None
     async with ctx.db_session.begin():
         await set_rls_org(ctx.db_session, ctx.principal.organisation_id)
+        await set_rls_user_context(ctx.db_session, ctx.principal.account_id, ctx.principal.org_role)
+        ctx_sources = await _load_stream_context_sources(ctx)
+        page_context_mode = ctx_sources.get("page_context", "off")
+        page_context = None
+        if page_context_mode == "always_on":
+            page_context = await build_page_context_section(
+                ctx.req.page_context,
+                capabilities=ctx.capabilities,
+                session=ctx.db_session,
+                organisation_id=ctx.principal.organisation_id,
+                context_source_mode=page_context_mode,
+            )
         skill_loader = SkillLoader(ctx.db_session)
         return await skill_loader.build_system_prompt(
             org_id=ctx.principal.organisation_id,
             user_id=ctx.principal.account_id,
             page_context=page_context,
             system_prompt_override=ctx.req.system_prompt,
+            ctx_sources=ctx_sources,
         )
 
 
@@ -1255,6 +1284,11 @@ async def append_message(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[TenantPrincipal, Depends(get_current_tenant_user)],
 ) -> AssistantMessageResponse:
+    """Persist a transcript message only; it does not run a model turn.
+
+    Chat messages use ``POST /sessions/{id}/stream``, the only endpoint that
+    accepts and processes ``page_context``.
+    """
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

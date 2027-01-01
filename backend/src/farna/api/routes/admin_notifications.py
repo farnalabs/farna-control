@@ -30,6 +30,7 @@ from farna.auth.secret_storage import decode_stored_secret_scoped
 from farna.core.audit_coverage import audited
 from farna.core.notifier import (
     EVENT_AUDIT_CHAIN_LAPSE,
+    EVENT_AUTONOMY_DEMOTED,
     EVENT_BUDGET_EXCEEDED,
     EVENT_CAPACITY_BACKPRESSURE,
     EVENT_CAPACITY_RECOVERED,
@@ -44,6 +45,7 @@ from farna.core.notifier import (
     EVENT_QUEUE_PRESSURE_NOTICE,
     EVENT_QUEUE_PRESSURE_WARNING,
     EVENT_RUN_STALLED,
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE,
     EVENT_TRIGGER_DEACTIVATED,
     EVENT_TRIGGER_STREAK_ALERT,
     NOTIFIER_USER_AGENT,
@@ -101,6 +103,11 @@ AVAILABLE_EVENTS = [
     EVENT_PIPELINE_DECAY,
     EVENT_PIPELINE_DECAY_RECOVERED,
     EVENT_AUDIT_CHAIN_LAPSE,
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE,
+    # ADR 062 S3 — an evidence rule tripped and the pipeline's
+    # earned autonomy was automatically lowered one step. Webhook-subscribable;
+    # the in-app notification targets the reliability owner when assigned.
+    EVENT_AUTONOMY_DEMOTED,
 ]
 
 

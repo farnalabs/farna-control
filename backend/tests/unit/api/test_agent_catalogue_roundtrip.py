@@ -87,6 +87,7 @@ async def seeded_db(engine: AsyncEngine) -> None:
                 account_id=_ACCOUNT_ID,
                 name="Catalogue Pipeline",
                 graph_nodes_json=[],
+                workspace_id=uuid.uuid4(),
             )
         )
         await session.commit()

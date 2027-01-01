@@ -34,12 +34,14 @@ _SEED_CODE_REVIEW = "code-review"
 _SEED_COMMENT_GENERATOR = "comment-generator"
 _SEED_COUNCIL_MEDIATOR = "council-mediator"
 _SEED_DECISION_AGENT = "decision-agent"
+_SEED_FIXER = "fixer"
 _SEED_FIXER_BASE = "fixer-base"
 _SEED_HARNESS_GUIDANCE = "harness-guidance"
 _SEED_HARNESS_LAUNCH_COMMAND = "opencode run --model {{ model }}"
 _SEED_HARNESS_OPENCODEV1 = "harness:opencodev1"
 _SEED_HARNESS_ROLE = "harness-role"
 _SEED_HITL_GATE = "hitl-gate"
+_SEED_IMPLEMENTER = "implementer"
 _SEED_IMPLEMENTER_BASE = "implementer-base"
 _SEED_ISSUE_TRIAGE_AGENT = "issue-triage-agent"
 _SEED_LICENSE_CHECKER_AGENT = "license-checker-agent"
@@ -54,6 +56,7 @@ _SEED_RELEASE_NOTES = "release-notes"
 _SEED_RELEASE_NOTES_AGENT = "release-notes-agent"
 _SEED_RELEASE_NOTES_WRITER = "release-notes-writer"
 _SEED_REMEDIATION_AGENT = "remediation-agent"
+_SEED_REVIEWER = "reviewer"
 _SEED_REVIEWER_BASE = "reviewer-base"
 _SEED_RUNBOOK_MATCHER = "runbook-matcher"
 _SEED_SEVERITY_CLASSIFIER = "severity-classifier"
@@ -382,6 +385,13 @@ _VUE_TYPESCRIPT_STACK_PRESET_BODY = (
     "- A successful build or dev server does not prove type-checking or tests pass; run the project's own type-check and test commands.\n"
     "- Follow the component, styling and text conventions found in the existing code and configuration rather than assuming a framework version or file layout.\n"
 )
+_GENERIC_DISCOVERY_GUIDANCE_SLUG = "generic-check-discovery-guidance"
+_GENERIC_DISCOVERY_GUIDANCE_BODY = (
+    "Repository discovery guidance:\n"
+    "- Before running or recommending a check, inspect the repository's own configuration, package scripts, CI workflows and documentation for its test, lint, type-check and format commands and conventions, and use the commands it defines.\n"
+    "- Use the repository's configured toolchain, package manager and pinned versions; a different interpreter or tool version measures a different result.\n"
+    "- When the repository defines no check commands, choose the commands its language and tooling imply instead of assuming a framework.\n"
+)
 _MIGRATION_SAFETY_GUIDANCE_BODY = (
     "Migration safety guidance (read when touching migrations):\n"
     "- Keep a schema change compatible with the code running before and after it, because a rolling deploy runs both versions during the transition.\n"
@@ -416,6 +426,14 @@ def _vue_typescript_stack_preset() -> dict[str, Any]:
         "vue-typescript-stack-preset",
         "TypeScript and Vue Stack Preset",
         _VUE_TYPESCRIPT_STACK_PRESET_BODY,
+    )
+
+
+def _generic_discovery_guidance() -> dict[str, Any]:
+    return _guidance_snippet(
+        _GENERIC_DISCOVERY_GUIDANCE_SLUG,
+        "Generic Check Discovery Guidance",
+        _GENERIC_DISCOVERY_GUIDANCE_BODY,
     )
 
 
@@ -924,6 +942,91 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             snippets=[_vue_typescript_stack_preset()],
         ),
         tags=["agent", "harness", "specialization", "vue", "typescript", "fixer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BB",
+        primitive_type="agent",
+        name="Implementer",
+        slug=_SEED_IMPLEMENTER,
+        description=(
+            "Stack-independent generic default executable Implementer for any repository. Extends implementer-base v1 and adds only "
+            "discover-first guidance to inspect the repository's own project configuration, package scripts, CI and docs "
+            "for its real check commands and conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_IMPLEMENTER,
+            base_slug=_SEED_IMPLEMENTER_BASE,
+            prompt_template="You are the Implementer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "implementer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BC",
+        primitive_type="agent",
+        name="Reviewer",
+        slug=_SEED_REVIEWER,
+        description=(
+            "Stack-independent generic default executable Reviewer for any repository. Extends reviewer-base v1, keeps the inherited "
+            "read-only permissions and reviewer verdict contract, and adds only discover-first guidance to inspect the "
+            "repository's own project configuration, package scripts, CI and docs for its real check commands and "
+            "conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_REVIEWER,
+            base_slug=_SEED_REVIEWER_BASE,
+            prompt_template="You are the Reviewer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "deny",
+                "edit": "deny",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "deny",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "reviewer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BD",
+        primitive_type="agent",
+        name="Fixer",
+        slug=_SEED_FIXER,
+        description=(
+            "Stack-independent generic default executable Fixer for any repository. Extends fixer-base v1 and adds only discover-first "
+            "guidance to inspect the repository's own project configuration, package scripts, CI and docs for its real "
+            "check commands and conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_FIXER,
+            base_slug=_SEED_FIXER_BASE,
+            prompt_template="You are the Fixer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "fixer"],
     ),
     # -----------------------------------------------------------------------
     # Simplest Workflow primitives (agent + workflow)
@@ -2916,6 +3019,328 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
             },
             tags=list(onboarding_find_fix.FIND_FIX_COLLECTION["tags"]),
+        ),
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# FAR-3777: Starter Factory collection and generic recipes
+#
+# The default starter package is the generic-role Starter Factory: the three
+# non-executable role blueprints, the three stack-independent executable roles
+# that extend them, and the shared role/work/evidence/safety/verdict snippets
+# they carry. Optional stack specializations stay separate catalogue
+# primitives. The three recipe templates bind the generic roles by slug and
+# version; the installer resolves each reference to an already-installed org
+# agent version or materialises the role chain (parent before child) on a fresh
+# organisation. Connector requirements are declared on the recipes, never on
+# the collection, and installation never requires a connector.
+# ---------------------------------------------------------------------------
+_STARTER_FACTORY_COLLECTION_SLUG = "starter-factory"
+_STARTER_FACTORY_COLLECTION_NAME = "Starter Factory"
+_STARTER_FACTORY_TAG = "starter-factory"
+_STARTER_ISSUE_TO_PR_SLUG = "starter-issue-to-pr-pipeline"
+_STARTER_ISSUE_TO_PR_NAME = "Starter Issue to Pull Request"
+_STARTER_PR_REVIEW_SLUG = "starter-pr-review-pipeline"
+_STARTER_PR_REVIEW_NAME = "Starter Pull Request Review"
+_STARTER_FIX_CI_SLUG = "starter-fix-ci-pipeline"
+_STARTER_FIX_CI_NAME = "Starter Fix CI"
+_STARTER_NODE_IMPLEMENT = "implement-change"
+_STARTER_NODE_REVIEW = "review-change"
+_STARTER_NODE_FIX = "fix-review-findings"
+_STARTER_NODE_APPROVE = "approve-change"
+_STARTER_NODE_FIX_CI = "fix-ci-failure"
+_STARTER_FACTORY_SHARED_SNIPPETS: tuple[str, ...] = (
+    "agent-work-contract",
+    "agent-evidence-honesty",
+    "agent-scope-discipline",
+    "agent-stop-safety",
+    "implementer-role",
+    "reviewer-role",
+    "fixer-role",
+    "reviewer-verdict-contract",
+    "generic-check-discovery-guidance",
+)
+_STARTER_FACTORY_COLLECTION_DESCRIPTION = (
+    "Install the generic Starter Factory roles: the non-executable implementer-base, reviewer-base and fixer-base "
+    "blueprints, and the stack-independent executable implementer, reviewer and fixer roles that extend them. The "
+    "roles share only the role, work, evidence, scope, safety, reviewer-verdict and discover-first check guidance "
+    "contracts. Stack specializations "
+    "remain separate optional catalogue primitives and are not installed here. A ready Starter recipe template binds "
+    "these roles; the collection needs no connector to install."
+)
+_STARTER_ISSUE_TO_PR_DESCRIPTION = (
+    "Turn an issue or task into a reviewed change with the generic Starter Factory roles. The generic Implementer "
+    "proposes the change, the generic Reviewer returns a structured verdict, request-changes findings loop through the "
+    "generic Fixer, and an approval gate records the human decision. Installs with a model backend; a GitHub connector "
+    "is declared for reading the repository and publishing the change but is not required to install the recipe. This "
+    "is a working configured starter recipe."
+)
+_STARTER_PR_REVIEW_DESCRIPTION = (
+    "Review a change with the generic Starter Factory Reviewer and return the structured verdict from the shared "
+    "reviewer verdict contract. Installs with a model backend; a GitHub connector is declared for reading pull requests "
+    "and posting the review but is not required to install the recipe. This is a working configured starter recipe."
+)
+_STARTER_FIX_CI_DESCRIPTION = (
+    "Diagnose a failing CI check with the generic Starter Factory Fixer and apply the smallest safe fix. Installs with a model backend; a GitHub connector is declared for reading the failure and pushing the fix but is not required to install the recipe. This is a working configured starter recipe."
+)
+_STARTER_RECIPE_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": "Run input for the recipe. Supply the task, review, change or failure details the entry node reads as {{ input }}.",
+    "properties": {
+        "task": {"type": "string"},
+        "repository": {"type": "string"},
+        "ref": {"type": "string"},
+        "diff": {"type": "string"},
+        "failure_output": {"type": "string"},
+    },
+    "additionalProperties": True,
+}
+_STARTER_GITHUB_RW_REQUIREMENT = {
+    "connector_type_id": "github",
+    "description": "GitHub token for reading the repository and publishing the change",
+    "capabilities": ["read", "write", "code_review"],
+}
+_STARTER_GITHUB_REVIEW_REQUIREMENT = {
+    "connector_type_id": "github",
+    "description": "GitHub token for reading a pull request and posting the review",
+    "capabilities": ["read", "code_review"],
+}
+_STARTER_GITHUB_CI_REQUIREMENT = {
+    "connector_type_id": "github",
+    "description": "GitHub token for reading the CI failure and pushing the fix",
+    "capabilities": ["read", "write", "code_review"],
+}
+
+
+def _starter_sandbox_node(
+    node_id: str,
+    *,
+    label: str,
+    agent_slug: str,
+    position: dict[str, int],
+    prompt: str,
+    read_only: bool | None = None,
+    input_schema_json: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    node: dict[str, Any] = {
+        "id": node_id,
+        "node_type": "sandbox_agent",
+        "agent_slug": agent_slug,
+        "agent_version": 1,
+        "label": label,
+        "position": position,
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_prompt": prompt,
+        "agent_commands": [_SEED_HARNESS_LAUNCH_COMMAND],
+        "timeout_seconds": 1200,
+        "model_class": "builder",
+    }
+    if read_only is not None:
+        node["read_only"] = read_only
+    if input_schema_json is not None:
+        node["input_schema_json"] = input_schema_json
+    return node
+
+
+def _starter_issue_to_pr_pipeline() -> dict[str, Any]:
+    return {
+        "name": _STARTER_ISSUE_TO_PR_NAME,
+        "description": _STARTER_ISSUE_TO_PR_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": ["pipeline_template", _STARTER_FACTORY_TAG, "starter", "issue-to-pr", "code-generation", "generic"],
+        "agents": [],
+        "graph_nodes": [
+            _starter_sandbox_node(
+                _STARTER_NODE_IMPLEMENT,
+                label="Implement Change",
+                agent_slug=_SEED_IMPLEMENTER,
+                position={"x": 50, "y": 100},
+                prompt=("Implement the requested change using the inherited Implementer role contract. Read the relevant files first, make the smallest complete change, run the repository's own checks, and report what changed and what you observed.\n\nTask:\n{{ input }}"),
+                input_schema_json=_STARTER_RECIPE_INPUT_SCHEMA,
+            ),
+            _starter_sandbox_node(
+                _STARTER_NODE_REVIEW,
+                label="Review Change",
+                agent_slug=_SEED_REVIEWER,
+                position={"x": 350, "y": 100},
+                prompt=("Review the implemented change and return the structured verdict from the reviewer verdict contract: decision APPROVE or REQUEST_CHANGES, summary, and findings with file, line and comment. Read-only: do not edit the code.\n\nChange under review:\n{{ input }}"),
+                read_only=True,
+            ),
+            _starter_sandbox_node(
+                _STARTER_NODE_FIX,
+                label="Fix Review Findings",
+                agent_slug=_SEED_FIXER,
+                position={"x": 650, "y": 220},
+                prompt=("Address the blocking findings from the review. Fix the root cause, keep unrelated code unchanged, re-run the relevant checks and report the exact result.\n\nReview findings:\n{{ input }}"),
+            ),
+            {
+                "id": _STARTER_NODE_APPROVE,
+                "node_type": "hitl",
+                "label": "Approve Change",
+                "position": {"x": 950, "y": 100},
+                "hitl_config": {
+                    "label": "Approve Change",
+                    "description": "Human approval gate before the reviewed change is accepted; approve or reject the reviewed change.",
+                    "human_only": True,
+                    "claim_expiry_minutes": 60,
+                },
+            },
+        ],
+        "edges": [
+            {"source_node_id": _STARTER_NODE_IMPLEMENT, "target_node_id": _STARTER_NODE_REVIEW, "edge_type": "normal"},
+            {
+                "source_node_id": _STARTER_NODE_REVIEW,
+                "target_node_id": _STARTER_NODE_FIX,
+                "edge_type": "conditional",
+                "condition_expression": "artifacts[-1].output.output_json.decision == 'REQUEST_CHANGES'",
+            },
+            {"source_node_id": _STARTER_NODE_REVIEW, "target_node_id": _STARTER_NODE_APPROVE, "edge_type": "normal"},
+            {"source_node_id": _STARTER_NODE_FIX, "target_node_id": _STARTER_NODE_REVIEW, "edge_type": "normal"},
+        ],
+        "connector_type_refs": ["github"],
+        "connector_requirements": [_STARTER_GITHUB_RW_REQUIREMENT],
+        "schema_refs": [],
+        "category": _SEED_CODE_GENERATION,
+    }
+
+
+def _starter_pr_review_pipeline() -> dict[str, Any]:
+    return {
+        "name": _STARTER_PR_REVIEW_NAME,
+        "description": _STARTER_PR_REVIEW_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": ["pipeline_template", _STARTER_FACTORY_TAG, "starter", "review", "code-review", "generic"],
+        "agents": [],
+        "graph_nodes": [
+            _starter_sandbox_node(
+                _STARTER_NODE_REVIEW,
+                label="Review Change",
+                agent_slug=_SEED_REVIEWER,
+                position={"x": 50, "y": 100},
+                prompt=("Review the supplied pull request change and return the structured verdict from the reviewer verdict contract: decision APPROVE or REQUEST_CHANGES, summary, and findings with file, line and comment. Read-only: do not edit the code.\n\nChange under review:\n{{ input }}"),
+                read_only=True,
+                input_schema_json=_STARTER_RECIPE_INPUT_SCHEMA,
+            ),
+        ],
+        "edges": [],
+        "connector_type_refs": ["github"],
+        "connector_requirements": [_STARTER_GITHUB_REVIEW_REQUIREMENT],
+        "schema_refs": [],
+        "category": _SEED_CODE_REVIEW,
+    }
+
+
+def _starter_fix_ci_pipeline() -> dict[str, Any]:
+    return {
+        "name": _STARTER_FIX_CI_NAME,
+        "description": _STARTER_FIX_CI_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": ["pipeline_template", _STARTER_FACTORY_TAG, "starter", "ci-fix", "generic"],
+        "agents": [],
+        "graph_nodes": [
+            _starter_sandbox_node(
+                _STARTER_NODE_FIX_CI,
+                label="Fix CI Failure",
+                agent_slug=_SEED_FIXER,
+                position={"x": 50, "y": 100},
+                prompt=(
+                    "Diagnose the failing CI check from the supplied failure output using the inherited Fixer role "
+                    "contract. Fix the root cause, preserve behaviour outside the failure, re-run the failing check and "
+                    "report the exact result or explain why it cannot be fixed safely.\n\nFailure details:\n{{ input }}"
+                ),
+                input_schema_json=_STARTER_RECIPE_INPUT_SCHEMA,
+            ),
+        ],
+        "edges": [],
+        "connector_type_refs": ["github"],
+        "connector_requirements": [_STARTER_GITHUB_CI_REQUIREMENT],
+        "schema_refs": [],
+        "category": "ci-fix",
+    }
+
+
+def _starter_factory_collection_content() -> dict[str, Any]:
+    return {
+        "name": _STARTER_FACTORY_COLLECTION_NAME,
+        "description": _STARTER_FACTORY_COLLECTION_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": ["library_collection", _STARTER_FACTORY_TAG, "starter", "generic", "implementer", "reviewer", "fixer"],
+        "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
+        "manifest_pins": [
+            {"slug": _SEED_IMPLEMENTER_BASE, "version": "1.0"},
+            {"slug": _SEED_REVIEWER_BASE, "version": "1.0"},
+            {"slug": _SEED_FIXER_BASE, "version": "1.0"},
+            {"slug": _SEED_IMPLEMENTER, "version": "1.0"},
+            {"slug": _SEED_REVIEWER, "version": "1.0"},
+            {"slug": _SEED_FIXER, "version": "1.0"},
+        ],
+        "base_blueprints": [
+            {"slug": _SEED_IMPLEMENTER_BASE, "version": 1, "executable": False},
+            {"slug": _SEED_REVIEWER_BASE, "version": 1, "executable": False},
+            {"slug": _SEED_FIXER_BASE, "version": 1, "executable": False},
+        ],
+        "roles": [
+            {"slug": _SEED_IMPLEMENTER, "version": 1, "extends": {"agent": _SEED_IMPLEMENTER_BASE, "version": 1}},
+            {"slug": _SEED_REVIEWER, "version": 1, "extends": {"agent": _SEED_REVIEWER_BASE, "version": 1}},
+            {"slug": _SEED_FIXER, "version": 1, "extends": {"agent": _SEED_FIXER_BASE, "version": 1}},
+        ],
+        "recipes": [
+            {"slug": _STARTER_ISSUE_TO_PR_SLUG, "version": 1},
+            {"slug": _STARTER_PR_REVIEW_SLUG, "version": 1},
+            {"slug": _STARTER_FIX_CI_SLUG, "version": 1},
+        ],
+        "shared_snippets": list(_STARTER_FACTORY_SHARED_SNIPPETS),
+        "stack_specializations": "Optional separate catalogue primitives; not installed by this collection.",
+        "prerequisites": [
+            {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+        ],
+    }
+
+
+_STARTER_ISSUE_TO_PR_PIPELINE = _starter_issue_to_pr_pipeline()
+_STARTER_PR_REVIEW_PIPELINE = _starter_pr_review_pipeline()
+_STARTER_FIX_CI_PIPELINE = _starter_fix_ci_pipeline()
+_STARTER_FACTORY_COLLECTION = _starter_factory_collection_content()
+
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000130",
+            primitive_type="pipeline_template",
+            name=_STARTER_ISSUE_TO_PR_NAME,
+            slug=_STARTER_ISSUE_TO_PR_SLUG,
+            description=_STARTER_ISSUE_TO_PR_DESCRIPTION,
+            content_json=_STARTER_ISSUE_TO_PR_PIPELINE,
+            tags=list(_STARTER_ISSUE_TO_PR_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000131",
+            primitive_type="pipeline_template",
+            name=_STARTER_PR_REVIEW_NAME,
+            slug=_STARTER_PR_REVIEW_SLUG,
+            description=_STARTER_PR_REVIEW_DESCRIPTION,
+            content_json=_STARTER_PR_REVIEW_PIPELINE,
+            tags=list(_STARTER_PR_REVIEW_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000132",
+            primitive_type="pipeline_template",
+            name=_STARTER_FIX_CI_NAME,
+            slug=_STARTER_FIX_CI_SLUG,
+            description=_STARTER_FIX_CI_DESCRIPTION,
+            content_json=_STARTER_FIX_CI_PIPELINE,
+            tags=list(_STARTER_FIX_CI_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000133",
+            primitive_type="library_collection",
+            name=_STARTER_FACTORY_COLLECTION_NAME,
+            slug=_STARTER_FACTORY_COLLECTION_SLUG,
+            description=_STARTER_FACTORY_COLLECTION_DESCRIPTION,
+            content_json=_STARTER_FACTORY_COLLECTION,
+            tags=list(_STARTER_FACTORY_COLLECTION["tags"]),
         ),
     ]
 )

@@ -37,7 +37,7 @@ def validate_runner_docker_persistence(provider_type: str, persistence_policy: s
     ``retained``/``cache`` policies are rejected before any write.
     """
     if provider_type.strip().lower() == "runner_docker" and persistence_policy != "ephemeral":
-        raise ValueError(f"The Bundled Runner (runner_docker) locks persistence_policy to 'ephemeral' (got '{persistence_policy}'); retained/cache workspaces are not supported.")
+        raise ValueError(f"The Bundled Runner (runner_docker) locks persistence_policy to 'ephemeral' (got '{persistence_policy}'); retained/cache sandboxes are not supported.")
 
 
 def validate_profile_workspace_network(config_json: dict[str, Any] | None) -> None:

@@ -19,6 +19,7 @@ _BOOT_SEED_TABLES = {
     "environment_profiles",
     "org_memberships",
     "organisations",
+    "workspaces",
 }
 
 

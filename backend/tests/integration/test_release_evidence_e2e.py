@@ -59,6 +59,7 @@ from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
+from farna.db.models.workspace import Workspace
 
 pytestmark = pytest.mark.integration
 
@@ -116,7 +117,7 @@ async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
             ]
         )
         await session.flush()
-        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Release Pipeline", account_id=account_id))
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Release Pipeline", account_id=account_id, workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}")))
         await session.flush()
         session.add(
             PipelineSnapshot(

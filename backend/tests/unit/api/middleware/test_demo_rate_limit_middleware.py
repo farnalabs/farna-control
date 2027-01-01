@@ -30,6 +30,7 @@ from fastapi import FastAPI
 from starlette.responses import Response
 
 from farna.api.middleware.rate_limiter import (
+    _DEMO_FLOOR_MAX_KEYS,
     DEMO_RULE_PREFIX,
     RateLimitMiddleware,
     _demo_floor_buckets,
@@ -260,3 +261,21 @@ async def test_demo_floor_bucket_shape_after_first_request() -> None:
     assert isinstance(bucket, TokenBucket)
     assert bucket.burst == 10
     assert abs(bucket.rate - 10 / 3600) < 1e-12
+
+
+async def test_demo_floor_evicts_oldest_key_at_capacity() -> None:
+    """The process-local floor stays bounded by evicting the oldest key."""
+    mw = _middleware()
+    call_next = _call_next()
+    oldest_key = "ip:198.51.100.2:/api/v1/auth/demo"
+    _demo_floor_buckets[oldest_key] = TokenBucket(rate=10 / 3600, burst=10)
+    for index in range(_DEMO_FLOOR_MAX_KEYS - 1):
+        _demo_floor_buckets[f"ip:198.51.100.3:{index}"] = TokenBucket(rate=10 / 3600, burst=10)
+    assert len(_demo_floor_buckets) == _DEMO_FLOOR_MAX_KEYS
+
+    resp = await mw.dispatch(_demo_request("203.0.113.9"), call_next)
+
+    assert resp.status_code == 200
+    assert oldest_key not in _demo_floor_buckets
+    assert "ip:203.0.113.9:/api/v1/auth/demo" in _demo_floor_buckets
+    assert len(_demo_floor_buckets) == _DEMO_FLOOR_MAX_KEYS

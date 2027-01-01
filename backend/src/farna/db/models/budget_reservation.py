@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Index, Numeric, String, UniqueConstraint, Uuid
+from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Index, Numeric, String, UniqueConstraint, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import Base, OrgScoped
@@ -29,6 +29,12 @@ class RunBudgetReservation(OrgScoped):
         CheckConstraint("estimated_usd >= 0", name="ck_run_budget_reservations_estimated_usd"),
         CheckConstraint("settled_usd IS NULL OR settled_usd >= 0", name="ck_run_budget_reservations_settled_usd"),
         Index("ix_run_budget_reservations_org_day_state", "organisation_id", "run_date", "state"),
+        Index(
+            "ix_run_budget_reservations_terminal_prune",
+            text("COALESCE(settled_at, created_at)"),
+            postgresql_where=text("state IN ('settled', 'released')"),
+            sqlite_where=text("state IN ('settled', 'released')"),
+        ),
     )
 
     run_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False, index=True)

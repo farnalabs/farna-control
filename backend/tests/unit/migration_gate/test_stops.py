@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from farna.migration_gate import stops
+from farna.migration_gate import acceptances, stops
 from farna.migration_gate.model import Violation
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -110,6 +110,15 @@ def test_classify_stop_is_additive_for_a_clean_migration() -> None:
     assert stops.classify_stop(VERSIONS / "0376_run_events.py") is None
 
 
+@pytest.mark.parametrize(
+    "filename",
+    ["0395_secret_use_grandfather.py", "0413_workspaces.py"],
+    ids=["plain-dml-stamp-do", "read-only-diagnostic-do"],
+)
+def test_classify_stop_is_additive_for_existing_plain_do_migrations(filename: str) -> None:
+    assert stops.classify_stop(VERSIONS / filename) is None
+
+
 def test_classify_stop_reports_a_recorded_stop() -> None:
     impact = stops.classify_stop(VERSIONS / "0375_eval_collection_pins.py")
     assert impact is not None
@@ -124,3 +133,174 @@ def test_classify_stop_reports_a_broken_migration_as_unresolved(tmp_path: Path) 
     assert impact is not None
     assert impact.kind == "unresolved"
     assert impact.revision == "broken"
+
+
+def test_classify_stop_treats_an_accepted_blocking_index_as_additive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(acceptances, "BLOCKING_INDEX_ACCEPTANCES", {"accepted": "runs is small and the partial build is fast"})
+    accepted = tmp_path / "accepted.py"
+    accepted.write_text(
+        "from alembic import op\n\ndef upgrade():\n    op.execute('CREATE INDEX ix_runs ON runs (id)')  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    assert stops.classify_stop(accepted) is None
+
+
+def test_classify_stop_records_a_rejected_raw_blocking_index(tmp_path: Path) -> None:
+    rejected = tmp_path / "rejected.py"
+    rejected.write_text(
+        "from alembic import op\n\ndef upgrade():\n    op.execute('CREATE INDEX ix_runs ON runs (id)')  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(rejected)
+    assert impact is not None
+    assert impact.kind == "blocking-index"
+
+
+def test_classify_stop_records_an_unannotated_raw_blocking_index() -> None:
+    ops = [
+        SimpleNamespace(name="execute", args=("CREATE INDEX ix_runs ON runs (id)",), lineno=7, filename="m.py"),
+    ]
+    impact = stops.classify_stop_from_ops(ops, "r")
+    assert impact is not None
+    assert impact.kind == "blocking-index"
+
+
+def test_classify_stop_excludes_an_unannotated_raw_grant() -> None:
+    ops = [
+        SimpleNamespace(name="execute", args=("GRANT SELECT ON public.runs TO app",), lineno=7, filename="m.py"),
+    ]
+    assert stops.classify_stop_from_ops(ops, "r") is None
+
+
+def test_classify_stop_from_ops_maps_data_only_non_index_ddl_to_blocking(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    sql = "/* a /* b */ UPDATE */ ALTER TABLE runs ADD CONSTRAINT pk_runs PRIMARY KEY (id)"
+    migration.write_text(
+        f"from alembic import op\n\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: data-only\n",
+        encoding="utf-8",
+    )
+    ops = [SimpleNamespace(name="execute", args=(sql,), lineno=5, filename=str(migration))]
+    impact = stops.classify_stop_from_ops(ops, "r")
+    assert impact is not None
+    assert impact.kind == "blocking-constraint"
+
+
+def test_classify_stop_maps_additive_sql_immediate_constraint_to_blocking(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute('ALTER TABLE runs ADD CONSTRAINT pk_runs PRIMARY KEY (id)')  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "blocking-constraint"
+
+
+def test_classify_stop_from_ops_maps_data_only_not_null_column_to_blocking_column(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    sql = "ALTER TABLE runs ADD COLUMN extra TEXT NOT NULL"
+    migration.write_text(
+        f"from alembic import op\n\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: data-only\n",
+        encoding="utf-8",
+    )
+    ops = [SimpleNamespace(name="execute", args=(sql,), lineno=5, filename=str(migration))]
+    impact = stops.classify_stop_from_ops(ops, "r")
+    assert impact is not None
+    assert impact.kind == "blocking-column"
+
+
+def test_classify_stop_records_additive_sql_do_block_as_unresolved(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN EXECUTE 'CREATE INDEX ix_runs ON runs (id)'; END $$;\")  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "unresolved"
+
+
+def test_kind_for_declared_raw_ddl_maps_resolvable_forms() -> None:
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id)", set()) == "blocking-constraint"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE fresh ADD CONSTRAINT pk PRIMARY KEY (id)", {"fresh"}) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ADD COLUMN x TEXT NOT NULL", set()) == "blocking-column"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE fresh ADD COLUMN x TEXT NOT NULL", {"fresh"}) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ADD COLUMN x TEXT", set()) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ALTER COLUMN x SET NOT NULL", set()) == "set-not-null"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ALTER COLUMN x DROP NOT NULL", set()) == "alter-column"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ENABLE ROW LEVEL SECURITY", set()) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("ALTER INDEX ix SET (fillfactor = 90)", set()) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("DO $$ BEGIN NULL; END $$", set()) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("GRANT SELECT ON t TO a", set()) == "unresolved"
+
+
+def test_kind_for_declared_raw_ddl_inspects_every_alter_action() -> None:
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ADD CONSTRAINT c CHECK (x > 0) NOT VALID", set()) == "unresolved"
+    assert (
+        stops._kind_for_declared_raw_ddl(
+            "ALTER TABLE runs ADD CONSTRAINT c CHECK (x > 0) NOT VALID, ADD CONSTRAINT pk PRIMARY KEY (id)",
+            set(),
+        )
+        == "blocking-constraint"
+    )
+    assert (
+        stops._kind_for_declared_raw_ddl(
+            "ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id), ADD CONSTRAINT c CHECK (x > 0) NOT VALID",
+            set(),
+        )
+        == "blocking-constraint"
+    )
+    assert (
+        stops._kind_for_declared_raw_ddl(
+            "ALTER TABLE runs ADD CONSTRAINT c CHECK (x > 0) NOT VALID, ADD CONSTRAINT u UNIQUE USING INDEX uq",
+            set(),
+        )
+        == "unresolved"
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'NOT VALID')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'USING INDEX')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> E'NOT VALID')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> $$USING INDEX$$)",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (\"NOT VALID\" <> 'x')",
+    ],
+)
+def test_kind_for_declared_raw_ddl_treats_constraint_literals_as_blocking(sql: str) -> None:
+    assert stops._kind_for_declared_raw_ddl(sql, set()) == "blocking-constraint"
+
+
+def test_classify_stop_maps_constraint_literal_bypass_to_blocking_constraint(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute(\"ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'NOT VALID')\")  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "blocking-constraint"
+
+
+def test_classify_stop_maps_owner_to_tail_bypass_to_unresolved(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN EXECUTE 'ALTER TABLE runs OWNER TO app, ADD CONSTRAINT pk PRIMARY KEY (id)'; END $$;\")  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "unresolved"
+
+
+def test_classify_stop_maps_mixed_index_replacement_to_drop_index(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute('DROP INDEX ix_a; CREATE INDEX ix_a ON public.runs (a); ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id)')  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "drop-index"

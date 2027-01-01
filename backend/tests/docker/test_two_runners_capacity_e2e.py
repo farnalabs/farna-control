@@ -114,7 +114,7 @@ def _runner_docker_provider_configured() -> bool:
     ``two-worker-capacity`` job sets ``FARNA_CONTROL_DOCKER_HOST`` explicitly, so
     the proof still runs there.
     """
-    from farna.core.runtime_provider import resolve_docker_host
+    from farna.core.runtime_provider.docker_endpoint import resolve_docker_host
 
     return resolve_docker_host() is not None
 

@@ -61,6 +61,18 @@ const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error
       error: undefined,
     })
   }
+  if (url.includes('/api/v1/plan')) {
+    return Promise.resolve({
+      data: {
+        license: { tier: 'team', expires_at: null, org_id: 'org-1' },
+        dev_mode: false,
+        flags: [],
+        entitlements: [],
+      },
+      error: undefined,
+      response: { ok: true, status: 200 },
+    })
+  }
   if (url.includes('/api/v1/agents')) {
     return Promise.resolve({
       data: { items: [{ id: 'agent-1', name: 'Agent One', connector_type_refs: [{ connector_type: 'slack' }] }] },
@@ -88,6 +100,12 @@ const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error
 const routePost = vi.hoisted(() => (
   url: string,
 ): Promise<{ data?: unknown; error?: unknown; response?: { status: number } }> => {
+  if (String(url).includes('/api/v1/runs')) {
+    return Promise.resolve({
+      data: { run_id: 'run-default-0001', status: 'queued', pipeline_id: 'test-pipeline-id' },
+      error: undefined,
+    })
+  }
   if (String(url).includes('/snapshot-lock/release')) {
     if (snapshotLockState.releaseError) {
       const status = snapshotLockState.releaseTransportStatus
@@ -224,6 +242,7 @@ interface PipelineEditorVm {
   connectionAnnouncement: string
   // catalogs
   agents: AgentFixture[]
+  agentCatalogLoaded: boolean
   connectors: ConnectorFixture[]
   modelBackends: ModelBackendFixture[]
   modelBackendsLoaded: boolean
@@ -828,6 +847,151 @@ describe('PipelineEditorView', () => {
     vm.modelBackends = [{ id: 'mb-1', display_name: 'Test Backend', provider: 'openai' }]
     await nextTick()
     expect(wrapper.find('#pipeline-editor-bind-agent-no-model-backend').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  // FAR-3797: the best-effort catalogue legs log a resolved `{ error }`
+  // envelope and degrade to an empty picker (fail-open with a log) instead of
+  // silently dropping the error.
+  it('loadCatalog logs each failed catalogue leg on an error envelope and keeps loading (FAR-3797)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+    const failedLeg = (label: string) => Promise.resolve({
+      data: undefined,
+      error: { detail: `${label} unavailable` },
+      response: { ok: false, status: 500 },
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiGet.mockImplementation((url: string) => {
+        const target = String(url)
+        if (target.includes('/api/v1/parameter-schemas')) return failedLeg('parameter schemas')
+        if (target.includes('/api/v1/schemas')) return failedLeg('schemas')
+        if (target.includes('/api/v1/connectors')) return failedLeg('connectors')
+        if (target.includes('/snapshots')) return failedLeg('snapshots')
+        return defaultGet(target)
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.connectors).toEqual([])
+      expect(vm.schemas).toEqual([])
+      expect(vm.snapshots).toEqual([])
+      expect(vm.paramSchemas).toEqual([])
+      // The healthy leg still loads: one failed catalogue never blanks the rest.
+      expect(vm.agents.length).toBeGreaterThan(0)
+      const messages = warn.mock.calls.map((call) => String(call[0]))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load connector options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load schema options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load snapshot options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load parameter schema options'))
+    } finally {
+      warn.mockRestore()
+      apiGet.mockImplementation(defaultGet)
+    }
+    wrapper.unmount()
+  })
+
+  // FAR-3797: transport/timeout rejections on the best-effort catalogue legs
+  // also log and degrade to empty pickers rather than being swallowed by a
+  // bare `.catch(() => [])`.
+  it('loadCatalog logs each catalogue leg that rejects and keeps loading (FAR-3797)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiGet.mockImplementation((url: string) => {
+        const target = String(url)
+        if (target.includes('/api/v1/parameter-schemas')) return Promise.reject(new Error('parameter schemas timeout'))
+        if (target.includes('/api/v1/schemas')) return Promise.reject(new Error('schemas timeout'))
+        if (target.includes('/api/v1/connectors')) return Promise.reject(new Error('connectors timeout'))
+        if (target.includes('/api/v1/model-backends')) return Promise.reject(new Error('model backends timeout'))
+        if (target.includes('/snapshots')) return Promise.reject(new Error('snapshots timeout'))
+        return defaultGet(target)
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.connectors).toEqual([])
+      expect(vm.schemas).toEqual([])
+      expect(vm.snapshots).toEqual([])
+      expect(vm.paramSchemas).toEqual([])
+      expect(vm.modelBackends).toEqual([])
+      expect(vm.modelBackendsLoaded).toBe(false)
+      // The healthy leg still loads: one failed catalogue never blanks the rest.
+      expect(vm.agents.length).toBeGreaterThan(0)
+      const messages = warn.mock.calls.map((call) => String(call[0]))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load connector options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load model backends'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load schema options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load snapshot options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load parameter schema options'))
+    } finally {
+      warn.mockRestore()
+      apiGet.mockImplementation(defaultGet)
+    }
+    wrapper.unmount()
+  })
+
+  // FAR-3797: a resolved agents leg with no `items` field degrades to an empty
+  // picker while still recording the catalogue as loaded.
+  it('loadCatalog treats an agents response without items as an empty loaded catalogue', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+    try {
+      apiGet.mockImplementation((url: string) => {
+        if (String(url).includes('/api/v1/agents')) return Promise.resolve({ data: undefined, error: undefined })
+        return defaultGet(String(url))
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.agents).toEqual([])
+      expect(vm.agentCatalogLoaded).toBe(true)
+    } finally {
+      apiGet.mockImplementation(defaultGet)
+    }
+    wrapper.unmount()
+  })
+
+  // FAR-3797: a malformed catalogue payload that breaks post-processing still
+  // lands in loadCatalog's outer catch and warns instead of rejecting the load.
+  it('loadCatalog logs when a catalogue payload breaks post-processing', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiGet.mockImplementation((url: string) => {
+        if (String(url).includes('/snapshots')) {
+          return Promise.resolve({ data: { items: [null] }, error: undefined })
+        }
+        return defaultGet(String(url))
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      const messages = warn.mock.calls.map((call) => String(call[0]))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load pipeline data'))
+    } finally {
+      warn.mockRestore()
+      apiGet.mockImplementation(defaultGet)
+    }
     wrapper.unmount()
   })
 
@@ -1948,6 +2112,78 @@ describe('PipelineEditorView — run dialog', () => {
     wrapper.unmount()
   })
 
+  it('keeps the run dialog open and shows the server detail when the run POST returns an error response', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = await mountEditorLoaded()
+    const vm = editorVm(wrapper)
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Test Pipeline' }
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent Node', description: '' } }]
+    vm.rawNodes = [{ id: 'node-1', node_type: 'agent', label: 'Agent Node', description: '', position: { x: 0, y: 0 } }]
+    await nextTick()
+
+    const detail = 'Execution environment binding refused at run creation: profile not visible'
+    await wrapper.find('[data-testid="pipeline-editor-run"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="pipeline-editor-run-prompt"]').setValue('go')
+    const pushSpy = vi.spyOn(router, 'push')
+    ;(api.POST as ReturnType<typeof vi.fn>).mockImplementationOnce(() => Promise.resolve({
+      data: undefined,
+      error: {
+        type: 'about:blank',
+        title: 'Conflict',
+        status: 409,
+        detail,
+      },
+      response: { status: 409 },
+    }))
+    await wrapper.find('[data-testid="pipeline-editor-run-submit"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(vm.showRunDialog).toBe(true)
+    expect(wrapper.find('[data-testid="pipeline-editor-run-prompt"]').exists()).toBe(true)
+    expect(vm.runError).toBe(detail)
+    expect(wrapper.text()).toContain(detail)
+    expect(wrapper.findComponent({ name: 'ErrorAlert' }).exists()).toBe(true)
+    expect(pushSpy).not.toHaveBeenCalledWith(expect.objectContaining({ name: 'run-detail' }))
+    pushSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('falls back to the problem title when the run error detail is not a string', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = await mountEditorLoaded()
+    const vm = editorVm(wrapper)
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Test Pipeline' }
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent Node', description: '' } }]
+    vm.rawNodes = [{ id: 'node-1', node_type: 'agent', label: 'Agent Node', description: '', position: { x: 0, y: 0 } }]
+    await nextTick()
+
+    await wrapper.find('[data-testid="pipeline-editor-run"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="pipeline-editor-run-prompt"]').setValue('go')
+    ;(api.POST as ReturnType<typeof vi.fn>).mockImplementationOnce(() => Promise.resolve({
+      data: undefined,
+      error: {
+        type: 'about:blank',
+        title: 'Validation Error',
+        status: 422,
+        detail: { field: 'not a string' },
+      },
+      response: { status: 422 },
+    }))
+    await wrapper.find('[data-testid="pipeline-editor-run-submit"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(vm.showRunDialog).toBe(true)
+    expect(vm.runError).toBe('Validation Error')
+    expect(wrapper.text()).toContain('Validation Error')
+    wrapper.unmount()
+  })
+
   it('closes the run dialog on Escape', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
@@ -2967,6 +3203,30 @@ describe('PipelineEditorView — dialogs', () => {
     wrapper.unmount()
   })
 
+  // FAR-3797: openapi-fetch RESOLVES 4xx/5xx as `{ error }`; the conversion
+  // must reject that envelope into the picker's error state instead of
+  // closing the picker as if the node had been converted.
+  it('shows a conversion failure inline when the POST resolves an error envelope', async () => {
+    const wrapper = await mountWithManualNode()
+    const vm = editorVm(wrapper)
+    ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Conflict', status: 409, detail: 'agent_missing' },
+      response: { status: 409 },
+    })
+    await wrapper.find('[data-testid="pipeline-editor-convert-to-agent"]').trigger('click')
+    await nextTick()
+    vm.pickerAgentId = 'agent-1'
+    vm.pickerConnectorId = 'conn-1'
+    await nextTick()
+    await vm.convertToAgent()
+    await flushPromises()
+    await nextTick()
+    expect(document.body.textContent).toContain('agent_missing')
+    expect(vm.showAgentPicker).toBe(true)
+    wrapper.unmount()
+  })
+
   it('reverts an agent node to manual via a snapshot', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
@@ -3029,6 +3289,38 @@ describe('PipelineEditorView — dialogs', () => {
     expect(document.body.textContent).toContain('revert_denied')
     // Dense dialog/panel context: the shared alert renders in its compact density.
     expect(wrapper.findComponent({ name: 'ErrorAlert' }).props('compact')).toBe(true)
+    wrapper.unmount()
+  })
+
+  // FAR-3797: a resolved `{ error }` envelope must keep the revert dialog open
+  // and surface the failure instead of closing as if the revert succeeded.
+  it('shows a revert failure inline when the POST resolves an error envelope', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'Agent Node', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent Node', description: '' } }]
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+
+    ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Conflict', status: 409, detail: 'revert_denied' },
+      response: { status: 409 },
+    })
+    await wrapper.find('[data-testid="pipeline-editor-revert-to-manual"]').trigger('click')
+    await nextTick()
+    vm.revertSnapshotId = 'snap-1'
+    await nextTick()
+    await vm.revertToManual()
+    await flushPromises()
+    await nextTick()
+    expect(document.body.textContent).toContain('revert_denied')
+    expect(vm.showRevertDialog).toBe(true)
     wrapper.unmount()
   })
 
@@ -3099,6 +3391,37 @@ describe('PipelineEditorView — dialogs', () => {
     expect(document.body.textContent).toContain('composite_denied')
     // Dense dialog/panel context: the shared alert renders in its compact density.
     expect(wrapper.findComponent({ name: 'ErrorAlert' }).props('compact')).toBe(true)
+    wrapper.unmount()
+  })
+
+  // FAR-3797: a resolved `{ error }` envelope must surface the failure and
+  // keep the wizard open instead of navigating to the library as if it saved.
+  it('shows a save-as-composite failure inline when the POST resolves an error envelope', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = await mountEditorLoaded()
+    const vm = editorVm(wrapper)
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'Agent Node', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent Node', description: '' } }]
+    vm.showSaveAsComposite = true
+    vm.saveAsName = 'My Composite'
+    vm.saveAsSelectedNodeIds = ['node-1']
+    await nextTick()
+    const pushSpy = vi.spyOn(router, 'push')
+    ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Conflict', status: 409, detail: 'composite_denied' },
+      response: { status: 409 },
+    })
+    await vm.handleSaveAsComposite()
+    await flushPromises()
+    await nextTick()
+    expect(document.body.textContent).toContain('composite_denied')
+    expect(vm.showSaveAsComposite).toBe(true)
+    expect(pushSpy).not.toHaveBeenCalledWith({ name: 'library' })
+    pushSpy.mockRestore()
     wrapper.unmount()
   })
 })
@@ -4485,7 +4808,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
 
     // Override the graph GET to return the edge so loadGraph populates rawEdges
     const origGet = vi.mocked(api.GET)
-    origGet.mockImplementation((_url: string) => {
+    origGet.mockImplementation(((_url: string) => {
       if (String(_url).includes('/pipelines/{pipeline_id}/graph')) {
         return Promise.resolve({
           data: {
@@ -4496,7 +4819,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
         })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
-    })
+    }) as never)
 
     await vm.saveEdgeConfig()
     await flushPromises()
@@ -4532,8 +4855,10 @@ describe('PipelineEditorView - system-admin snapshot lock (FAR-1287)', () => {
     return `x.${claim}.sig`
   }
 
-  function snapshotLockGetCalls() {
-    return vi.mocked(api.GET).mock.calls.filter((c) => String(c[0]).includes('/snapshot-lock'))
+  function snapshotLockGetCalls(): unknown[][] {
+    return (api.GET as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (c: unknown[]) => String(c[0]).includes('/snapshot-lock'),
+    )
   }
 
   function releasePostCalls() {

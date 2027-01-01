@@ -107,6 +107,7 @@ def _make_source() -> _Row:
         visibility="org",
         owner_team_id=None,
         max_concurrent_runs=5,
+        queue_priority=5,
         lock_wait_timeout_seconds=300,
         node_timeout_seconds=300,
         run_context_defaults={},
@@ -644,3 +645,32 @@ async def test_clone_no_gate_edges_emits_no_gate_audit(monkeypatch: pytest.Monke
     )
     gate_events = [c for c in audit.call_args_list if c.kwargs.get("event_type") == "edge_created_with_gate"]
     assert not gate_events
+
+
+async def test_clone_explicit_workspace_is_validated_and_applied() -> None:
+    source = _make_source()
+    source.workspace_id = uuid.uuid4()
+    target_workspace_id = uuid.uuid4()
+    read_session = _make_read_session(
+        events=[],
+        on_held=None,
+        source=source,
+        edges=[],
+        snapshots=[],
+        pins_by_snap={},
+    )
+    main_session = _make_main_session()
+    with patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()) as require_open:
+        cloned = await clone_pipeline(
+            main_session,
+            org_id=uuid.uuid4(),
+            pipeline_id=source.id,
+            account_id=uuid.uuid4(),
+            org_role="operator",
+            workspace_id=target_workspace_id,
+            _read_session_factory=_read_factory(read_session),
+        )
+    require_open.assert_awaited_once()
+    assert require_open.await_args.kwargs["workspace_id"] == target_workspace_id
+    assert cloned is not None
+    assert cloned.workspace_id == target_workspace_id

@@ -98,6 +98,7 @@ from farna.core.pipeline_engine import retry_compensation as rc  # noqa: F401
 from farna.core.pipeline_engine import retry_policy as _retry_policy_module
 from farna.core.pipeline_engine.check_persist_order import (
     CheckDefDTO,
+    is_blocking_check_dto,
     run_checks_persist_before_decide,
 )
 from farna.core.pipeline_engine.decorator import (
@@ -128,7 +129,12 @@ from farna.core.pipeline_engine.evidence import (
     node_declared_success,  # noqa: F401
     run_evidence_probe,  # noqa: F401
 )
-from farna.core.pipeline_engine.graph_cache import build_graph_from_json, get_or_compile, struct_hash_with_check_defs  # noqa: F401
+from farna.core.pipeline_engine.graph_cache import (  # noqa: F401
+    build_graph_from_json,
+    check_barrier_owned_node_ids,
+    get_or_compile,
+    struct_hash_with_check_defs,
+)
 from farna.core.pipeline_engine.hitl_context import HitlReviewContext, build_hitl_review_context  # noqa: F401
 from farna.core.pipeline_engine.idempotency import read_before_write_suppression  # noqa: F401
 from farna.core.pipeline_engine.llm_judge import resolve_model_judge_callable
@@ -428,6 +434,7 @@ __all__ = [
     "_teardown_hub",
     "_terminal_failure",
     "_try_agent_failure_elevation",
+    "check_barrier_owned_node_ids",
     "compute_retry_aware_topology_hash",
     "org_sandbox_capacity_free",
     "run_autonomy_shadow_evaluation",
@@ -1354,6 +1361,12 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # flowing in the check-shaped path — an output-point one is the only
         # def owned by THIS seam.
         check_defs = [d for d in node_defs if not (str(d.check_type) == GUARDRAIL_CHECK_TYPE and (is_output_interception(d) or is_loop_interception(d)))]
+        # ADR 078: a block check owned by a compiled HITL gate or check
+        # barrier was already evaluated inside that graph node. Post-node
+        # evaluation of it would be a second evaluation; warn/observation
+        # checks still run here as before.
+        if name in ctx.block_check_owned_nodes:
+            check_defs = [d for d in check_defs if not is_blocking_check_dto(d)]
         if check_defs:
             await self._run_post_node_checks(
                 name,

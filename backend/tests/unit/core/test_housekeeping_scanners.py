@@ -677,7 +677,7 @@ class TestDuplicateTriggers:
 
 class TestOrphanSnapshots:
     async def test_flags_snapshot_whose_pipeline_is_gone(self, session: AsyncSession) -> None:
-        pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="alive", account_id=_ACCOUNT)
+        pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="alive", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
         session.add(pipeline)
         session.add(_snapshot(organisation_id=_ORG_A, pipeline_id=uuid.uuid4()))
         session.add(_snapshot(organisation_id=_ORG_A, pipeline_id=pipeline.id))
@@ -704,9 +704,9 @@ class TestEditSnapshotRetention:
         session: AsyncSession,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        over_limit = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="over-limit", account_id=_ACCOUNT)
-        under_limit = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="under-limit", account_id=_ACCOUNT)
-        other_org = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_B, name="other-org", account_id=_ACCOUNT)
+        over_limit = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="over-limit", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        under_limit = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="under-limit", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        other_org = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_B, name="other-org", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
         session.add_all([over_limit, under_limit, other_org])
 
         by_version: dict[int, uuid.UUID] = {}
@@ -812,7 +812,7 @@ class TestEditSnapshotRetention:
         assert "newest 200" in candidates[0].detail
 
     async def test_returns_no_candidates_when_every_pipeline_is_within_retention(self, session: AsyncSession) -> None:
-        pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="within-limit", account_id=_ACCOUNT)
+        pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="within-limit", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
         session.add(pipeline)
         session.add_all(
             _snapshot(
@@ -834,10 +834,10 @@ class TestEditSnapshotRetention:
 class TestUntriggeredPipelines:
     async def test_flags_pipeline_with_no_trigger_and_no_runs(self, session: AsyncSession) -> None:
         now = datetime.now(UTC)
-        untouched = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="untouched", account_id=_ACCOUNT)
-        deleted = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="deleted", account_id=_ACCOUNT, deleted_at=now)
-        has_trigger = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="has-trigger", account_id=_ACCOUNT)
-        has_run = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="has-run", account_id=_ACCOUNT)
+        untouched = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="untouched", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        deleted = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="deleted", account_id=_ACCOUNT, deleted_at=now, workspace_id=uuid.uuid4())
+        has_trigger = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="has-trigger", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        has_run = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="has-run", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
         session.add_all([untouched, deleted, has_trigger, has_run])
         session.add(
             Trigger(
@@ -865,7 +865,7 @@ class TestUntriggeredPipelines:
                 langgraph_thread_id="thread-has-run",
             )
         )
-        session.add(Pipeline(id=uuid.uuid4(), organisation_id=_ORG_B, name="other-org", account_id=_ACCOUNT))
+        session.add(Pipeline(id=uuid.uuid4(), organisation_id=_ORG_B, name="other-org", account_id=_ACCOUNT, workspace_id=uuid.uuid4()))
         await session.commit()
 
         candidates = await _scan_untriggered_pipelines(session, _ORG_A)
@@ -960,9 +960,9 @@ class TestUnusedEnvironmentProfiles:
 class TestStalePipelines:
     async def test_flags_pipeline_whose_last_run_is_over_four_weeks_old(self, session: AsyncSession) -> None:
         now = datetime.now(UTC)
-        stale = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="stale", account_id=_ACCOUNT)
-        recent = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="recent", account_id=_ACCOUNT)
-        deleted = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="deleted", account_id=_ACCOUNT, deleted_at=now)
+        stale = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="stale", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        recent = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="recent", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        deleted = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="deleted", account_id=_ACCOUNT, deleted_at=now, workspace_id=uuid.uuid4())
         session.add_all([stale, recent, deleted])
         stale_snap = _snapshot(organisation_id=_ORG_A, pipeline_id=stale.id)
         recent_snap = _snapshot(organisation_id=_ORG_A, pipeline_id=recent.id)

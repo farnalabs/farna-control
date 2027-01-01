@@ -53,6 +53,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
                     name=f"pipeline {i}",
                     account_id=_ORG,
                     visibility="org",
+                    workspace_id=uuid.uuid4(),
                 )
             )
         await s.flush()

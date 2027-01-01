@@ -2224,8 +2224,8 @@ async def _run_sweep_orgs(
             break
         # FAR-1501: bind THIS org for the whole per-org tick so every
         # ERROR/CRITICAL emitted inside it (streak-deactivation notify
-        # timeouts, mass-cascade alert failures) is attributed by
-        # ErrorTrackingLogHandler instead of dropped as no_org_context.
+        # timeouts, mass-cascade alert failures) is attributed to that org by
+        # ErrorTrackingLogHandler; unbound records stay unattributed.
         # ``_bound_org`` resets in finally, so the budget ``break`` and the
         # next org's tick never inherit the binding.
         async with _bound_org(org_id):

@@ -12,6 +12,7 @@ to a database server (the alignment tests use a throwaway SQLite file).
 import asyncio
 import logging
 import uuid
+from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +34,22 @@ from tests.unit.api.mock_session import configure_rls_preamble
 # helper replaces the seam with an AsyncMock (FAR-3349 tests exercise the real
 # wiring against a SQLite database).
 _REAL_ALIGNMENT_REPORT = main._alignment_report
+
+
+@pytest.fixture(autouse=True)
+def _restore_root_logging() -> Iterator[None]:
+    from farna.core.logging_config import ErrorTrackingLogHandler
+
+    root = logging.getLogger()
+    handlers = list(root.handlers)
+    level = root.level
+    yield
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+    for handler in handlers:
+        root.addHandler(handler)
+    root.setLevel(level)
+    ErrorTrackingLogHandler._last_write_time.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +82,7 @@ async def test_seed_modulo_users_empty_env(monkeypatch: pytest.MonkeyPatch) -> N
 async def test_seed_modulo_users_no_org_creates_default_org(monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-2581: with no TENANT org the seeder creates the default org, never skips into a sentinel."""
     from farna.db.models.organisation import Organisation
+    from farna.db.models.workspace import Workspace
 
     settings = _make_settings(users="admin:secret1")
     session = _mock_session(_result(scalar_one_or_none=None, scalar_one=1))
@@ -74,7 +92,10 @@ async def test_seed_modulo_users_no_org_creates_default_org(monkeypatch: pytest.
     created_org = session.add.call_args_list[0].args[0]
     assert isinstance(created_org, Organisation)
     assert created_org.slug == "default"
-    assert session.add.call_count == 3  # default org + account + membership
+    created_workspace = session.add.call_args_list[1].args[0]
+    assert isinstance(created_workspace, Workspace)
+    assert created_workspace.organisation_id == created_org.id
+    assert session.add.call_count == 4  # default org + default workspace + account + membership
 
 
 @pytest.mark.anyio
@@ -1341,7 +1362,14 @@ async def test_ensure_default_org_creates(monkeypatch: pytest.MonkeyPatch) -> No
     seed_components = AsyncMock()
     monkeypatch.setattr("farna.core.seed_data.cost_components.seed_cost_components_for_org", seed_components)
     await main._ensure_default_org(_make_settings())
-    assert session.add.call_count == 1
+    from farna.db.models.organisation import Organisation
+    from farna.db.models.workspace import Workspace
+
+    added = [call.args[0] for call in session.add.call_args_list]
+    assert session.add.call_count == 2
+    assert isinstance(added[0], Organisation)
+    assert isinstance(added[1], Workspace)
+    assert added[1].organisation_id == added[0].id
     assert seed_components.await_count == 1
 
 
@@ -1354,7 +1382,14 @@ async def test_ensure_default_org_seed_failure_is_non_fatal(monkeypatch: pytest.
         AsyncMock(side_effect=RuntimeError("seed blip")),
     )
     await main._ensure_default_org(_make_settings())
-    assert session.add.call_count == 1
+    from farna.db.models.organisation import Organisation
+    from farna.db.models.workspace import Workspace
+
+    added = [call.args[0] for call in session.add.call_args_list]
+    assert session.add.call_count == 2
+    assert isinstance(added[0], Organisation)
+    assert isinstance(added[1], Workspace)
+    assert added[1].organisation_id == added[0].id
 
 
 # ── _boot_seed / _seed_tier_catalog / demo + cost seeds ──
@@ -1530,3 +1565,53 @@ async def test_seed_demo_login_failure_sanitized(monkeypatch: pytest.MonkeyPatch
     )
     with pytest.raises(DemoSeedError):
         await main._seed_demo_login(_make_settings())
+
+
+# ── _seed_default_workspaces ──
+
+
+@pytest.mark.anyio
+async def test_seed_default_workspaces_binds_each_org_rls_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    org_a = uuid.uuid4()
+    org_b = uuid.uuid4()
+    org_ids_result = _result()
+    org_ids_result.all = MagicMock(return_value=[(org_a,), (org_b,)])
+    session = _mock_session(org_ids_result)
+    _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
+    set_rls_org = AsyncMock()
+    set_execution_context = AsyncMock()
+    ensure_default_workspace = AsyncMock()
+    monkeypatch.setattr("farna.db.rls.set_rls_org", set_rls_org)
+    monkeypatch.setattr("farna.db.rls.set_rls_execution_context", set_execution_context)
+    monkeypatch.setattr("farna.db.crud.workspace.ensure_default_workspace", ensure_default_workspace)
+
+    await main._seed_default_workspaces(_make_settings())
+
+    assert [call.args[1] for call in set_rls_org.await_args_list] == [org_a, org_b]
+    assert set_execution_context.await_count == 2
+    assert [call.kwargs["org_id"] for call in ensure_default_workspace.await_args_list] == [org_a, org_b]
+
+
+@pytest.mark.anyio
+async def test_seed_default_workspaces_logs_failure_and_continues(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    org_a = uuid.uuid4()
+    org_b = uuid.uuid4()
+    org_ids_result = _result()
+    org_ids_result.all = MagicMock(return_value=[(org_a,), (org_b,)])
+    session = _mock_session(org_ids_result)
+    _patch_db_seams(monkeypatch, _mock_engine(), _mock_factory(session))
+    monkeypatch.setattr("farna.db.rls.set_rls_org", AsyncMock())
+    monkeypatch.setattr("farna.db.rls.set_rls_execution_context", AsyncMock())
+    ensure_default_workspace = AsyncMock(side_effect=RuntimeError("workspace seed boom"))
+    monkeypatch.setattr("farna.db.crud.workspace.ensure_default_workspace", ensure_default_workspace)
+
+    with caplog.at_level(logging.ERROR, logger="farna.api.main"):
+        await main._seed_default_workspaces(_make_settings())
+
+    assert ensure_default_workspace.await_count == 2
+    records = [record for record in caplog.records if "startup.default_workspace_seed_org_failed" in record.getMessage()]
+    assert len(records) == 2
+    assert {record.org_id for record in records} == {str(org_a), str(org_b)}

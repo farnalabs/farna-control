@@ -209,16 +209,16 @@ def conn() -> _FakeConn:
 
 class TestUrlParsing:
     def test_parse_role_extracts_username(self) -> None:
-        assert _parse_role("postgres://modulo:pass@db:5432/modulo") == "modulo"
+        assert _parse_role("postgres://modulo:pass@db:5432/farna_control") == "modulo"
 
     def test_parse_role_empty_when_no_username(self) -> None:
-        assert not _parse_role("postgres://db:5432/modulo")
+        assert not _parse_role("postgres://db:5432/farna_control")
 
     def test_parse_password_extracts_and_unescapes(self) -> None:
-        assert _parse_password("postgres://modulo:p%40ss%23word@db:5432/modulo") == "p@ss#word"
+        assert _parse_password("postgres://modulo:p%40ss%23word@db:5432/farna_control") == "p@ss#word"
 
     def test_parse_password_empty_when_none(self) -> None:
-        assert not _parse_password("postgres://modulo@db:5432/modulo")
+        assert not _parse_password("postgres://modulo@db:5432/farna_control")
 
 
 class TestAsyncpgAdminConnect:
@@ -226,12 +226,12 @@ class TestAsyncpgAdminConnect:
         ("url", "expected"),
         [
             (
-                "postgresql+asyncpg://admin:pw@db:5432/modulo",
-                ("postgres://admin:pw@db:5432/modulo", False),
+                "postgresql+asyncpg://admin:pw@db:5432/farna_control",
+                ("postgres://admin:pw@db:5432/farna_control", False),
             ),
             (
-                "postgres://admin:pw@db/modulo",
-                ("postgres://admin:pw@db/modulo", False),
+                "postgres://admin:pw@db/farna_control",
+                ("postgres://admin:pw@db/farna_control", False),
             ),
             (
                 "postgres://u:p@h/db?sslmode=require",
@@ -433,8 +433,8 @@ class TestUnconfiguredPasswordPreserve:
         monkeypatch.setenv("FARNA_CONTROL_BREAK_GLASS_DATABASE_URL", "")
         with patch("farna.db.bootstrap_role.asyncpg.connect", new=AsyncMock(return_value=fake)):
             await _bootstrap(
-                "postgres://admin:secret@db:5432/modulo",
-                "postgres://farna_control_app:apppw@db:5432/modulo",
+                "postgres://admin:secret@db:5432/farna_control",
+                "postgres://farna_control_app:apppw@db:5432/farna_control",
             )
         sys_alters = [q for q in fake.executed if q.startswith('ALTER ROLE "farna_control_system"')]
         assert sys_alters
@@ -442,12 +442,12 @@ class TestUnconfiguredPasswordPreserve:
 
     async def test_bootstrap_sets_system_password_from_configured_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _clean_posture_conn()
-        monkeypatch.setenv("FARNA_CONTROL_SYSTEM_DATABASE_URL", "postgres://farna_control_system:syspw@db:5432/modulo")
+        monkeypatch.setenv("FARNA_CONTROL_SYSTEM_DATABASE_URL", "postgres://farna_control_system:syspw@db:5432/farna_control")
         monkeypatch.setenv("FARNA_CONTROL_BREAK_GLASS_DATABASE_URL", "")
         with patch("farna.db.bootstrap_role.asyncpg.connect", new=AsyncMock(return_value=fake)):
             await _bootstrap(
-                "postgres://admin:secret@db:5432/modulo",
-                "postgres://farna_control_app:apppw@db:5432/modulo",
+                "postgres://admin:secret@db:5432/farna_control",
+                "postgres://farna_control_app:apppw@db:5432/farna_control",
             )
         sys_alters = [q for q in fake.executed if q.startswith('ALTER ROLE "farna_control_system"')]
         assert any("PASSWORD 'syspw'" in q for q in sys_alters)
@@ -869,8 +869,8 @@ class TestBootstrap:
         monkeypatch.setenv("FARNA_CONTROL_BREAK_GLASS_DATABASE_URL", "")
         with patch("farna.db.bootstrap_role.asyncpg.connect", new=AsyncMock(return_value=fake)):
             await bootstrap_roles(
-                "postgresql+asyncpg://admin:secret@db:5432/modulo",
-                "postgresql+asyncpg://farna_control_app:apppw@db:5432/modulo",
+                "postgresql+asyncpg://admin:secret@db:5432/farna_control",
+                "postgresql+asyncpg://farna_control_app:apppw@db:5432/farna_control",
             )
 
         joined = "\n".join(fake.executed)
@@ -927,12 +927,12 @@ class TestBootstrap:
 
         monkeypatch.setenv(
             "FARNA_CONTROL_BREAK_GLASS_DATABASE_URL",
-            "postgresql://my_bg:bgpw@db:5432/modulo",
+            "postgresql://my_bg:bgpw@db:5432/farna_control",
         )
         with patch("farna.db.bootstrap_role.asyncpg.connect", new=AsyncMock(return_value=fake)):
             await _bootstrap(
-                "postgres://admin:secret@db:5432/modulo",
-                "postgres://farna_control_app:apppw@db:5432/modulo",
+                "postgres://admin:secret@db:5432/farna_control",
+                "postgres://farna_control_app:apppw@db:5432/farna_control",
             )
 
         joined = "\n".join(fake.executed)
@@ -955,8 +955,8 @@ class TestBootstrap:
             pytest.raises(RuntimeError, match="boom"),
         ):
             await _bootstrap(
-                "postgres://admin:secret@db:5432/modulo",
-                "postgres://farna_control_app:apppw@db:5432/modulo",
+                "postgres://admin:secret@db:5432/farna_control",
+                "postgres://farna_control_app:apppw@db:5432/farna_control",
             )
         assert fake.closed is True
 
@@ -980,8 +980,8 @@ class TestConcurrentBootstrap:
         monkeypatch.setenv("FARNA_CONTROL_BREAK_GLASS_DATABASE_URL", "")
         with patch("farna.db.bootstrap_role.asyncpg.connect", new=AsyncMock(return_value=fake)):
             await bootstrap_roles(
-                "postgresql+asyncpg://admin:secret@db:5432/modulo",
-                "postgresql+asyncpg://farna_control_app:apppw@db:5432/modulo",
+                "postgresql+asyncpg://admin:secret@db:5432/farna_control",
+                "postgresql+asyncpg://farna_control_app:apppw@db:5432/farna_control",
             )
         # The lock is the FIRST statement and the unlock the LAST: every DDL
         # statement ran while the session-scoped lock was held.
@@ -1018,8 +1018,8 @@ class TestConcurrentBootstrap:
         caplog.set_level("WARNING", logger="farna.db.bootstrap_role")
         with patch("farna.db.bootstrap_role.asyncpg.connect", new=AsyncMock(return_value=fake)):
             await bootstrap_roles(
-                "postgresql+asyncpg://admin:secret@db:5432/modulo",
-                "postgresql+asyncpg://farna_control_app:apppw@db:5432/modulo",
+                "postgresql+asyncpg://admin:secret@db:5432/farna_control",
+                "postgresql+asyncpg://farna_control_app:apppw@db:5432/farna_control",
             )
 
         assert attempts["count"] == 2  # failed once, retried once, succeeded
@@ -1057,8 +1057,8 @@ class TestConcurrentBootstrap:
             pytest.raises(asyncpg.InternalServerError, match="tuple concurrently updated"),
         ):
             await bootstrap_roles(
-                "postgresql+asyncpg://admin:secret@db:5432/modulo",
-                "postgresql+asyncpg://farna_control_app:apppw@db:5432/modulo",
+                "postgresql+asyncpg://admin:secret@db:5432/farna_control",
+                "postgresql+asyncpg://farna_control_app:apppw@db:5432/farna_control",
             )
 
         # One initial attempt + (_BOOTSTRAP_MAX_ATTEMPTS - 1) retries.
@@ -1086,8 +1086,8 @@ class TestConcurrentBootstrap:
             pytest.raises(asyncpg.InternalServerError, match="some other internal failure"),
         ):
             await bootstrap_roles(
-                "postgresql+asyncpg://admin:secret@db:5432/modulo",
-                "postgresql+asyncpg://farna_control_app:apppw@db:5432/modulo",
+                "postgresql+asyncpg://admin:secret@db:5432/farna_control",
+                "postgresql+asyncpg://farna_control_app:apppw@db:5432/farna_control",
             )
         assert attempts["count"] == 1
         assert fake.closed is True
@@ -1108,8 +1108,8 @@ class TestConcurrentBootstrap:
         caplog.set_level("WARNING", logger="farna.db.bootstrap_role")
         with patch("farna.db.bootstrap_role.asyncpg.connect", new=AsyncMock(return_value=fake)):
             await bootstrap_roles(
-                "postgresql+asyncpg://admin:secret@db:5432/modulo",
-                "postgresql+asyncpg://farna_control_app:apppw@db:5432/modulo",
+                "postgresql+asyncpg://admin:secret@db:5432/farna_control",
+                "postgresql+asyncpg://farna_control_app:apppw@db:5432/farna_control",
             )
         assert not any("pg_advisory_unlock" in q for q in fake.executed)
         assert any("CREATE ROLE" in q for q in fake.executed)
@@ -1141,8 +1141,8 @@ class TestMain:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        monkeypatch.setenv("DATABASE_ADMIN_URL", "postgres://admin:secret@db:5432/modulo")
-        monkeypatch.setenv("DATABASE_URL", "postgres://farna_control_app:apppw@db:5432/modulo")
+        monkeypatch.setenv("DATABASE_ADMIN_URL", "postgres://admin:secret@db:5432/farna_control")
+        monkeypatch.setenv("DATABASE_URL", "postgres://farna_control_app:apppw@db:5432/farna_control")
         monkeypatch.setenv("FARNA_CONTROL_BREAK_GLASS_DATABASE_URL", "")
 
         async def _fail(admin_url: str, app_url: str) -> None:
@@ -1159,12 +1159,12 @@ class TestMain:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         caplog.set_level("INFO", logger="farna.db.bootstrap_role")
-        monkeypatch.setenv("DATABASE_ADMIN_URL", "postgres://admin:secret@db:5432/modulo")
-        monkeypatch.setenv("DATABASE_URL", "postgres://farna_control_app:apppw@db:5432/modulo")
+        monkeypatch.setenv("DATABASE_ADMIN_URL", "postgres://admin:secret@db:5432/farna_control")
+        monkeypatch.setenv("DATABASE_URL", "postgres://farna_control_app:apppw@db:5432/farna_control")
         monkeypatch.setenv("FARNA_CONTROL_BREAK_GLASS_DATABASE_URL", "")
 
         async def _ok(admin_url: str, app_url: str) -> None:
-            assert "modulo" in admin_url
+            assert "farna_control" in admin_url
 
         with patch("farna.db.bootstrap_role._bootstrap", new=_ok):
             main()
@@ -1188,10 +1188,11 @@ def _assert_checkpointer_ownership_query(conn: _FakeConn, app_user: str) -> None
 class TestReturnCheckpointerTablesToAppRole:
     """Repair restores (admin-owned) and recognised legacy-owned checkpointer tables."""
 
-    def test_legacy_runtime_owners_are_exactly_the_two_documented_roles(self) -> None:
+    def test_legacy_runtime_owners_are_exactly_the_documented_roles(self) -> None:
         assert set(_LEGACY_RUNTIME_OWNERS) == {
             f"app_{LEGACY_OWNER_ROLE}",
             f"{LEGACY_OWNER_ROLE}_app",
+            f"staging_{LEGACY_OWNER_ROLE}",
         }
 
     async def test_admin_owned_tables_are_transferred(self) -> None:

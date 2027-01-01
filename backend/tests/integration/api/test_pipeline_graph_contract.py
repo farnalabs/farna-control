@@ -113,7 +113,7 @@ async def seeded_env(
             },
         )
         await conn.execute(
-            text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json) VALUES (:id, :oid, :uid, :name, '[]'::json) ON CONFLICT DO NOTHING"),
+            text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, workspace_id) VALUES (:id, :oid, :uid, :name, '[]'::json, test_default_workspace(:oid)) ON CONFLICT DO NOTHING"),
             {"id": str(_PIPELINE_ID), "oid": str(_ORG_ID), "uid": str(_ACCOUNT_ID), "name": "Roundtrip Pipeline"},
         )
 

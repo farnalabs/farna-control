@@ -15,9 +15,29 @@ import {
 } from './helpers/pipelineEditorViewHarness'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
 
+// The editor resolves the plan bootstrap on mount. Serve a real payload from
+// the mocked client so the store settles cleanly instead of logging the
+// missing-payload fallback warning for every mounted test.
+const planResponse = vi.hoisted(() => () => ({
+  data: {
+    license: { tier: 'team', expires_at: null, org_id: 'org-1' },
+    dev_mode: false,
+    flags: [
+      { name: 'pipeline_delete', description: 'Delete pipelines', currently_active: true, source: 'default' },
+    ],
+    entitlements: [],
+  },
+  error: undefined,
+  response: { ok: true, status: 200 },
+}))
+
 vi.mock('../composables/useDataFetch', async () => (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock())
 vi.mock('../composables/useApi', async () => (await import('./helpers/pipelineEditorViewApi')).useApiMock())
-vi.mock('../lib/api/client', async () => (await import('./helpers/pipelineEditorViewApi')).apiClientMock())
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
+    routes: [{ match: '/api/v1/plan', respond: () => Promise.resolve(planResponse()) }],
+  }),
+)
 
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
@@ -95,6 +115,8 @@ interface PipelineEditorVm {
   // catalogs
   agents: AgentFixture[]
   connectors: ConnectorFixture[]
+  modelBackends: Array<{ id: string; name?: string }>
+  modelBackendsLoaded: boolean
   folders: FolderItem[]
   paramSchemas: ParameterSchemaFixture[]
   paramSets: ParameterSetFixture[]
@@ -672,10 +694,11 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
   // -- loadGraph: catch branch for network error --
   it('loadGraph catches network errors and sets pageError', async () => {
     ;(api.GET as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
+      if (url.includes('/api/v1/plan')) return Promise.resolve(planResponse())
       if (url.includes('/pipelines/{pipeline_id}/graph')) {
         return Promise.reject(new Error('network_timeout'))
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve({ data: { items: [] }, error: undefined, response: { ok: true, status: 200 } })
     })
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
@@ -691,7 +714,8 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
 
   // -- loadCatalog: catch branch --
   it('loadCatalog catches errors and keeps empty arrays', async () => {
-    ;(api.GET as ReturnType<typeof vi.fn>).mockImplementation(() => {
+    ;(api.GET as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
+      if (url.includes('/api/v1/plan')) return Promise.resolve(planResponse())
       return Promise.reject(new Error('catalog_explosion'))
     })
     router.push('/pipelines/test-pipeline-id/editor')
@@ -706,6 +730,48 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     expect(vm.agents).toEqual([])
     expect(vm.connectors).toEqual([])
     warnSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  // -- loadCatalog: walks every paginated model-backends page --
+  it('loadCatalog walks every model-backends page and marks the catalog loaded', async () => {
+    const pages: number[] = []
+    ;(api.GET as ReturnType<typeof vi.fn>).mockImplementation(
+      (url: string, init?: { params?: { query?: { page?: number } } }) => {
+        if (url.includes('/api/v1/plan')) return Promise.resolve(planResponse())
+        if (url.includes('/api/v1/model-backends')) {
+          const page = init?.params?.query?.page ?? 1
+          pages.push(page)
+          if (page === 1) {
+            return Promise.resolve({
+              data: {
+                items: Array.from({ length: 100 }, (_, index) => ({ id: `mb-${index}`, name: `Backend ${index}` })),
+                total: 101,
+              },
+              error: undefined,
+              response: { ok: true, status: 200 },
+            })
+          }
+          return Promise.resolve({
+            data: { items: [{ id: 'mb-100', name: 'Backend 100' }], total: 101 },
+            error: undefined,
+            response: { ok: true, status: 200 },
+          })
+        }
+        return Promise.resolve({ data: { items: [] }, error: undefined, response: { ok: true, status: 200 } })
+      },
+    )
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+
+    await vm.loadCatalog()
+    await flushPromises()
+    expect(pages).toEqual([1, 2])
+    expect(vm.modelBackends).toHaveLength(101)
+    expect(vm.modelBackendsLoaded).toBe(true)
     wrapper.unmount()
   })
 
@@ -745,6 +811,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
   // -- loadGraph: graph data with nodes --
   it('loadGraph processes nodes and edges into flow format', async () => {
     ;(api.GET as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
+      if (url.includes('/api/v1/plan')) return Promise.resolve(planResponse())
       if (url.includes('/pipelines/{pipeline_id}/graph')) {
         return Promise.resolve({
           data: {
@@ -758,7 +825,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
           error: undefined,
         })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve({ data: { items: [] }, error: undefined, response: { ok: true, status: 200 } })
     })
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
