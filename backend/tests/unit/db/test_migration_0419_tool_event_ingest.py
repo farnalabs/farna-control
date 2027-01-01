@@ -1,4 +1,4 @@
-"""Migration 0413 adds the tool-event ingest tables, expand-only."""
+"""Migration 0419 adds the tool-event ingest tables, expand-only."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from sqlalchemy import create_engine, inspect
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0418_tool_event_ingest.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0419_tool_event_ingest.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0418_tool_event_ingest", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0419_tool_event_ingest", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -30,9 +30,9 @@ def _load_migration() -> ModuleType:
 def test_revision_continues_the_single_linear_head_and_is_expand_only() -> None:
     module = _load_migration()
 
-    assert module.revision == "0418_tool_event_ingest"
-    assert module.down_revision == "0417_run_trace_refs"
-    assert assert_single_linear_head(script_directory()) == "0418_tool_event_ingest"
+    assert module.revision == "0419_tool_event_ingest"
+    assert module.down_revision == "0418_guardrail_evasion_measurements"
+    assert assert_single_linear_head(script_directory()) == "0419_tool_event_ingest"
     assert not classify_file(_MIGRATION_PATH)
 
 

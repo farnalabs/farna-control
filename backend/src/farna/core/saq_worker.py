@@ -1543,6 +1543,22 @@ async def autonomy_shadow_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
     return stats
 
 
+async def guardrail_evasion_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
+    """System cron — hourly adversarial-evasion measurement for guardrails.
+
+    Measures every active pipeline's configured guardrails against the
+    deterministic adversarial envelope and versioned corpus, persisting one
+    org/pipeline-scoped measurement row per pipeline with value-free details.
+    One pipeline's failure never aborts the tick; ``unique=True`` on the cron
+    keeps multi-replica HA from double-sweeping a slot.
+    """
+    from farna.core.guardrails.evasion import sweep_guardrail_evasion_measurements
+
+    stats = await sweep_guardrail_evasion_measurements(_make_system_session_factory())
+    _log.info("saq.guardrail_evasion_sweep", extra=stats)
+    return stats
+
+
 async def claim_expiry(_ctx: dict[str, Any]) -> dict[str, Any]:
     """System cron — expire stale HITL claims (SAQ SOLE writer/notifier, F1)."""
     from farna.core.hitl_manager.expiry_job import expire_stale_claims
@@ -3242,6 +3258,7 @@ def _system_functions() -> list[Any]:
         run_kill_switch_drill,
         legacy_agent_return_sweep,
         autonomy_shadow_sweep,
+        guardrail_evasion_sweep,
         directory_check_cleanup,
     ]
 
@@ -3651,6 +3668,15 @@ def _system_cron_jobs() -> list[CronJob[Any]]:
         # double-apply a demotion for the same slot.
         CronJob(
             autonomy_shadow_sweep,
+            cron=_CRON_HOURLY,
+            unique=True,
+            timeout=300,
+            heartbeat=30,
+            retries=1,
+            ttl=900,
+        ),
+        CronJob(
+            guardrail_evasion_sweep,
             cron=_CRON_HOURLY,
             unique=True,
             timeout=300,
