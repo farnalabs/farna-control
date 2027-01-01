@@ -3,6 +3,15 @@ dispatch for conflicted PRs (FAR-805), run on push to main with the hourly
 cron kept only as a fallback (FAR-3606), and share one canonical Branch Fixer
 committer identity with ci.yml (FAR-3603).
 
+FAR-3825 scopes the dispatch: APPROVED conflicting PRs are owned by the Batch
+Merge conflict stage (excluded from the dispatch and manual-delivery notify
+sets and reported as merge-queue owned), while not-yet-approved conflicts are
+still dispatched under a bounded per-PR cooldown recorded as an idempotent
+marker comment. The detect and dispatch steps are EXECUTED here against a fake
+`gh` and a fake dispatch script, so the jq filters, the reviewDecision request
+and the cooldown marker logic are proven by running them rather than by
+matching source substrings.
+
 CI does not exercise ``.github/workflows/pr-conflict-reconcile.yml`` itself
 (it only runs on push/schedule/manual dispatch), so this test is the only gate
 that keeps the detection, dispatch, and notify wiring intact — the same
@@ -13,8 +22,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -420,3 +432,333 @@ def test_dispatch_failure_escalation_names_the_comment_failure_separately() -> N
     block = _dispatch_step_block()
     assert "comment post failed" in block, "Escalated ::error:: must name the comment failure (FAR-1949 review)"
     assert "the dispatch failure was webhook HTTP" in block, "Escalated ::error:: must label the webhook status as the dispatch failure (FAR-1949 review)"
+
+
+# --- FAR-3825: approved conflicts belong to the Batch Merge conflict stage; ---
+# --- not-yet-approved conflicts are dispatched under a bounded per-PR      ---
+# --- cooldown recorded as an idempotent marker comment.                   ---
+#
+# These tests EXECUTE the workflow's own detect and dispatch step scripts
+# against a fake `gh` on PATH and a fake scripts/dispatch_with_retry.sh, so
+# the jq filters, the API field request and the cooldown logic are observed
+# running rather than matched as source substrings.
+
+_HEAD_SHA = "a" * 40
+_OTHER_HEAD_SHA = "b" * 40
+_COOLDOWN_MARKER_TEMPLATE = "<!-- pr-conflict-reconciler:dispatch-cooldown head:{head} at:{at} -->"
+
+
+def _step_run(step_name: str) -> str:
+    wf = _workflow()
+    for job in (wf.get("jobs") or {}).values():
+        for step in job.get("steps", []):
+            if step.get("name") == step_name:
+                return str(step.get("run", ""))
+    raise AssertionError(f"step {step_name!r} not found in pr-conflict-reconcile.yml")
+
+
+def _materialize_step_script(tmp_path: Path, step_name: str) -> Path:
+    """Write one step's bash into tmp_path the way the runner hands it to bash:
+    `${{ ... }}` expressions substituted, and the /tmp scratch paths rebased into
+    tmp_path so a test run cannot collide with another process."""
+    script = re.sub(r"\$\{\{[^}]*\}\}", "github-expression", _step_run(step_name))
+    script = script.replace("/tmp/", f"{tmp_path}/")
+    path = tmp_path / "step.sh"
+    path.write_text(script, encoding="utf-8")
+    return path
+
+
+#: A fake `gh` answering every call the detect and dispatch steps make from
+#: environment-supplied fixtures, logging every invocation to FAKE_GH_LOG.
+_FAKE_GH = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${FAKE_GH_LOG}"
+case "$1" in
+  pr)
+    case "$2" in
+      list) cat "${FAKE_OPEN_PRS_JSON}" ;;
+      view)
+        if [ "${FAKE_PR_VIEW_RC:-0}" != "0" ]; then
+          echo "simulated gh pr view failure" >&2
+          exit "${FAKE_PR_VIEW_RC}"
+        fi
+        cat "${FAKE_COMMENTS_JSON}"
+        ;;
+      comment)
+        shift 2
+        while [ "$#" -gt 0 ]; do
+          if [ "$1" = "--body" ]; then
+            printf '%s' "$2" > "${FAKE_COMMENT_BODY_FILE:-/dev/null}"
+            shift 2
+          else
+            shift
+          fi
+        done
+        exit "${FAKE_COMMENT_RC:-0}"
+        ;;
+      *) echo "unexpected gh pr invocation: $*" >&2; exit 99 ;;
+    esac
+    ;;
+  api)
+    case "$2" in
+      repos/farnalabs/farna-control/commits/main) printf '%s\\n' "${FAKE_MAIN_SHA}" ;;
+      --paginate) printf '%s\\n' "[[]]" ;;
+      /repos/farnalabs/farna-control/pulls/*) printf '%s\\n' "${FAKE_HEAD_SHA}" ;;
+      *) echo "unexpected gh api invocation: $*" >&2; exit 99 ;;
+    esac
+    ;;
+  *) echo "unexpected gh invocation: $*" >&2; exit 99 ;;
+esac
+"""
+
+#: Stands in for scripts/dispatch_with_retry.sh: records the payload and
+#: succeeds, so the step's post-dispatch marker logic is what gets exercised.
+_FAKE_DISPATCH_SCRIPT = """#!/usr/bin/env bash
+printf 'dispatch\\n' >> "${FAKE_DISPATCH_LOG}"
+printf '%s' "${DISPATCH_BODY:-}" > "${FAKE_DISPATCH_LOG}.payload"
+exit 0
+"""
+
+
+def _install_fake_gh(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    gh = bin_dir / "gh"
+    gh.write_text(_FAKE_GH, encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+
+
+def _install_fake_dispatch_script(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir(exist_ok=True)
+    (scripts_dir / "dispatch_with_retry.sh").write_text(_FAKE_DISPATCH_SCRIPT, encoding="utf-8")
+
+
+def _step_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
+    env = dict(os.environ)
+    env.update({key: str(value) for key, value in _workflow_env(WORKFLOW).items()})
+    env.update(
+        {
+            "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
+            "GH_TOKEN": "test-token",
+            "DISPATCH_URL": "https://example.invalid/webhook",
+            "DISPATCH_SECRET": "test-secret",
+            "DISPATCH_LABEL": "Farna Control Branch Fixer",
+            "GITHUB_OUTPUT": str(tmp_path / "github_output.txt"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "github_summary.md"),
+            "FAKE_GH_LOG": str(tmp_path / "gh_calls.log"),
+            "FAKE_DISPATCH_LOG": str(tmp_path / "dispatch_calls.log"),
+            "FAKE_COMMENT_BODY_FILE": str(tmp_path / "posted_comment_body.txt"),
+            "FAKE_MAIN_SHA": "m" * 40,
+            "FAKE_HEAD_SHA": _HEAD_SHA,
+            "FAKE_OPEN_PRS_JSON": str(tmp_path / "open_prs_fixture.json"),
+            "FAKE_COMMENTS_JSON": str(tmp_path / "comments.json"),
+        }
+    )
+    env.update(overrides)
+    return env
+
+
+def _run_step(tmp_path: Path, step_name: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    script_path = _materialize_step_script(tmp_path, step_name)
+    bash = shutil.which("bash") or "/bin/bash"
+    return subprocess.run(  # noqa: S603 — fixed argv: an interpreter and a workflow-derived script
+        [bash, str(script_path)], cwd=tmp_path, env=env, capture_output=True, text=True, check=False, timeout=120
+    )
+
+
+def _open_pr(
+    number: int,
+    head: str,
+    mergeable: str = "CONFLICTING",
+    draft: bool = False,
+    labels: tuple[str, ...] = (),
+    review_decision: str = "",
+) -> dict:
+    return {
+        "number": number,
+        "headRefName": head,
+        "mergeable": mergeable,
+        "isDraft": draft,
+        "labels": [{"name": name} for name in labels],
+        "reviewDecision": review_decision,
+    }
+
+
+_OPEN_PRS_FIXTURE = [
+    _open_pr(501, "feat/approved-conflict", review_decision="APPROVED"),
+    _open_pr(502, "feat/changes-requested-conflict", review_decision="CHANGES_REQUESTED"),
+    _open_pr(503, "feat/manual-delivery-conflict", labels=("manual-delivery",), review_decision="REVIEW_REQUIRED"),
+    _open_pr(504, "feat/approved-manual-delivery-conflict", labels=("manual-delivery",), review_decision="APPROVED"),
+    _open_pr(505, "feat/unreviewed-conflict"),
+    _open_pr(506, "feat/mergeable", mergeable="MERGEABLE", review_decision="APPROVED"),
+    _open_pr(507, "feat/draft-conflict", draft=True, review_decision="CHANGES_REQUESTED"),
+]
+
+
+@pytest.mark.posix_only
+def test_detect_excludes_approved_conflicts_from_dispatch_and_reports_them_merge_queue_owned(tmp_path: Path) -> None:
+    """FAR-3825: an APPROVED conflicting PR is excluded from the dispatch set AND
+    from the manual-delivery notify set and is reported as owned by the Batch
+    Merge conflict stage; a not-yet-approved conflicting PR is still dispatched;
+    the detect step asks the API for reviewDecision."""
+    _install_fake_gh(tmp_path)
+    (tmp_path / "open_prs_fixture.json").write_text(json.dumps(_OPEN_PRS_FIXTURE), encoding="utf-8")
+    result = _run_step(tmp_path, "Find conflicted open PRs", _step_env(tmp_path))
+    assert result.returncode == 0, result.stderr
+
+    dispatch = json.loads((tmp_path / "dispatch_prs.json").read_text(encoding="utf-8"))
+    notify = json.loads((tmp_path / "notify_prs.json").read_text(encoding="utf-8"))
+    assert [pr["number"] for pr in dispatch] == [505, 502], "only not-yet-approved conflicts are dispatched (newest first); the APPROVED #501/#504 must be excluded"
+    assert [pr["number"] for pr in notify] == [503], "the APPROVED manual-delivery #504 must not get the manual-delivery note"
+
+    summary = (tmp_path / "github_summary.md").read_text(encoding="utf-8")
+    assert "Batch Merge conflict stage" in summary, "the summary must name the Batch Merge conflict stage as the owner of approved conflicts"
+    approved_section = summary.split("### Approved conflicts", 1)[1].split("### ", 1)[0]
+    assert "PR #501" in approved_section
+    assert "PR #504" in approved_section
+    assert "PR #502" not in approved_section
+
+    gh_calls = (tmp_path / "gh_calls.log").read_text(encoding="utf-8")
+    assert "--json number,headRefName,mergeable,isDraft,labels,reviewDecision" in gh_calls, "the detect step must request reviewDecision from gh pr list"
+
+
+def _cooldown_marker(head: str, at_epoch: int) -> str:
+    return _COOLDOWN_MARKER_TEMPLATE.format(head=head, at=at_epoch) + "\nBranch Fixer dispatched to reconcile this PR's merge conflict with `origin/main`."
+
+
+def _prepare_dispatch_step(tmp_path: Path, comments: list[str], pr_numbers: tuple[int, ...] = (700,)) -> None:
+    _install_fake_gh(tmp_path)
+    _install_fake_dispatch_script(tmp_path)
+    (tmp_path / "dispatch_prs.json").write_text(
+        json.dumps([{"number": number, "headRefName": f"feat/pr-{number}"} for number in pr_numbers]),
+        encoding="utf-8",
+    )
+    (tmp_path / "comments.json").write_text(
+        json.dumps({"comments": [{"body": body} for body in comments]}),
+        encoding="utf-8",
+    )
+
+
+def _run_dispatch_step(tmp_path: Path, **env_overrides: str) -> subprocess.CompletedProcess[str]:
+    return _run_step(tmp_path, "Dispatch the Branch Fixer", _step_env(tmp_path, **env_overrides))
+
+
+@pytest.mark.posix_only
+def test_cooldown_marker_suppresses_repeat_dispatch_for_the_same_head(tmp_path: Path) -> None:
+    """FAR-3825: a fresh cooldown marker naming the PR's current head SHA skips
+    that PR, so a PR that stays conflicted is not re-dispatched on every push to
+    main."""
+    _prepare_dispatch_step(tmp_path, comments=[_cooldown_marker(_HEAD_SHA, int(time.time()) - 60)])
+    result = _run_dispatch_step(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "FAR-3825 cooldown" in result.stdout, "the skip must say it was the cooldown"
+    assert not (tmp_path / "dispatch_calls.log").exists(), "a fresh cooldown marker must prevent the dispatch"
+    assert "skipped=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
+    assert "pr comment" not in (tmp_path / "gh_calls.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.posix_only
+def test_cooldown_allows_dispatch_once_the_marker_is_stale_and_records_a_new_marker(tmp_path: Path) -> None:
+    """FAR-3825: the cooldown is bounded - a marker older than the window no
+    longer suppresses dispatch, and the new dispatch records its own marker."""
+    cooldown_seconds = int(_workflow_env(WORKFLOW)["CONFLICT_DISPATCH_COOLDOWN_MINUTES"]) * 60
+    stale_at = int(time.time()) - cooldown_seconds - 60
+    _prepare_dispatch_step(tmp_path, comments=[_cooldown_marker(_HEAD_SHA, stale_at)])
+    result = _run_dispatch_step(tmp_path)
+    assert result.returncode == 0, result.stderr
+    dispatch_calls = (tmp_path / "dispatch_calls.log").read_text(encoding="utf-8").strip().splitlines()
+    assert len(dispatch_calls) == 1, "a stale cooldown marker must not suppress dispatch"
+    assert "dispatched=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
+    gh_calls = (tmp_path / "gh_calls.log").read_text(encoding="utf-8")
+    assert "pr comment 700 --repo farnalabs/farna-control" in gh_calls, "the dispatch must record a cooldown marker comment"
+    assert f"head:{_HEAD_SHA}" in gh_calls, "the new marker must name the dispatched head SHA"
+
+
+@pytest.mark.posix_only
+def test_cooldown_does_not_suppress_a_new_head(tmp_path: Path) -> None:
+    """FAR-3825: the marker is keyed on the PR head, so a push (a new head SHA)
+    dispatches fresh immediately even inside the window."""
+    _prepare_dispatch_step(tmp_path, comments=[_cooldown_marker(_OTHER_HEAD_SHA, int(time.time()) - 60)])
+    result = _run_dispatch_step(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "dispatch_calls.log").exists(), "a marker for a different head must not suppress dispatch"
+    assert "dispatched=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.posix_only
+def test_cooldown_marker_written_by_the_step_suppresses_the_next_cycle(tmp_path: Path) -> None:
+    """FAR-3825: the marker the step WRITES is the marker the step READS - a
+    second cycle fed the first cycle's posted comment skips the PR."""
+    _prepare_dispatch_step(tmp_path, comments=[])
+    first = _run_dispatch_step(tmp_path)
+    assert first.returncode == 0, first.stderr
+    posted_body = (tmp_path / "posted_comment_body.txt").read_text(encoding="utf-8")
+    assert f"<!-- pr-conflict-reconciler:dispatch-cooldown head:{_HEAD_SHA}" in posted_body, "the posted marker must carry the dispatched head SHA in the format the cooldown read parses"
+
+    # Second cycle: the comment the first cycle posted is now a comment on the PR.
+    (tmp_path / "comments.json").write_text(json.dumps({"comments": [{"body": posted_body}]}), encoding="utf-8")
+    (tmp_path / "dispatch_calls.log").unlink()
+    (tmp_path / "github_output.txt").unlink()
+    second = _run_dispatch_step(tmp_path)
+    assert second.returncode == 0, second.stderr
+    assert "FAR-3825 cooldown" in second.stdout
+    assert not (tmp_path / "dispatch_calls.log").exists(), "the marker written by the first cycle must suppress the second"
+    assert "skipped=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.posix_only
+def test_cooldown_marker_read_failure_is_loud_and_still_dispatches(tmp_path: Path) -> None:
+    """FAR-3825 (FAR-528 fail-open): failing to read the marker comment must not
+    block the dispatch, and must be loud rather than silent."""
+    _prepare_dispatch_step(tmp_path, comments=[])
+    result = _run_dispatch_step(tmp_path, FAKE_PR_VIEW_RC="1")
+    assert result.returncode == 0, result.stderr
+    assert "::warning::Could not read comments for PR #700" in result.stdout
+    assert "dispatching without the cooldown guard" in result.stdout
+    assert (tmp_path / "dispatch_calls.log").exists(), "a marker read failure must not block dispatch"
+    assert "dispatched=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.posix_only
+def test_cooldown_marker_write_failure_is_loud_and_does_not_undo_the_dispatch(tmp_path: Path) -> None:
+    """FAR-3825 (FAR-1949 loudness): the marker comment is written AFTER the
+    dispatch, so a comment failure must neither fail the run nor hide itself."""
+    _prepare_dispatch_step(tmp_path, comments=[])
+    result = _run_dispatch_step(tmp_path, FAKE_COMMENT_RC="1")
+    assert result.returncode == 0, result.stderr
+    assert "::warning::PR #700: the Branch Fixer was dispatched, but the FAR-3825 dispatch-cooldown marker comment could not be posted" in result.stdout
+    assert "dispatched=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.posix_only
+def test_malformed_cooldown_window_is_loud_and_disables_the_cooldown(tmp_path: Path) -> None:
+    """FAR-3825: a malformed CONFLICT_DISPATCH_COOLDOWN_MINUTES must not wedge or
+    silently disable the cooldown - it warns and proceeds without the cooldown."""
+    _prepare_dispatch_step(tmp_path, comments=[])
+    result = _run_dispatch_step(tmp_path, CONFLICT_DISPATCH_COOLDOWN_MINUTES="soon")
+    assert result.returncode == 0, result.stderr
+    assert "::warning::CONFLICT_DISPATCH_COOLDOWN_MINUTES is not a whole number of minutes" in result.stdout
+    assert "dispatched=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.posix_only
+def test_leading_zero_cooldown_window_is_loud_and_disables_the_cooldown(tmp_path: Path) -> None:
+    """A leading-zero value must not reach bash arithmetic as octal."""
+    _prepare_dispatch_step(tmp_path, comments=[])
+    result = _run_dispatch_step(tmp_path, CONFLICT_DISPATCH_COOLDOWN_MINUTES="090")
+    assert result.returncode == 0, result.stderr
+    assert "::warning::CONFLICT_DISPATCH_COOLDOWN_MINUTES is not a whole number of minutes" in result.stdout
+    assert "dispatched=1" in (tmp_path / "github_output.txt").read_text(encoding="utf-8")
+
+
+def test_cooldown_window_is_a_named_workflow_env() -> None:
+    """FAR-3825: the cooldown window is a named workflow env rather than a magic
+    literal buried in the shell, and the dispatch step uses it."""
+    env = _workflow_env(WORKFLOW)
+    window = env.get("CONFLICT_DISPATCH_COOLDOWN_MINUTES")
+    assert window is not None, "the per-PR conflict-dispatch cooldown window must be a named workflow env"
+    assert str(window).isdigit(), "the cooldown window must be a whole number of minutes"
+    assert int(str(window)) > 0
+    step = _step_run("Dispatch the Branch Fixer")
+    assert "CONFLICT_DISPATCH_COOLDOWN_MINUTES" in step
+    assert "dispatch-cooldown" in step
