@@ -127,6 +127,7 @@ from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
     LastAdminLockoutUnavailableError,
+    acquire_last_admin_org_locks,
     assert_not_last_admin,
 )
 from farna.db.crud.org_membership import get_membership_by_account_and_org, list_memberships_for_org
@@ -567,7 +568,10 @@ async def _deactivate_scim_user(
             status.HTTP_409_CONFLICT,
             _MSG_NO_ACTIVE_ADMIN_EXISTS,
         )
-    await lock_scim_target_memberships(session, user_id=user_id)
+    locked_memberships = await lock_scim_target_memberships(session, user_id=user_id)
+    deactivation_org_ids = {locked.organisation_id for locked in locked_memberships if locked.deactivated_at is None}
+    deactivation_org_ids.add(org_id)
+    await acquire_last_admin_org_locks(session, sorted(deactivation_org_ids))
     await assert_not_last_admin(
         session,
         org_id=org_id,
@@ -2384,7 +2388,10 @@ async def delete_user(
                 deleted = True
             else:
                 _refuse_system_admin_mutation(request, account)
-                await lock_scim_target_memberships(session, user_id=user_id)
+                locked_memberships = await lock_scim_target_memberships(session, user_id=user_id)
+                deactivation_org_ids = {locked.organisation_id for locked in locked_memberships if locked.deactivated_at is None}
+                deactivation_org_ids.add(principal.organisation_id)
+                await acquire_last_admin_org_locks(session, sorted(deactivation_org_ids))
                 await assert_not_last_admin(
                     session,
                     org_id=principal.organisation_id,

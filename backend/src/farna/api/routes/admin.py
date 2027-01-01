@@ -92,6 +92,7 @@ from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
     LastAdminLockoutUnavailableError,
     LastSystemAdminLockoutError,
+    acquire_last_admin_org_locks,
     assert_not_last_admin,
     assert_not_last_system_admin,
 )
@@ -2098,7 +2099,7 @@ async def admin_deactivate_user(
             # Canonical lock order: target memberships (ascending organisation
             # id) before any team row; the helper also owns this lock set for
             # the cross-org SCIM guard below.
-            await _lock_deactivation_target_memberships(session, current_user, user_id)
+            locked_memberships = (await _lock_deactivation_target_memberships(session, current_user, user_id))[0]
             membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
             if membership is None:
                 raise HTTPException(
@@ -2114,6 +2115,10 @@ async def admin_deactivate_user(
             await _refuse_scim_managed_user(session, settings, current_user.organisation_id, account, membership)
             await _refuse_cross_org_scim_managed_deactivation(session, settings, current_user, user_id, account)
             await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, account)
+
+            deactivation_org_ids = {locked.organisation_id for locked in locked_memberships if locked.deactivated_at is None}
+            deactivation_org_ids.add(current_user.organisation_id)
+            await acquire_last_admin_org_locks(session, sorted(deactivation_org_ids))
 
             await assert_not_last_admin(
                 session,

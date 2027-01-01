@@ -15,7 +15,7 @@ transaction). On polling EXHAUSTION the guard raises an error that surfaces as
 
 import asyncio
 import uuid
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 from typing import Any
 
 from sqlalchemy import func, select, text
@@ -76,6 +76,27 @@ async def _acquire_org_lock(session: AsyncSession, org_id: uuid.UUID) -> None:
         await asyncio.sleep(_POLL_INTERVAL)
 
 
+async def acquire_last_admin_org_locks(
+    session: AsyncSession,
+    org_ids: Iterable[uuid.UUID],
+) -> None:
+    """Acquire every org's last-admin advisory xact lock in ascending org-id order.
+
+    This is the single ordering entry point for the last-admin advisory locks.
+    A path that touches several organisations (cross-org deactivation) must
+    acquire the whole set here BEFORE the last-admin guard and before the
+    ``deactivate_break_glass`` SECURITY DEFINER, which locks the same
+    organisations in the same ascending order. Taking one org's lock first and
+    waiting on another later reverses the order between two concurrent callers
+    and deadlocks. Duplicate ids collapse to one lock; a non-PostgreSQL dialect
+    is a no-op.
+    """
+    if await _dialect_name(session) != "postgresql":
+        return
+    for org_id in sorted(set(org_ids)):
+        await _acquire_org_lock(session, org_id)
+
+
 async def assert_not_last_admin(
     session: AsyncSession,
     *,
@@ -86,15 +107,15 @@ async def assert_not_last_admin(
 ) -> None:
     """Reject a mutation that would leave the org with zero ACTIVE, non-break-glass admins.
 
-    ``target_role_after`` / ``target_active_after`` describe the POST-mutation
-    state. Remaining admins = (other active non-break-glass admins) + (1 if the
-    target itself remains an active non-break-glass admin). Raises
-    ``LastAdminLockoutError`` (mapped to 422 REST / 409 SCIM) when the result
-    would be zero.
+    Acquires the org's last-admin advisory lock through
+    :func:`acquire_last_admin_org_locks` so every writer shares one ordered
+    lock entry point. ``target_role_after`` / ``target_active_after`` describe
+    the POST-mutation state. Remaining admins = (other active non-break-glass
+    admins) + (1 if the target itself remains an active non-break-glass admin).
+    Raises ``LastAdminLockoutError`` (mapped to 422 REST / 409 SCIM) when the
+    result would be zero.
     """
-    dialect = await _dialect_name(session)
-    if dialect == "postgresql":
-        await _acquire_org_lock(session, org_id)
+    await acquire_last_admin_org_locks(session, (org_id,))
 
     target_row: Any = await session.execute(select(Account.active, Account.is_break_glass).where(Account.id == target_account_id))
     target = target_row.first()
