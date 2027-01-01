@@ -249,4 +249,4 @@ def test_migration_metadata_constraints_and_rls() -> None:
 
 
 def test_migration_keeps_a_single_linear_head() -> None:
-    assert assert_single_linear_head(script_directory()) == "0421_definition_workspace_scope_remainder"
+    assert assert_single_linear_head(script_directory()) == "0422_definition_workspace_scope_remainder"

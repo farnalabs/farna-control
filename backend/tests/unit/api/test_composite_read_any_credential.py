@@ -68,6 +68,9 @@ def _make_template(*, organisation_id: uuid.UUID = _ORG_ID) -> MagicMock:
     t.account_id = _USER_ID
     t.created_at = _NOW
     t.updated_at = _NOW
+    t.visibility = "org"
+    t.owner_team_id = None
+    t.workspace_id = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
     return t
 
 

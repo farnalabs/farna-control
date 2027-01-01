@@ -23,6 +23,7 @@ async def create_schema(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     description: str | None,
     parameters: list[dict[str, Any]],
@@ -30,6 +31,8 @@ async def create_schema(
 ) -> ParameterSchema:
     schema = ParameterSchema(
         organisation_id=org_id,
+        workspace_id=workspace_id,
+        visibility="org",
         name=name,
         description=description,
         parameters=parameters,
@@ -85,12 +88,18 @@ async def list_schemas(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID | None = None,
     cursor: str | None = None,
     page: int = 1,
     limit: int = 20,
 ) -> PageResult[ParameterSchema]:
     q = select(ParameterSchema).where(ParameterSchema.organisation_id == org_id).where(ParameterSchema.deleted_at.is_(None))
-    total_result = await session.execute(select(func.count()).select_from(ParameterSchema).where(ParameterSchema.organisation_id == org_id).where(ParameterSchema.deleted_at.is_(None)))
+    if workspace_id is not None:
+        q = q.where(ParameterSchema.workspace_id == workspace_id)
+    count_stmt = select(func.count()).select_from(ParameterSchema).where(ParameterSchema.organisation_id == org_id).where(ParameterSchema.deleted_at.is_(None))
+    if workspace_id is not None:
+        count_stmt = count_stmt.where(ParameterSchema.workspace_id == workspace_id)
+    total_result = await session.execute(count_stmt)
     total = total_result.scalar_one()
 
     if cursor is not None:

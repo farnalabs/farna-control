@@ -886,7 +886,11 @@ class _LocalGitSandbox:
             timeout = max(0.001, min(float(timeout_seconds), timeout))
         started = time.monotonic()
         metadata_before = await asyncio.to_thread(self._git_metadata_snapshot)
-        scratch_dir = await asyncio.to_thread(tempfile.mkdtemp, prefix="farna-control-find-fix-tmp-")
+        # Canonicalize the scratch directory: the sandbox request resolves the
+        # allow-listed readwrite paths (temp_dir), so HOME/TMPDIR must match the
+        # resolved path (on macOS /var is a symlink to /private/var).
+        scratch_root = await asyncio.to_thread(tempfile.mkdtemp, prefix="farna-control-find-fix-tmp-")
+        scratch_dir = await asyncio.to_thread(os.path.realpath, scratch_root)
         policy = SandboxPolicy(
             workspace_dir=str(self._root.resolve()),
             temp_dir=scratch_dir,
@@ -1047,29 +1051,27 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
         candidate = validate_host_workspace_path(workspace)
     except WorkspacePathValidationError as exc:
         raise FindFixError(f"workspace path is invalid ({exc.code})", error_code=_CODE_WORKSPACE_INVALID) from exc
-    from farna.core.workspace_allowlist import list_runner_workspace_folders
+    from farna.core.workspace_allowlist import list_runner_workspace_folders, revalidate_selected_folder
 
     async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         folders = await list_runner_workspace_folders(session, org_id)
-    for folder in folders:
-        stored_path = folder.path
-        try:
-            folder_root = validate_host_workspace_path(stored_path)
-        except WorkspacePathValidationError:
-            continue
-        if str(folder_root) != stored_path:
-            if candidate == folder_root:
-                raise FindFixError(
-                    "allowlisted workspace folder no longer resolves to its stored path (workspace_path_changed); re-add it after reviewing the change",
-                    error_code=_CODE_WORKSPACE_INVALID,
-                )
-            continue
-        if candidate != folder_root:
-            continue
-        if getattr(folder, "read_only", False):
-            raise FindFixError("the selected workspace folder is read-only", error_code="find_fix.workspace_read_only")
-        return folder_root
-    raise FindFixError("workspace is not in the organisation allowlist", error_code="find_fix.workspace_not_allowed")
+    requested_path = workspace.strip().rstrip("/")
+    candidate_path = str(candidate)
+    matched = next((folder for folder in folders if folder.path == requested_path), None)
+    if matched is None:
+        matched = next((folder for folder in folders if folder.path == candidate_path), None)
+    if matched is None:
+        raise FindFixError("workspace is not in the organisation allowlist", error_code="find_fix.workspace_not_allowed")
+    try:
+        revalidate_selected_folder(matched)
+    except WorkspacePathValidationError as exc:
+        raise FindFixError(
+            "allowlisted workspace folder no longer resolves to its stored path (workspace_path_changed); re-add it after reviewing the change",
+            error_code=_CODE_WORKSPACE_INVALID,
+        ) from exc
+    if getattr(matched, "read_only", False):
+        raise FindFixError("the selected workspace folder is read-only", error_code="find_fix.workspace_read_only")
+    return candidate
 
 
 def _connector_read_permitted(connector_hub: Any, connector_id: Any) -> bool:

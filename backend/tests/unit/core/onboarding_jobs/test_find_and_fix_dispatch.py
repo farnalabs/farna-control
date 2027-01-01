@@ -2589,7 +2589,7 @@ async def test_resolve_workspace_root_refuses_retargeted_allowlisted_symlink(tmp
 
     policy = _policy()
     request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(original)}, policy=policy)
-    folder = SimpleNamespace(path=str(original), read_only=False)
+    folder = SimpleNamespace(id=uuid.uuid4(), path=str(original), read_only=False)
     with (
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder])),
         pytest.raises(FindFixError, match="workspace_path_changed") as excinfo,
@@ -2600,11 +2600,117 @@ async def test_resolve_workspace_root_refuses_retargeted_allowlisted_symlink(tmp
     valid = tmp_path / "valid"
     valid.mkdir()
     valid_request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(valid)}, policy=policy)
-    valid_folder = SimpleNamespace(path=str(valid), read_only=False)
+    valid_folder = SimpleNamespace(id=uuid.uuid4(), path=str(valid), read_only=False)
     with (
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder, valid_folder])),
     ):
         adapter = await resolve_code_source_adapter(valid_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    assert isinstance(adapter, _LocalCodeSourceAdapter)
+
+
+async def test_resolve_workspace_root_allows_valid_folder_when_other_folder_retargeted_to_it(tmp_path: Path) -> None:
+    valid = tmp_path / "valid"
+    valid.mkdir()
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    shadow.rmdir()
+    try:
+        shadow.symlink_to(valid, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(valid)}, policy=policy)
+    shadow_folder = SimpleNamespace(id=uuid.uuid4(), path=str(shadow), read_only=False)
+    valid_folder = SimpleNamespace(id=uuid.uuid4(), path=str(valid), read_only=False)
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[shadow_folder, valid_folder])),
+    ):
+        adapter = await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    assert isinstance(adapter, _LocalCodeSourceAdapter)
+
+
+async def test_resolve_workspace_root_refuses_retargeted_requested_folder_among_valid_folders(tmp_path: Path) -> None:
+    valid = tmp_path / "valid"
+    valid.mkdir()
+    retargeted = tmp_path / "retargeted"
+    retargeted.mkdir()
+    retargeted.rmdir()
+    try:
+        retargeted.symlink_to(valid, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(retargeted)}, policy=policy)
+    valid_folder = SimpleNamespace(id=uuid.uuid4(), path=str(valid), read_only=False)
+    retargeted_folder = SimpleNamespace(id=uuid.uuid4(), path=str(retargeted), read_only=False)
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[valid_folder, retargeted_folder])),
+        pytest.raises(FindFixError, match="workspace_path_changed") as excinfo,
+    ):
+        await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    assert excinfo.value.error_code == "find_fix.workspace_invalid"
+
+
+async def test_resolve_workspace_root_allows_stored_folder_requested_via_symlink_alias(tmp_path: Path) -> None:
+    stored = tmp_path / "stored"
+    stored.mkdir()
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(stored, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(alias)}, policy=policy)
+    stored_folder = SimpleNamespace(id=uuid.uuid4(), path=str(stored), read_only=False)
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[stored_folder])),
+    ):
+        adapter = await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     assert isinstance(adapter, _LocalCodeSourceAdapter)
 
 
@@ -3366,7 +3472,12 @@ async def test_local_adapter_prunes_ref_paths_and_respects_limit_and_walk_case(t
     assert [item["path"] for item in pruned.items] == ["src/calc.py"]
     limited = await adapter.list_files(ref="main", limit=1)
     assert len(limited.items) == 1
-    weird = tmp_path / ".GIT"
+    # Nested so the directory name can differ from .git only by case: a
+    # case-insensitive filesystem (macOS) cannot hold .GIT beside the .git
+    # created by the init above.
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    weird = nested / ".GIT"
     weird.mkdir()
     (weird / "hidden.py").write_text("hidden\n", encoding="utf-8")
     walked = await adapter.list_files(limit=50)

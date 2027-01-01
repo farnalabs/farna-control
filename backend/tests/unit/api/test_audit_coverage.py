@@ -39,6 +39,7 @@ _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _CREATE_PATH = "/api/v1/parameter-schemas"
 _CREATE_EVENT = "parameter_schema_created"
+_WORKSPACE_ID = "00000000-0000-0000-0000-0000000000d1"
 
 
 def _make_settings() -> Settings:
@@ -106,6 +107,9 @@ def _make_schema() -> MagicMock:
     schema.account_id = _USER_ID
     schema.created_at = _NOW
     schema.updated_at = _NOW
+    schema.visibility = "org"
+    schema.owner_team_id = None
+    schema.workspace_id = uuid.UUID(_WORKSPACE_ID)
     return schema
 
 
@@ -142,7 +146,8 @@ def client(route_session: AsyncMock, audit_session_mock: AsyncMock) -> Generator
         org_role="admin",
     )
     app.dependency_overrides[get_plan_context] = lambda: MagicMock()
-    yield TestClient(app)
+    with patch("farna.api.routes.parameter_schemas.require_workspace_open", new_callable=AsyncMock):
+        yield TestClient(app)
     app.dependency_overrides.clear()
 
 
@@ -171,7 +176,7 @@ def test_successful_mutation_emits_exactly_one_audit_event(client: TestClient, a
         rls_org,
         rls_user,
     ):
-        resp = client.post(_CREATE_PATH, json={"name": "Created"})
+        resp = client.post(_CREATE_PATH, json={"name": "Created", "workspace_id": _WORKSPACE_ID})
 
     assert resp.status_code == 201, resp.text
     assert captured.call_count == 1, f"expected exactly one audit event, got {captured.call_count}"
@@ -221,7 +226,7 @@ def test_fail_open_logs_and_does_not_raise(client: TestClient, caplog: pytest.Lo
         rls_org,
         rls_user,
     ):
-        resp = client.post(_CREATE_PATH, json={"name": "Created"})
+        resp = client.post(_CREATE_PATH, json={"name": "Created", "workspace_id": _WORKSPACE_ID})
 
     assert resp.status_code == 201, resp.text
     messages = [record.getMessage() for record in caplog.records]
@@ -238,7 +243,7 @@ def test_fail_open_logs_a_real_append_failure_from_the_shared_helper(client: Tes
         rls_org,
         rls_user,
     ):
-        resp = client.post(_CREATE_PATH, json={"name": "Created"})
+        resp = client.post(_CREATE_PATH, json={"name": "Created", "workspace_id": _WORKSPACE_ID})
 
     assert resp.status_code == 201, resp.text
     messages = [record.getMessage() for record in caplog.records]

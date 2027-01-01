@@ -194,6 +194,14 @@ class TestRunsSpecialCase:
             # Workspaces carry the visibility pair; registered for team-scope
             # parity with DB RLS.
             "workspaces",
+            # FAR-3679: parameter schemas and composite templates carry the
+            # visibility pair; registered for team-scope parity with DB RLS.
+            "parameter_schemas",
+            "composite_templates",
+            # FAR-3808: agents and schemas carry the visibility pair; registered
+            # for team-scope parity with DB RLS.
+            "agents",
+            "schemas",
         }
 
     def test_run_model_has_no_visibility_column(self) -> None:

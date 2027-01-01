@@ -252,9 +252,10 @@ class _PipelineBundle(NamedTuple):
     checks_error: str | None
     environment_profiles: dict[str, dict[str, Any]]
     environment_profiles_error: str | None
-    # GET /api/v1/workspaces lookup maps for explicit pipeline workspaces (ADR 077).
     workspace_ids_by_name: dict[str, str]
     workspace_ids_by_id: dict[str, str]
+    ambiguous_workspace_names: dict[str, int]
+    ambiguous_workspace_ids: dict[str, int]
     workspaces_error: str | None
 
 
@@ -885,6 +886,15 @@ class ApplyExecutor:
         ``users_error`` so only the owner-declaring pipelines block with
         that specific reason.
 
+        The workspace lookup (/workspaces) is fetched LAZILY — only when the
+        config declares pipelines — and a fetch failure is contained the same
+        way: stored as ``workspaces_error`` so only the workspace-declaring
+        pipelines block with that reason. A workspace name or id matched by
+        more than one row is reported as ``ambiguous_workspace_names`` /
+        ``ambiguous_workspace_ids`` (key -> match count; ambiguous keys are
+        EXCLUDED from the lookup maps, so resolution blocks the affected
+        pipelines instead of silently picking a row).
+
         Triggers are keyed by ``pipeline/name`` (pre-name rows and triggers
         whose pipeline is invisible are unmanaged by apply); the ``agents``
         entry maps agent name -> id for node ref resolution. Duplicate-name
@@ -942,7 +952,6 @@ class ApplyExecutor:
         needs_users = any(entity.business_owner_email or entity.reliability_owner_email for entity in config.entities.pipelines)
         needs_checks = any(entity.graph is not None and any(node.policy_gate is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
         needs_environment_profiles = any(entity.graph is not None and any(node.environment_profile_id is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
-        # ADR 077: every declared pipeline requires workspace resolution.
         # /pipelines is fetched once here: BOTH helpers need it (graph
         # normalisation reads pipeline ids, the trigger identity map reads
         # pipeline id -> name).
@@ -1014,6 +1023,8 @@ class ApplyExecutor:
             "environment_profiles_error": bundle.environment_profiles_error,
             "workspace_ids_by_name": bundle.workspace_ids_by_name,
             "workspace_ids_by_id": bundle.workspace_ids_by_id,
+            "ambiguous_workspace_names": bundle.ambiguous_workspace_names,
+            "ambiguous_workspace_ids": bundle.ambiguous_workspace_ids,
             "workspaces_error": bundle.workspaces_error,
             "ambiguous_agent_names": bundle.ambiguous_agent_names,
             "ambiguous_pipeline_names": bundle.ambiguous_pipeline_names,
@@ -1085,9 +1096,13 @@ class ApplyExecutor:
         environment_profiles, environment_profiles_error = self._fetch_environment_profile_lookup(
             enabled=needs_environment_profiles,
         )
-        workspace_ids_by_name, workspace_ids_by_id, workspaces_error = self._fetch_workspace_lookup(
-            enabled=workspace_lookup_enabled,
-        )
+        (
+            workspace_ids_by_name,
+            workspace_ids_by_id,
+            ambiguous_workspace_names,
+            ambiguous_workspace_ids,
+            workspaces_error,
+        ) = self._fetch_workspace_lookup(enabled=workspace_lookup_enabled)
 
         ambiguous_agent_names = _duplicate_name_counts(agents_list)
         agents = {item["name"]: item["id"] for item in agents_list if item.get("name") is not None and item["name"] not in ambiguous_agent_names}
@@ -1112,6 +1127,8 @@ class ApplyExecutor:
             environment_profiles_error=environment_profiles_error,
             workspace_ids_by_name=workspace_ids_by_name,
             workspace_ids_by_id=workspace_ids_by_id,
+            ambiguous_workspace_names=ambiguous_workspace_names,
+            ambiguous_workspace_ids=ambiguous_workspace_ids,
             workspaces_error=workspaces_error,
         )
 
@@ -1137,28 +1154,38 @@ class ApplyExecutor:
         self,
         *,
         enabled: bool,
-    ) -> tuple[dict[str, str], dict[str, str], str | None]:
-        """Fetch the workspace lookup lazily, storing a fetch failure."""
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, int], dict[str, int], str | None]:
+        """Fetch workspace lookups lazily, storing failures and ambiguities."""
         workspace_ids_by_name: dict[str, str] = {}
         workspace_ids_by_id: dict[str, str] = {}
+        ambiguous_workspace_names: dict[str, int] = {}
+        ambiguous_workspace_ids: dict[str, int] = {}
         workspaces_error: str | None = None
         if not enabled:
-            return workspace_ids_by_name, workspace_ids_by_id, workspaces_error
+            return workspace_ids_by_name, workspace_ids_by_id, ambiguous_workspace_names, ambiguous_workspace_ids, workspaces_error
         try:
             workspaces_list = self._get_paginated(_PATH_WORKSPACES)
+            name_matches: dict[str, list[str]] = {}
+            id_matches: dict[str, list[str]] = {}
             for workspace_item in workspaces_list:
                 workspace_uuid = workspace_item.get("id")
                 workspace_name = workspace_item.get("name")
                 if workspace_uuid is None:
                     continue
                 workspace_id_text = str(workspace_uuid)
-                workspace_ids_by_id[workspace_id_text.lower()] = workspace_id_text
+                workspace_id_key = workspace_id_text.lower()
+                id_matches.setdefault(workspace_id_key, []).append(workspace_id_text)
                 if workspace_name is not None:
-                    workspace_ids_by_name[str(workspace_name).lower()] = workspace_id_text
+                    name_key = str(workspace_name).lower()
+                    name_matches.setdefault(name_key, []).append(workspace_id_text)
+            ambiguous_workspace_names = {key: len(ids) for key, ids in name_matches.items() if len(ids) > 1}
+            ambiguous_workspace_ids = {key: len(ids) for key, ids in id_matches.items() if len(ids) > 1}
+            workspace_ids_by_name = {key: ids[0] for key, ids in name_matches.items() if len(ids) == 1}
+            workspace_ids_by_id = {key: ids[0] for key, ids in id_matches.items() if len(ids) == 1}
         except ApplyHttpError as exc:
             workspaces_error = str(exc)
             _log.warning("apply.fetch_workspaces_failed: %s", workspaces_error)
-        return workspace_ids_by_name, workspace_ids_by_id, workspaces_error
+        return workspace_ids_by_name, workspace_ids_by_id, ambiguous_workspace_names, ambiguous_workspace_ids, workspaces_error
 
     def _normalize_pipeline_graphs(
         self,
@@ -1638,6 +1665,8 @@ def _empty_current() -> dict[str, Any]:
         "users_error": None,
         "workspace_ids_by_name": {},
         "workspace_ids_by_id": {},
+        "ambiguous_workspace_names": {},
+        "ambiguous_workspace_ids": {},
         "workspaces_error": None,
         "checks": {},
         "checks_error": None,
@@ -1762,22 +1791,51 @@ def _find(
     raise KeyError(msg)
 
 
-def resolve_entity_workspace_id(entity: Any, current_entities: dict[str, Any]) -> str:
+def resolve_workspace_declaration(declared_raw: str | None, current_entities: dict[str, Any]) -> str:
+    """Resolve a declared ``workspace`` (name or UUID) to its workspace id.
+
+    Raises :class:`ApplyEntityResolutionError` (loud; the caller blocks/fails
+    the entity) when the workspace lookup failed, the declaration does not
+    match a workspace returned by GET /api/v1/workspaces, or the declaration
+    is ambiguous. Names match case-insensitively (the server's live-name
+    uniqueness is case-insensitive); a UUID value also matches by id. An
+    ambiguous match includes a name or id matched by multiple workspaces, and
+    a declared value that matches one workspace by name and another by id.
+
+    ``None`` (a definition entity that did not declare a workspace) resolves
+    to the organisation's ``Default`` workspace.
+    """
     from farna.cli.apply.models import ApplyEntityResolutionError
 
-    raw = getattr(entity, "workspace", None)
-    declared = raw.strip() if isinstance(raw, str) and raw.strip() else "Default"
+    declared = declared_raw.strip() if isinstance(declared_raw, str) and declared_raw.strip() else "Default"
+    declared_key = declared.lower()
     workspaces_error = current_entities.get("workspaces_error")
     if workspaces_error:
         raise ApplyEntityResolutionError(f"cannot resolve workspace {declared!r}: {workspaces_error}")
     by_name = current_entities.get("workspace_ids_by_name") or {}
     by_id = current_entities.get("workspace_ids_by_id") or {}
-    resolved = by_name.get(declared.lower())
-    if resolved is None:
-        resolved = by_id.get(declared.lower())
+    ambiguous_names = current_entities.get("ambiguous_workspace_names") or {}
+    ambiguous_ids = current_entities.get("ambiguous_workspace_ids") or {}
+    ambiguity_parts: list[str] = []
+    if declared_key in ambiguous_names:
+        ambiguity_parts.append(f"ambiguous name, {ambiguous_names[declared_key]} matches")
+    if declared_key in ambiguous_ids:
+        ambiguity_parts.append(f"ambiguous id, {ambiguous_ids[declared_key]} matches")
+    if ambiguity_parts:
+        raise ApplyEntityResolutionError(f"workspace {declared!r}: {'; '.join(ambiguity_parts)}")
+    name_match = by_name.get(declared_key)
+    id_match = by_id.get(declared_key)
+    if name_match is not None and id_match is not None and name_match != id_match:
+        raise ApplyEntityResolutionError(f"workspace {declared!r} is ambiguous: matches workspace {name_match} by name and workspace {id_match} by id")
+    resolved = name_match if name_match is not None else id_match
     if resolved is None:
         raise ApplyEntityResolutionError(f"workspace {declared!r} does not resolve to a workspace in this organisation")
     return str(resolved)
+
+
+def resolve_entity_workspace_id(entity: Any, current_entities: dict[str, Any]) -> str:
+    """Resolve an apply entity's optional declared ``workspace`` to its workspace id."""
+    return resolve_workspace_declaration(getattr(entity, "workspace", None), current_entities)
 
 
 __all__ = [
@@ -1788,4 +1846,5 @@ __all__ = [
     "has_blockers",
     "resolve_entity_workspace_id",
     "resolve_secret_refs",
+    "resolve_workspace_declaration",
 ]
