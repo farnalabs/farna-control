@@ -68,6 +68,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.run_scope import team_boundary_blocked
 from farna.db.models.check_dataset import CheckDataset
 from farna.db.models.check_suite import CheckSuite
+from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.external_agent import ExternalAgent
@@ -75,6 +76,7 @@ from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.mcp_server import McpServer
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.system_map import SystemMap
 from farna.db.models.team import Team
@@ -374,6 +376,8 @@ resolve_mcp_server_team_scope = team_scope_resolver(McpServer, path_param="serve
 # registry completeness and enforced by DB RLS alone — the same DB-RLS-only
 # posture as the core tables (FAR-1514) and the FAR-1692 registries.
 resolve_system_map_team_scope = team_scope_resolver(SystemMap, path_param="map_id")
+resolve_parameter_schema_team_scope = team_scope_resolver(ParameterSchema, path_param="schema_id")
+resolve_composite_template_team_scope = team_scope_resolver(CompositeTemplate, path_param="template_id")
 # FAR-3678: Workspace grouping container (ADR 077 §1). Resolver registered for
 # registry completeness and wired on the workspace get/update/delete routes.
 resolve_workspace_team_scope = team_scope_resolver(Workspace, path_param="workspace_id")
@@ -486,6 +490,8 @@ TEAM_SCOPED_RESOLVERS: dict[str, TeamScopeProvider] = {
     "mcp_servers": resolve_mcp_server_team_scope,
     "system_maps": resolve_system_map_team_scope,
     "workspaces": resolve_workspace_team_scope,
+    "parameter_schemas": resolve_parameter_schema_team_scope,
+    "composite_templates": resolve_composite_template_team_scope,
 }
 
 _CREATE_DENIAL_DETAIL = "Cannot assign a resource to a team you are not a member of"

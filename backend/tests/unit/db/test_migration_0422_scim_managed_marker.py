@@ -1,4 +1,4 @@
-"""Migration 0421 marks the records SCIM has written (FAR-3646)."""
+"""Migration 0422 marks the records SCIM has written (FAR-3646)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, inspect
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0421_scim_managed_marker.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0422_scim_managed_marker.py"
 
 _ATTRIBUTE_COLUMNS = (
     "scim_external_id",
@@ -33,7 +33,7 @@ _ATTRIBUTE_COLUMNS = (
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0421_scim_managed_marker", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0422_scim_managed_marker", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -43,9 +43,9 @@ def _load_migration() -> ModuleType:
 
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
     module = _load_migration()
-    assert module.revision == "0421_scim_managed_marker"
-    assert module.down_revision == "0420_unattributed_preauth_errors"
-    assert assert_single_linear_head(script_directory()) == "0421_scim_managed_marker"
+    assert module.revision == "0422_scim_managed_marker"
+    assert module.down_revision == "0421_definition_workspace_scope"
+    assert assert_single_linear_head(script_directory()) == "0422_scim_managed_marker"
     assert not classify_file(_MIGRATION_PATH)
 
 
