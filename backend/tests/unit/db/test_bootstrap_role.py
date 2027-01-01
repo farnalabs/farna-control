@@ -1159,12 +1159,12 @@ class TestMain:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         caplog.set_level("INFO", logger="farna.db.bootstrap_role")
-        monkeypatch.setenv("DATABASE_ADMIN_URL", "postgres://admin:secret@db:5432/modulo")
-        monkeypatch.setenv("DATABASE_URL", "postgres://farna_control_app:apppw@db:5432/modulo")
+        monkeypatch.setenv("DATABASE_ADMIN_URL", "postgres://admin:secret@db:5432/farna_control")
+        monkeypatch.setenv("DATABASE_URL", "postgres://farna_control_app:apppw@db:5432/farna_control")
         monkeypatch.setenv("FARNA_CONTROL_BREAK_GLASS_DATABASE_URL", "")
 
         async def _ok(admin_url: str, app_url: str) -> None:
-            assert "modulo" in admin_url
+            assert "farna_control" in admin_url
 
         with patch("farna.db.bootstrap_role._bootstrap", new=_ok):
             main()
