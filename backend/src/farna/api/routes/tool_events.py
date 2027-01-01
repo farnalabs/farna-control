@@ -8,11 +8,14 @@ the app host, no ephemeral port and no per-run shared secret.
 
 from __future__ import annotations
 
+import logging
+import math
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.dependencies import (
     RunScopedToolEventCredential,
     _get_engine,
@@ -22,9 +25,35 @@ from farna.api.dependencies import (
 from farna.api.models.tool_event import ToolEventIngestResponse, ToolEventRequest
 from farna.core.audit_coverage import audited_system, bind_audit_actor_source, bind_audit_org
 from farna.core.guardrails.tool_event_ingest import dispatch_stream_unavailable_alert, ingest_tool_event
+from farna.core.rate_limiter import TokenBucketRegistry
 from farna.db.rls import set_rls_org
 
 router = APIRouter(prefix="/api/v1/runs", tags=["tool-events"])
+_log = logging.getLogger(__name__)
+
+_TOOL_EVENT_INGEST_PER_MINUTE = 120
+_TOOL_EVENT_INGEST_MAX_KEYS = 1024
+_tool_event_ingest_limiter = TokenBucketRegistry(
+    rate=_TOOL_EVENT_INGEST_PER_MINUTE / 60.0,
+    burst=_TOOL_EVENT_INGEST_PER_MINUTE,
+    max_keys=_TOOL_EVENT_INGEST_MAX_KEYS,
+)
+MAX_TOOL_EVENT_REQUEST_BYTES = 262_144
+
+
+async def _guard_tool_event_request(request: Request) -> None:
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isascii() and content_length.isdigit() and int(content_length) > MAX_TOOL_EVENT_REQUEST_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Tool event request body is too large",
+        )
+    body = await request.body()
+    if len(body) > MAX_TOOL_EVENT_REQUEST_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Tool event request body is too large",
+        )
 
 
 @router.post(
@@ -32,6 +61,7 @@ router = APIRouter(prefix="/api/v1/runs", tags=["tool-events"])
     response_model=ToolEventIngestResponse,
     status_code=status.HTTP_200_OK,
     dependencies=[
+        Depends(_guard_tool_event_request),
         Depends(audited_system("api_access_post", "run", actor_source="unauthenticated")),
     ],
 )
@@ -46,6 +76,18 @@ async def ingest_run_tool_event(
     """Ingest one reported runtime tool event for the run bound to the credential."""
     bind_audit_org(request, credential.organisation_id)
     bind_audit_actor_source(request, "authenticated")
+    ingest_key = f"tool-event-ingest:{credential.organisation_id}:{credential.run_id}"
+    if not await _tool_event_ingest_limiter.consume(ingest_key):
+        _log.warning(
+            "tool_event.ingest.rate_limited",
+            extra={"run_id": str(credential.run_id), "organisation_id": str(credential.organisation_id)},
+        )
+        retry_after = max(1, math.ceil(1 / _tool_event_ingest_limiter.rate))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many tool events for this run. Try again later.",
+            headers={RETRY_AFTER_HEADER: str(retry_after)},
+        )
     descriptor = event.to_descriptor()
     async with session.begin():
         await set_rls_org(session, credential.organisation_id)
