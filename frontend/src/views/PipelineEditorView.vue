@@ -3226,6 +3226,15 @@ async function saveGraph(): Promise<void> {
 }
 
 async function triggerRun(): Promise<void> {
+  if (pipeline.value && !isViewing.value && canRunPipeline.value && canEditGraph.value) {
+    const pendingMessage = pendingAgentVersionSaveMessage()
+    if (pendingMessage) {
+      saveGraphError.value = pendingMessage
+      runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: pendingMessage })
+      runErrorNeedsModelBackend.value = false
+      return
+    }
+  }
   await runFlowTriggerRun()
 }
 
@@ -3694,33 +3703,34 @@ function setSelectedNodeEnvironmentProfile(value: string | null) {
     runErrorNeedsModelBackend.value = false
   }
 }
-function setSelectedNodeAgentSelection(update: AgentSelectionUpdate) {
-  const node = selectedNodeData.value
-  if (!node || node.node_type !== 'sandbox_agent' || graphReadOnly.value) return
-  const agentId = typeof update.agentId === 'string' && update.agentId.trim() ? update.agentId.trim() : null
-  const versionId = typeof update.agentVersionId === 'string' && update.agentVersionId.trim()
-    ? update.agentVersionId.trim()
-    : null
-  node.agent_id = agentId
-  node.agent_version_id = versionId
-  markAgentVersionPending(node.id, update.pendingVersion)
-  if (pendingAgentVersionSaveError.value) {
-    const previousPendingError = pendingAgentVersionSaveError.value
-    if (saveGraphError.value === previousPendingError) saveGraphError.value = null
-    if (edgeSaveError.value === previousPendingError) edgeSaveError.value = null
-    pendingAgentVersionSaveError.value = null
-  }
-  if (!node.id) return
-  graphValidationIssues.value = graphValidationIssues.value.filter((issue) => issue.node_id !== node.id)
-  if (saveGraphError.value?.includes(node.id)) saveGraphError.value = null
+function clearPendingAgentVersionErrors(): void {
+  if (!pendingAgentVersionSaveError.value) return
+  const previousPendingError = pendingAgentVersionSaveError.value
+  if (saveGraphError.value === previousPendingError) saveGraphError.value = null
+  if (edgeSaveError.value === previousPendingError) edgeSaveError.value = null
+  pendingAgentVersionSaveError.value = null
+}
+function clearAgentOrRunnerErrorForNode(nodeId: string): void {
   if (
     runError.value &&
     (isAgentVersionServerMessage(runError.value) || isNodeRunnerServerMessage(runError.value)) &&
-    !messageNamesDifferentNode(runError.value, node.id)
+    !messageNamesDifferentNode(runError.value, nodeId)
   ) {
     runError.value = null
     runErrorNeedsModelBackend.value = false
   }
+}
+function setSelectedNodeAgentSelection(update: AgentSelectionUpdate) {
+  const node = selectedNodeData.value
+  if (!node || node.node_type !== 'sandbox_agent' || graphReadOnly.value) return
+  node.agent_id = update.agentId?.trim() || null
+  node.agent_version_id = update.agentVersionId?.trim() || null
+  markAgentVersionPending(node.id, update.pendingVersion)
+  clearPendingAgentVersionErrors()
+  if (!node.id) return
+  graphValidationIssues.value = graphValidationIssues.value.filter((issue) => issue.node_id !== node.id)
+  if (saveGraphError.value?.includes(node.id)) saveGraphError.value = null
+  clearAgentOrRunnerErrorForNode(node.id)
 }
 watch(
   showEnvironmentProfileControl,

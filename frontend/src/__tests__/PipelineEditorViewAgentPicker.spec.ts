@@ -609,6 +609,33 @@ describe('PipelineEditorView agent version picker', () => {
     wrapper.unmount()
   })
 
+  it('blocks starting a run while a node has a newly chosen agent without a pinned version', async () => {
+    state.graph.nodes = [sandboxNode()]
+    const wrapper = await mountEditor()
+    await flushPromises()
+    selectNode(wrapper, 'sandbox-1')
+    await flushPromises()
+    await nextTick()
+
+    agentSelect(wrapper)!.vm.$emit('update:modelValue', 'agent-2')
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as EditorVm & { triggerRun: () => Promise<void>; runPrompt: string }
+    vm.runPrompt = 'run now'
+    vi.mocked(api.PUT).mockClear()
+    vi.mocked(api.POST).mockClear()
+    await vm.triggerRun()
+    await flushPromises()
+
+    expect(api.PUT).not.toHaveBeenCalled()
+    expect(api.POST).not.toHaveBeenCalled()
+    expect(vm.runError).toContain(
+      MESSAGES.views.PipelineEditorView.node_agent_version_required_save.replace('{nodes}', 'Sandbox Node'),
+    )
+    wrapper.unmount()
+  })
+
   it('blocks pending nodes without labels and includes their short id', async () => {
     state.graph.nodes = [sandboxNode({ id: 'sandbox-1', label: '', agent_id: 'agent-1' })]
     const wrapper = await mountEditor()
