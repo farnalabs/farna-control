@@ -466,9 +466,12 @@ def evaluate_schema_pin(pinned_revision: str) -> SchemaPinReport:
 
     Returns :data:`STATE_PIN_REFUSED` when this release ships the pinned
     revision and its migration head is above it, and :data:`STATE_OK` when its
-    head equals the pin or it does not ship the pinned revision. Raises
-    :class:`AlignmentCheckError` when the release migration tree cannot be read
-    or its head cannot be resolved.
+    head equals the pin or it does not ship the pinned revision. A release that
+    does not ship the pinned revision predates the restored schema (the database
+    is ahead of this image): per ADR 072 it boots and serves the restored schema
+    and skips the migration it does not own, so it cannot migrate above the pin
+    and is not refused. Raises :class:`AlignmentCheckError` when the release
+    migration tree cannot be read or its head cannot be resolved.
     """
     pinned = pinned_revision.strip() if isinstance(pinned_revision, str) else ""
     if not pinned:

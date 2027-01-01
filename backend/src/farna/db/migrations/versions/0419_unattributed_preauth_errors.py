@@ -4,8 +4,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0418_unattributed_preauth_errors"
-down_revision: str | None = "0417_run_trace_refs"
+revision: str = "0419_unattributed_preauth_errors"
+down_revision: str | None = "0418_guardrail_evasion_measurements"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
@@ -18,36 +18,18 @@ _DROP_ORG_NOT_NULL_SQL = "ALTER TABLE public.error_events ALTER COLUMN organisat
 _CREATE_INDEX_SQL = f"CREATE INDEX IF NOT EXISTS {_INDEX_NAME} ON public.error_events USING btree (created_at) WHERE attribution = 'unattributed' AND organisation_id IS NULL"
 
 _ADD_ATTRIBUTION_CHECK_SQL = """
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-         WHERE conname = 'ck_error_events_attribution'
-           AND conrelid = 'public.error_events'::regclass
-    ) THEN
-        ALTER TABLE public.error_events
-            ADD CONSTRAINT ck_error_events_attribution
-            CHECK (attribution IN ('organisation', 'unattributed')) NOT VALID;
-    END IF;
-END $$;
+ALTER TABLE public.error_events
+    ADD CONSTRAINT ck_error_events_attribution
+    CHECK (attribution IN ('organisation', 'unattributed')) NOT VALID;
 """
 
 _ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL = """
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-         WHERE conname = 'ck_error_events_attribution_consistent'
-           AND conrelid = 'public.error_events'::regclass
-    ) THEN
-        ALTER TABLE public.error_events
-            ADD CONSTRAINT ck_error_events_attribution_consistent
-            CHECK (
-                (organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed') OR
-                (organisation_id IS NOT NULL AND (attribution IS NULL OR attribution = 'organisation'))
-            ) NOT VALID;
-    END IF;
-END $$;
+ALTER TABLE public.error_events
+    ADD CONSTRAINT ck_error_events_attribution_consistent
+    CHECK (
+        (organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed') OR
+        (organisation_id IS NOT NULL AND (attribution IS NULL OR attribution = 'organisation'))
+    ) NOT VALID;
 """
 
 _VALIDATE_ATTRIBUTION_CHECK_SQL = "ALTER TABLE public.error_events VALIDATE CONSTRAINT ck_error_events_attribution"
