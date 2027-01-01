@@ -424,6 +424,11 @@ def test_expand_check_annotation_above_call_is_read(tmp_path: Path) -> None:
     assert gate._annotation_for(str(path), 2, {}) == "expand-check"
 
 
+def test_normalize_identifier_unquotes_doubled_quotes() -> None:
+    assert gate._normalize_identifier('"Ck_T"') == "ck_t"
+    assert gate._normalize_identifier('"a""b"') == 'a"b'
+
+
 def test_expand_check_helper_rejects_non_matching_replacements(tmp_path: Path) -> None:
     path = _write(tmp_path, "annotated.py", "# migration-gate: expand-check\n")
     annotated = {"filename": str(path), "lineno": 1}
@@ -432,6 +437,7 @@ def test_expand_check_helper_rejects_non_matching_replacements(tmp_path: Path) -
     assert not gate._is_expand_check_replacement(_op("rename_table", "t", **annotated), [create_valid, validate], {})
     assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", "t", type_="unique", **annotated), [create_valid, validate], {})
     assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", type_="check", **annotated), [create_valid, validate], {})
+    assert not gate._is_expand_check_replacement(_op("drop_constraint", type_="check", **annotated), [create_valid, validate], {})
     assert not gate._is_expand_check_replacement(
         _op("drop_constraint", "ck_t", "t", type_="check", **annotated),
         [_op("create_check_constraint", "ck_other", "t", "x IN ('a')", postgresql_not_valid=True), validate],
@@ -456,6 +462,7 @@ def test_expand_check_helper_accepts_validate_after_intervening_non_execute(tmp_
 
 def test_expand_check_predicate_and_validate_parsers_reject_bad_shapes() -> None:
     assert gate._parse_sql_literal_list("'a', 'b', 'it''s'") == frozenset({"a", "b", "it's"})
+    assert gate._parse_sql_literal_list("'a' ") == frozenset({"a"})
     assert gate._parse_sql_literal_list("") is None
     assert gate._parse_sql_literal_list("'unterminated") is None
     assert gate._parse_sql_literal_list("'a' 'b'") is None

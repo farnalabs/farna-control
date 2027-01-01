@@ -749,6 +749,19 @@ def test_verified_webhook_observation_payload_rejects_untrusted_origin(overrides
     assert diff_policy_wiring._verified_webhook_observation_payload(row, run_id=run_id) is None
 
 
+def test_verified_webhook_observation_payload_accepts_non_mapping_trigger_config() -> None:
+    run_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    row = _Row(
+        _github_payload(),
+        OWNER,
+        trigger_id=trigger_id,
+        trigger_event_run_id=run_id,
+        trigger_config_json=None,
+    )
+    assert diff_policy_wiring._verified_webhook_observation_payload(row, run_id=run_id) == _github_payload()
+
+
 def test_verified_webhook_observation_payload_requires_mapping_payload() -> None:
     run_id = uuid.uuid4()
     trigger_id = uuid.uuid4()
