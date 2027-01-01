@@ -9,11 +9,13 @@ the app host, no ephemeral port and no per-run shared secret.
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.dependencies import (
     RunScopedToolEventCredential,
     _get_engine,
@@ -29,23 +31,19 @@ from farna.db.rls import set_rls_org
 router = APIRouter(prefix="/api/v1/runs", tags=["tool-events"])
 _log = logging.getLogger(__name__)
 
-# FAR-3795: bounded ingest guard. 120 accepted requests per run per minute is
-# generous for a normal runtime plugin (before/after events per tool call) while
-# still bounding a runaway or compromised credential. This route-level guard is
-# an in-process second line behind the middleware rule (which can be bypassed
-# when Redis is not configured).
 _TOOL_EVENT_INGEST_PER_MINUTE = 120
+_TOOL_EVENT_INGEST_MAX_KEYS = 1024
 _tool_event_ingest_limiter = TokenBucketRegistry(
     rate=_TOOL_EVENT_INGEST_PER_MINUTE / 60.0,
     burst=_TOOL_EVENT_INGEST_PER_MINUTE,
+    max_keys=_TOOL_EVENT_INGEST_MAX_KEYS,
 )
 MAX_TOOL_EVENT_REQUEST_BYTES = 262_144
 
 
 async def _guard_tool_event_request(request: Request) -> None:
-    """Reject oversized tool-event request bodies before the handler runs."""
     content_length = request.headers.get("content-length")
-    if content_length and content_length.isdigit() and int(content_length) > MAX_TOOL_EVENT_REQUEST_BYTES:
+    if content_length and content_length.isascii() and content_length.isdigit() and int(content_length) > MAX_TOOL_EVENT_REQUEST_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="Tool event request body is too large",
@@ -84,9 +82,11 @@ async def ingest_run_tool_event(
             "tool_event.ingest.rate_limited",
             extra={"run_id": str(credential.run_id), "organisation_id": str(credential.organisation_id)},
         )
+        retry_after = max(1, math.ceil(1 / _tool_event_ingest_limiter.rate))
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many tool events for this run. Try again later.",
+            headers={RETRY_AFTER_HEADER: str(retry_after)},
         )
     descriptor = event.to_descriptor()
     async with session.begin():

@@ -480,6 +480,7 @@ async def test_ingest_accepts_event_and_recovers_unavailable_stream(monkeypatch:
     assert len(audits) == 1
     assert audits[0]["event_type"] == TOOL_EVENT_STREAM_RECOVERED_AUDIT_EVENT
     assert audits[0]["payload_json"]["previous_reason"] == UNAVAILABLE_REASON_REJECTION_THRESHOLD
+    assert audits[0]["payload_json"]["rejected_count"] == 5
     assert audits[0]["payload_json"]["stream_state"] == "available"
     assert audits[0]["payload_json"]["recovered_at"] == "2026-01-01T12:00:00+00:00"
 

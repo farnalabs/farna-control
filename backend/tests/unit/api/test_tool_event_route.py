@@ -274,6 +274,7 @@ async def test_route_audited_system_dependency_records_success_event(
     monkeypatch.setattr(audit_coverage, "set_rls_org", _set_rls)
 
     route = next(r for r in tool_events.router.routes if getattr(r, "path", "").endswith("/{run_id}/tool-events"))
+    assert any(d.dependency is tool_events._guard_tool_event_request for d in route.dependencies)
     dependency = next(d.dependency for d in route.dependencies if d.dependency is not tool_events._guard_tool_event_request)
     org_id = uuid.uuid4()
     request = _audit_request()
@@ -328,9 +329,32 @@ async def test_guard_ignores_non_numeric_content_length_header() -> None:
     assert await tool_events._guard_tool_event_request(cast(Any, request)) is None
 
 
+async def test_guard_ignores_non_ascii_digit_content_length_header() -> None:
+    request = _GuardRequest(b"{}", content_length="²")
+    assert await tool_events._guard_tool_event_request(cast(Any, request)) is None
+
+
+def test_tool_event_route_attaches_the_body_size_guard() -> None:
+    route = next(r for r in tool_events.router.routes if getattr(r, "path", "").endswith("/{run_id}/tool-events"))
+    assert any(d.dependency is tool_events._guard_tool_event_request for d in route.dependencies)
+
+
+def test_oversized_http_tool_event_body_is_rejected_with_413() -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(tool_events.router)
+    body = "{" + '"pad": "' + ("x" * (tool_events.MAX_TOOL_EVENT_REQUEST_BYTES + 1)) + '"}'
+    with TestClient(app) as client:
+        response = client.post("/api/v1/runs/3f2a1b2c-9d4e-4b5c-8a1f-123456789abc/tool-events", content=body, headers={"content-type": "application/json"})
+    assert response.status_code == 413
+
+
 async def test_route_rate_limits_per_run_and_does_not_block_other_run(monkeypatch: pytest.MonkeyPatch) -> None:
     captured = _setup(monkeypatch, _outcome())
     limiter = tool_events._tool_event_ingest_limiter
+    assert limiter.max_keys == tool_events._TOOL_EVENT_INGEST_MAX_KEYS
     limiter.reset()
     org_id = uuid.uuid4()
     run_id = uuid.uuid4()
@@ -354,6 +378,8 @@ async def test_route_rate_limits_per_run_and_does_not_block_other_run(monkeypatc
                 engine=cast(Any, object()),
             )
         assert exc_info.value.status_code == 429
+        assert exc_info.value.headers is not None
+        assert exc_info.value.headers.get("Retry-After") == "1"
         assert len(captured["ingest"]) == tool_events._TOOL_EVENT_INGEST_PER_MINUTE
 
         other_run = uuid.uuid4()

@@ -22,7 +22,6 @@ from farna.core.guardrails.coverage import SeamCoverageState, parse_seam_coverag
 from farna.core.guardrails.tool_event_ingest import (
     TOOL_EVENT_REJECTED_AUDIT_EVENT,
     TOOL_EVENT_REJECTION_THRESHOLD,
-    TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS,
     TOOL_EVENT_STREAM_RECOVERED_AUDIT_EVENT,
     TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT,
     UNAVAILABLE_REASON_ABSENCE_WINDOW,
@@ -40,6 +39,12 @@ pytestmark = pytest.mark.integration
 
 _GRAPH = {"nodes": [{"id": "node_a"}], "edges": []}
 _TOOL_EVENT_PATH = "/api/v1/runs/{run_id}/tool-events"
+
+
+def _absence_window_seconds() -> int:
+    from farna.settings import get_settings
+
+    return int(get_settings().tool_event_stream_absence_window_seconds)
 
 
 async def _create_run(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID:
@@ -494,7 +499,7 @@ async def test_absence_sweep_marks_silent_stream_unavailable_and_notifies(
 
     first = await tool_event_client.post(path, json=_event(call_id="call-1", seq=1), headers=_headers(token))
     assert first.status_code == 200
-    stale_at = datetime.now(UTC) - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS + 60)
+    stale_at = datetime.now(UTC) - timedelta(seconds=_absence_window_seconds() + 60)
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text("UPDATE run_tool_event_streams SET last_accepted_at = :ts WHERE run_id = :rid"),
@@ -542,7 +547,7 @@ async def test_absence_sweep_marks_stale_non_terminal_and_skips_terminal(
             headers=_headers(token),
         )
         assert response.status_code == 200
-    stale_at = datetime.now(UTC) - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS + 60)
+    stale_at = datetime.now(UTC) - timedelta(seconds=_absence_window_seconds() + 60)
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text("UPDATE run_tool_event_streams SET last_accepted_at = :ts WHERE run_id IN (:r1, :r2)"),
@@ -571,7 +576,7 @@ async def test_healthy_stream_after_quiet_spell_stays_available_on_resume(
     path = _TOOL_EVENT_PATH.format(run_id=run_id)
     first = await tool_event_client.post(path, json=_event(call_id="call-1", seq=1), headers=_headers(token))
     assert first.status_code == 200
-    stale_at = datetime.now(UTC) - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS + 60)
+    stale_at = datetime.now(UTC) - timedelta(seconds=_absence_window_seconds() + 60)
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text("UPDATE run_tool_event_streams SET last_accepted_at = :ts WHERE run_id = :rid"),
@@ -600,7 +605,7 @@ async def test_absence_sweep_marks_zero_event_old_stream_unavailable(
         await set_rls_org(session, test_org)
         outcome = await record_auth_rejection(session, org_id=test_org, run_id=run_id, reason="missing_credential")
     assert outcome is not None
-    stale_at = datetime.now(UTC) - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS + 60)
+    stale_at = datetime.now(UTC) - timedelta(seconds=_absence_window_seconds() + 60)
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text("UPDATE run_tool_event_streams SET created_at = :ts WHERE run_id = :rid"),
@@ -836,7 +841,7 @@ async def test_unavailable_stream_recovers_on_next_accepted_event_and_can_transi
     path = _TOOL_EVENT_PATH.format(run_id=run_id)
     first = await tool_event_client.post(path, json=_event(call_id="call-1", seq=1), headers=_headers(token))
     assert first.status_code == 200
-    stale_at = datetime.now(UTC) - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS + 60)
+    stale_at = datetime.now(UTC) - timedelta(seconds=_absence_window_seconds() + 60)
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text("UPDATE run_tool_event_streams SET last_accepted_at = :ts WHERE run_id = :rid"),

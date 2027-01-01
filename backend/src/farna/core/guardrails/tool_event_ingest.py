@@ -19,7 +19,7 @@ the run: the event is dropped, audited, and counted, and sustained rejection
 marks the per-run stream ``unavailable`` as a reported fact with a notifier
 alert. A periodic absence sweep marks existing per-run streams whose non-terminal
 run has no accepted event within the absence window (default 1800 seconds,
-``TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS``) as unavailable (audit and notifier
+configured by ``tool_event_stream_absence_window_seconds``) as unavailable (audit and notifier
 once). A stream exists only once the run first contacts ingest (an accepted
 event or a post-permission-floor rejection); a run whose plugin never contacts
 ingest has no stream row and is not swept or marked. An in-event elapsed-time
@@ -77,7 +77,6 @@ from farna.db.models.run_tool_event import RunToolEvent, RunToolEventStream
 _log = logging.getLogger(__name__)
 
 TOOL_EVENT_REJECTION_THRESHOLD: int = 5
-TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS: int = 1800
 TOOL_EVENT_NOTIFY_TIMEOUT_SECONDS: float = 5.0
 TOOL_EVENT_ABSENCE_SWEEP_BATCH_SIZE: int = 200
 TOOL_EVENT_ABSENCE_SWEEP_BUDGET_SECONDS: float = 30.0
@@ -179,16 +178,10 @@ async def _mark_recovered(
     run_id: uuid.UUID,
     now: datetime,
 ) -> bool:
-    """Recover an unavailable stream after a genuinely accepted event.
-
-    The rejection streak resets with the recovery so one rejection after a
-    recovered event cannot immediately re-trip the threshold. A subsequent
-    quiet spell can transition the stream unavailable again as a new genuine
-    transition (new audit record and notification).
-    """
     if not stream.unavailable:
         return False
     previous_reason = stream.unavailable_reason
+    previous_rejected = stream.rejected_count
     stream.unavailable = False
     stream.unavailable_reason = None
     stream.unavailable_at = None
@@ -202,7 +195,7 @@ async def _mark_recovered(
         payload_json={
             "run_id": str(run_id),
             "previous_reason": previous_reason,
-            "rejected_count": stream.rejected_count,
+            "rejected_count": previous_rejected,
             "accepted_count": stream.accepted_count,
             "provenance": PROVENANCE_REPORTED,
             "stream_state": "available",
@@ -716,7 +709,6 @@ __all__ = [
     "TOOL_EVENT_NOTIFY_TIMEOUT_SECONDS",
     "TOOL_EVENT_REJECTED_AUDIT_EVENT",
     "TOOL_EVENT_REJECTION_THRESHOLD",
-    "TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS",
     "TOOL_EVENT_STREAM_RECOVERED_AUDIT_EVENT",
     "TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT",
     "UNAVAILABLE_REASON_ABSENCE_WINDOW",

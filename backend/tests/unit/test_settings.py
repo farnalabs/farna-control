@@ -600,6 +600,11 @@ def test_tool_event_stream_absence_window_env_override() -> None:
     assert _make(TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS="900").tool_event_stream_absence_window_seconds == 900
 
 
+def test_tool_event_stream_absence_window_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS", "900")
+    assert _make().tool_event_stream_absence_window_seconds == 900
+
+
 def test_tool_event_stream_absence_window_rejects_out_of_bounds() -> None:
     with pytest.raises(ValidationError):
         _make(TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS="0")

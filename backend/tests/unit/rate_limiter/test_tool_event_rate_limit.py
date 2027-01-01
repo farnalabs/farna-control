@@ -4,22 +4,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
+from tests.unit.rate_limiter.helpers import make_settings
 
 from farna.api.middleware.rate_limiter import RateLimitMiddleware
 from farna.core.rate_limiter import RateLimiterRegistry
-from farna.settings import Settings
 
 _TOOL_EVENT_PATH = "/api/v1/runs/3f2a1b2c-9d4e-4b5c-8a1f-123456789abc/tool-events"
-
-
-def _make_settings() -> Settings:
-    return Settings(
-        database_url="postgresql+asyncpg://localhost/test",
-        secret_key="a" * 32,
-        fernet_key="a" * 32,
-        admin_password="testpass",  # nosec
-        ratelimit_bypass_token="test-bypass",
-    )
 
 
 def _make_app(registry: RateLimiterRegistry | None = None) -> FastAPI:
@@ -31,7 +21,7 @@ def _make_app(registry: RateLimiterRegistry | None = None) -> FastAPI:
 
     app.add_middleware(
         RateLimitMiddleware,  # type: ignore[arg-type]
-        settings=_make_settings(),
+        settings=make_settings(ratelimit_bypass_token="test-bypass"),
         registry=registry,
     )
     return app

@@ -233,35 +233,67 @@ class TestSetRules:
 
 
 class TestToolEventIngestRule:
-    """FAR-3795: tool-event ingest has its own per-run/credential budget."""
+    """FAR-3795: tool-event ingest has its own per-IP/identity middleware budget."""
 
-    _RUN_ID = "3f2a1b2c-9d4e-4b5c-8a1f-123456789abc"
+    _RUN_A = "3f2a1b2c-9d4e-4b5c-8a1f-123456789abc"
+    _RUN_B = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
     def test_tool_event_path_resolves_to_dedicated_rule(self, middleware):
-        request = make_mock_request(path=f"/api/v1/runs/{self._RUN_ID}/tool-events")
+        request = make_mock_request(path=f"/api/v1/runs/{self._RUN_A}/tool-events")
         rule = middleware._rule_for(request)
-        assert rule.path_prefix == "/api/v1/runs/{run_id}/tool-events"
+        assert rule.path_prefix == "/tool-events"
         assert rule.max_requests == 600
         assert rule.window_s == 60
 
     def test_tool_event_path_supersedes_generic_runs_prefix(self, middleware):
-        request = make_mock_request(path=f"/api/v1/runs/{self._RUN_ID}/tool-events")
+        request = make_mock_request(path=f"/api/v1/runs/{self._RUN_A}/tool-events")
         rule = middleware._rule_for(request)
         assert rule.max_requests != 60
 
+    def test_tool_event_path_is_rate_limited_without_generic_runs_rule(self, middleware, monkeypatch):
+        monkeypatch.setattr(
+            RateLimitMiddleware,
+            "RULES",
+            [rule for rule in RateLimitMiddleware.RULES if rule.path_prefix != "/api/v1/runs"],
+        )
+        request = make_mock_request(path=f"/api/v1/runs/{self._RUN_A}/tool-events")
+        assert middleware._should_rate_limit(request) is True
+        assert middleware._rule_for(request).max_requests == 600
+
     def test_tool_event_path_is_rate_limited(self, middleware):
-        request = make_mock_request(path=f"/api/v1/runs/{self._RUN_ID}/tool-events")
+        request = make_mock_request(path=f"/api/v1/runs/{self._RUN_A}/tool-events")
         assert middleware._should_rate_limit(request) is True
 
     def test_other_run_subpaths_keep_generic_runs_rule(self, middleware):
-        request = make_mock_request(path=f"/api/v1/runs/{self._RUN_ID}/status")
+        request = make_mock_request(path=f"/api/v1/runs/{self._RUN_A}/status")
         rule = middleware._rule_for(request)
         assert rule.path_prefix == "/api/v1/runs"
         assert rule.max_requests == 60
 
-    def test_tool_event_client_key_scopes_to_credential_and_run(self, middleware):
-        headers = {"Authorization": "Bearer mk_abcdefgh1234567890"}
-        first = make_mock_request(path=f"/api/v1/runs/{self._RUN_ID}/tool-events", headers=headers)
-        second = make_mock_request(path="/api/v1/runs/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/tool-events", headers=headers)
-        assert middleware._client_key(first) == f"ak:none:abcdefgh:/api/v1/runs/{self._RUN_ID}/tool-events"
-        assert middleware._client_key(first) != middleware._client_key(second)
+    def test_anonymous_tool_event_requests_share_bucket_across_run_ids(self, middleware):
+        headers = {"X-Forwarded-For": "198.51.100.7"}
+        first = make_mock_request(path=f"/api/v1/runs/{self._RUN_A}/tool-events", headers=headers)
+        second = make_mock_request(path=f"/api/v1/runs/{self._RUN_B}/tool-events", headers=headers)
+        assert middleware._client_key(first) == "ip:198.51.100.7:/api/v1/runs/<run_id>/tool-events"
+        assert middleware._client_key(first) == middleware._client_key(second)
+
+    def test_bogus_mk_tokens_share_anonymous_bucket_across_run_ids(self, middleware):
+        base = {"X-Forwarded-For": "198.51.100.7"}
+        first = make_mock_request(
+            path=f"/api/v1/runs/{self._RUN_A}/tool-events",
+            headers={**base, "Authorization": "Bearer mk_aaaaaaaa1234567890"},
+        )
+        second = make_mock_request(
+            path=f"/api/v1/runs/{self._RUN_B}/tool-events",
+            headers={**base, "Authorization": "Bearer mk_bbbbbbbb1234567890"},
+        )
+        assert middleware._client_key(first) == "ip:198.51.100.7:/api/v1/runs/<run_id>/tool-events"
+        assert middleware._client_key(first) == middleware._client_key(second)
+
+    def test_verified_jwt_keeps_identity_key_with_normalized_path(self, middleware):
+        token = jwt.encode({"org_id": "o1", "user_id": "u1"}, "a" * 32, algorithm="HS256")
+        headers = {"Authorization": f"Bearer {token}"}
+        first = make_mock_request(path=f"/api/v1/runs/{self._RUN_A}/tool-events", headers=headers)
+        second = make_mock_request(path=f"/api/v1/runs/{self._RUN_B}/tool-events", headers=headers)
+        assert middleware._client_key(first) == "user:o1:u1:/api/v1/runs/<run_id>/tool-events"
+        assert middleware._client_key(first) == middleware._client_key(second)

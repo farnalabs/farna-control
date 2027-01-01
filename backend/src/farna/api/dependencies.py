@@ -456,8 +456,6 @@ def require_permission_any_credential(permission: str) -> Any:
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="tenant_or_api_key")
 
 
-# FAR-3795: tool-event ingest is its own runner-scoped capability. It must not
-# inherit ``run.trigger`` because that key describes run admission semantics.
 _RUN_SCOPED_TOOL_EVENT_PERMISSION = "tool_event.ingest"
 
 
@@ -541,9 +539,11 @@ def require_run_scoped_tool_event_credential() -> Any:
     Only an authenticated principal in the run's own organisation that passes
     the runner permission floor can have a rejection counted and audited
     against that run; a permission-floor failure keeps the existing 403
-    permission-denial path, and an unauthenticated or different-organisation
-    request is refused with only a warning log and no write into the target
-    run's stream, audit chain or notifications.
+    permission-denial path. An unauthenticated or different-organisation
+    request is refused with no write into the target run's stream, audit chain
+    or notifications; an unauthenticated attempt records a throttled
+    system-level unattributed pre-auth record that never writes into the target
+    run's organisation.
     """
     permission = _RUN_SCOPED_TOOL_EVENT_PERMISSION
     required = resolve_required(permission)

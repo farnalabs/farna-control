@@ -634,7 +634,7 @@ Rate limits are hardcoded in `RateLimitMiddleware` (see [`backend/src/farna/api/
 | Path | Limit | Window |
 |------|-------|--------|
 | POST `/api/v1/runs` | 60 | 60s |
-| POST `/api/v1/runs/{run_id}/tool-events` | 600 per run/credential (middleware), plus a route-level 120/min per-run in-process guard (FAR-3795) | 60s |
+| POST `/api/v1/runs/{run_id}/tool-events` | 600 per IP (or verified JWT identity), shared across runs (middleware), plus a route-level 120/min per-run in-process guard (FAR-3795) | 60s |
 | POST `/api/v1/triggers` | 100 | 60s |
 | POST `/api/v1/errors/ingest` | 10 | 60s |
 | `/mcp` (all POST/PUT/PATCH) | 200 | 60s |
