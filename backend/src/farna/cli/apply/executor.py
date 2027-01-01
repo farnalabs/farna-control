@@ -252,9 +252,10 @@ class _PipelineBundle(NamedTuple):
     checks_error: str | None
     environment_profiles: dict[str, dict[str, Any]]
     environment_profiles_error: str | None
-    # GET /api/v1/workspaces lookup maps for explicit pipeline workspaces (ADR 077).
     workspace_ids_by_name: dict[str, str]
     workspace_ids_by_id: dict[str, str]
+    ambiguous_workspace_names: dict[str, int]
+    ambiguous_workspace_ids: dict[str, int]
     workspaces_error: str | None
 
 
@@ -885,6 +886,10 @@ class ApplyExecutor:
         ``users_error`` so only the owner-declaring pipelines block with
         that specific reason.
 
+        The workspace lookup (/workspaces) is fetched LAZILY — only when the
+        config declares pipelines — and its fetch failure or ambiguous rows
+        are stored so the affected pipelines block during planning.
+
         Triggers are keyed by ``pipeline/name`` (pre-name rows and triggers
         whose pipeline is invisible are unmanaged by apply); the ``agents``
         entry maps agent name -> id for node ref resolution. Duplicate-name
@@ -942,7 +947,6 @@ class ApplyExecutor:
         needs_users = any(entity.business_owner_email or entity.reliability_owner_email for entity in config.entities.pipelines)
         needs_checks = any(entity.graph is not None and any(node.policy_gate is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
         needs_environment_profiles = any(entity.graph is not None and any(node.environment_profile_id is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
-        # ADR 077: every declared pipeline requires workspace resolution.
         # /pipelines is fetched once here: BOTH helpers need it (graph
         # normalisation reads pipeline ids, the trigger identity map reads
         # pipeline id -> name).
@@ -1013,6 +1017,8 @@ class ApplyExecutor:
             "environment_profiles_error": bundle.environment_profiles_error,
             "workspace_ids_by_name": bundle.workspace_ids_by_name,
             "workspace_ids_by_id": bundle.workspace_ids_by_id,
+            "ambiguous_workspace_names": bundle.ambiguous_workspace_names,
+            "ambiguous_workspace_ids": bundle.ambiguous_workspace_ids,
             "workspaces_error": bundle.workspaces_error,
             "ambiguous_agent_names": bundle.ambiguous_agent_names,
             "ambiguous_pipeline_names": bundle.ambiguous_pipeline_names,
@@ -1083,9 +1089,13 @@ class ApplyExecutor:
         environment_profiles, environment_profiles_error = self._fetch_environment_profile_lookup(
             enabled=needs_environment_profiles,
         )
-        workspace_ids_by_name, workspace_ids_by_id, workspaces_error = self._fetch_workspace_lookup(
-            enabled=wants_pipelines,
-        )
+        (
+            workspace_ids_by_name,
+            workspace_ids_by_id,
+            ambiguous_workspace_names,
+            ambiguous_workspace_ids,
+            workspaces_error,
+        ) = self._fetch_workspace_lookup(enabled=wants_pipelines)
 
         ambiguous_agent_names = _duplicate_name_counts(agents_list)
         agents = {item["name"]: item["id"] for item in agents_list if item.get("name") is not None and item["name"] not in ambiguous_agent_names}
@@ -1110,6 +1120,8 @@ class ApplyExecutor:
             environment_profiles_error=environment_profiles_error,
             workspace_ids_by_name=workspace_ids_by_name,
             workspace_ids_by_id=workspace_ids_by_id,
+            ambiguous_workspace_names=ambiguous_workspace_names,
+            ambiguous_workspace_ids=ambiguous_workspace_ids,
             workspaces_error=workspaces_error,
         )
 
@@ -1135,28 +1147,38 @@ class ApplyExecutor:
         self,
         *,
         enabled: bool,
-    ) -> tuple[dict[str, str], dict[str, str], str | None]:
-        """Fetch the workspace lookup lazily, storing a fetch failure."""
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, int], dict[str, int], str | None]:
+        """Fetch workspace lookups lazily, storing failures and ambiguities."""
         workspace_ids_by_name: dict[str, str] = {}
         workspace_ids_by_id: dict[str, str] = {}
+        ambiguous_workspace_names: dict[str, int] = {}
+        ambiguous_workspace_ids: dict[str, int] = {}
         workspaces_error: str | None = None
         if not enabled:
-            return workspace_ids_by_name, workspace_ids_by_id, workspaces_error
+            return workspace_ids_by_name, workspace_ids_by_id, ambiguous_workspace_names, ambiguous_workspace_ids, workspaces_error
         try:
             workspaces_list = self._get_paginated(_PATH_WORKSPACES)
+            name_matches: dict[str, list[str]] = {}
+            id_matches: dict[str, list[str]] = {}
             for workspace_item in workspaces_list:
                 workspace_uuid = workspace_item.get("id")
                 workspace_name = workspace_item.get("name")
                 if workspace_uuid is None:
                     continue
                 workspace_id_text = str(workspace_uuid)
-                workspace_ids_by_id[workspace_id_text.lower()] = workspace_id_text
+                workspace_id_key = workspace_id_text.lower()
+                id_matches.setdefault(workspace_id_key, []).append(workspace_id_text)
                 if workspace_name is not None:
-                    workspace_ids_by_name[str(workspace_name).lower()] = workspace_id_text
+                    name_key = str(workspace_name).lower()
+                    name_matches.setdefault(name_key, []).append(workspace_id_text)
+            ambiguous_workspace_names = {key: len(ids) for key, ids in name_matches.items() if len(ids) > 1}
+            ambiguous_workspace_ids = {key: len(ids) for key, ids in id_matches.items() if len(ids) > 1}
+            workspace_ids_by_name = {key: ids[0] for key, ids in name_matches.items() if len(ids) == 1}
+            workspace_ids_by_id = {key: ids[0] for key, ids in id_matches.items() if len(ids) == 1}
         except ApplyHttpError as exc:
             workspaces_error = str(exc)
             _log.warning("apply.fetch_workspaces_failed: %s", workspaces_error)
-        return workspace_ids_by_name, workspace_ids_by_id, workspaces_error
+        return workspace_ids_by_name, workspace_ids_by_id, ambiguous_workspace_names, ambiguous_workspace_ids, workspaces_error
 
     def _normalize_pipeline_graphs(
         self,
@@ -1634,6 +1656,8 @@ def _empty_current() -> dict[str, Any]:
         "users_error": None,
         "workspace_ids_by_name": {},
         "workspace_ids_by_id": {},
+        "ambiguous_workspace_names": {},
+        "ambiguous_workspace_ids": {},
         "workspaces_error": None,
         "checks": {},
         "checks_error": None,
