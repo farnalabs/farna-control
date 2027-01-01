@@ -208,8 +208,8 @@
       "title": "feat(FAR-3377): add direct provider and external gateway endpoint profiles"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T11:35:46Z",
+  "updated_at": "2027-01-01T11:35:50Z",
   "version": 1
 }
