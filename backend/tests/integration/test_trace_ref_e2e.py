@@ -333,8 +333,8 @@ async def test_trace_ref_end_to_end_from_stream_to_api_and_mcp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """sessionID stream -> finalize_cost -> run_trace_refs -> REST == MCP."""
-    monkeypatch.setenv("LANGFUSE_HOST", _HOST)
-    monkeypatch.setenv("LANGFUSE_PROJECT_ID", _PROJECT_ID)
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
     seeded = await _seed(db_engine, agent_trace=_TRACE_SETTINGS)
     org_id = seeded["org_id"]
     run_id = seeded["run_id"]
@@ -408,8 +408,8 @@ async def test_configured_target_without_session_records_configured_ref(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A configured destination with no observed session id records ``configured``."""
-    monkeypatch.setenv("LANGFUSE_HOST", _HOST)
-    monkeypatch.setenv("LANGFUSE_PROJECT_ID", _PROJECT_ID)
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
     seeded = await _seed(db_engine, agent_trace=_TRACE_SETTINGS)
     org_id = seeded["org_id"]
     run_id = seeded["run_id"]

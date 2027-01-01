@@ -84,6 +84,7 @@ __all__ = [
     "record_run_trace_refs",
     "record_trace_ref",
     "resolve_langfuse_target",
+    "resolve_org_langfuse_target",
     "trace_ref_contract",
     "trace_ref_provenance",
 ]
@@ -129,6 +130,36 @@ def resolve_langfuse_target() -> LangfuseTarget:
     """Read the configured Langfuse target from the process environment."""
     host = _normalise_host(os.environ.get(LANGFUSE_HOST_ENV))
     project_id = _clean_component(os.environ.get(LANGFUSE_PROJECT_ID_ENV), max_len=_MAX_PROJECT_ID_LEN)
+    return LangfuseTarget(host=host, project_id=project_id)
+
+
+async def resolve_org_langfuse_target(
+    session: AsyncSession,
+    organisation_id: uuid.UUID,
+) -> LangfuseTarget | None:
+    """Read an organisation's opt-in ``agent_trace`` destination as a target.
+
+    Returns ``None`` when the organisation has not enabled a Langfuse trace
+    destination (or the settings cannot be read); the caller then falls back
+    to the process environment. A read failure is logged, never silently
+    treated as configured.
+    """
+    from farna.db.crud.observability import get_otel_config
+
+    try:
+        config = await get_otel_config(session, organisation_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("trace_refs.org_settings_read_failed", extra={"org_id": str(organisation_id)}, exc_info=True)
+        return None
+    if not isinstance(config, dict):
+        return None
+    trace_config = config.get("agent_trace")
+    if not isinstance(trace_config, dict) or trace_config.get("enabled") is not True:
+        return None
+    host = _normalise_host(trace_config.get("host"))
+    project_id = _clean_component(trace_config.get("project_id"), max_len=_MAX_PROJECT_ID_LEN)
     return LangfuseTarget(host=host, project_id=project_id)
 
 
@@ -467,12 +498,18 @@ async def record_run_trace_refs(
     Collects candidate streams from the merged node telemetry
     (``agent_stdout`` + ``attempt_key``) and the retained raw-output markers,
     parses the observed OpenCode ``sessionID`` and writes one row per
-    ``(node_id, attempt, provider)``. Unconfigured runs with no observed
-    session id produce no rows (nothing to point at). ANY failure is logged
-    and swallowed — a trace ref can never change a run's outcome.
+    ``(node_id, attempt, provider)``. The destination comes from the
+    organisation's opt-in ``agent_trace`` settings when enabled, falling back
+    to the process environment. Unconfigured runs with no observed session id
+    produce no rows (nothing to point at). ANY failure is logged and swallowed
+    — a trace ref can never change a run's outcome.
     """
     try:
-        resolved = target if target is not None else resolve_langfuse_target()
+        resolved = target
+        if resolved is None:
+            resolved = await resolve_org_langfuse_target(session, organisation_id)
+        if resolved is None:
+            resolved = resolve_langfuse_target()
         grouped = _collect_observations(telemetry, markers)
         written = 0
         for (node_id, attempt), raw_values in grouped.items():

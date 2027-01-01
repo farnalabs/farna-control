@@ -25,6 +25,7 @@ from farna.core.trace_refs import (
     record_run_trace_refs,
     record_trace_ref,
     resolve_langfuse_target,
+    resolve_org_langfuse_target,
     trace_ref_contract,
     trace_ref_provenance,
 )
@@ -388,6 +389,62 @@ class TestTargetResolution:
 
         assert target.host is None
         assert target.project_id is None
+
+
+class TestOrgTargetResolution:
+    async def test_reads_enabled_org_langfuse_target(self) -> None:
+        config = {
+            "agent_trace": {
+                "enabled": True,
+                "provider": "langfuse",
+                "host": "https://cloud.langfuse.com/",
+                "project_id": " proj-org ",
+            },
+        }
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=config)):
+            target = await resolve_org_langfuse_target(_FakeSession(), _ORG_ID)  # type: ignore[arg-type]
+
+        assert target == LangfuseTarget(host="https://cloud.langfuse.com", project_id="proj-org")
+
+    async def test_disabled_org_settings_yield_no_target(self) -> None:
+        config = {"agent_trace": {"enabled": False, "host": "https://cloud.langfuse.com", "project_id": "proj-org"}}
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=config)):
+            target = await resolve_org_langfuse_target(_FakeSession(), _ORG_ID)  # type: ignore[arg-type]
+
+        assert target is None
+
+    async def test_settings_read_failure_yields_no_target(self, caplog: pytest.LogCaptureFixture) -> None:
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(side_effect=RuntimeError("db down"))):
+            target = await resolve_org_langfuse_target(_FakeSession(), _ORG_ID)  # type: ignore[arg-type]
+
+        assert target is None
+        assert "trace_refs.org_settings_read_failed" in caplog.text
+
+    async def test_record_run_uses_org_target_over_process_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("LANGFUSE_HOST", "https://env.langfuse.test")
+        monkeypatch.setenv("LANGFUSE_PROJECT_ID", "env-proj")
+        config = {
+            "agent_trace": {
+                "enabled": True,
+                "host": "https://org.langfuse.test",
+                "project_id": "org-proj",
+            },
+        }
+        session = _FakeSession()
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=config)):
+            written = await record_run_trace_refs(
+                session,  # type: ignore[arg-type]
+                organisation_id=_ORG_ID,
+                run_id=_RUN_ID,
+                telemetry={"node-a": {"attempt_key": f"run:{_RUN_ID}:node:node-a:1", "agent_stdout": '{"sessionID":"ses_org"}'}},
+                markers=None,
+            )
+
+        assert written == 1
+        row = session.added[0]
+        assert row.host == "https://org.langfuse.test"
+        assert row.project_id == "org-proj"
+        assert row.link == "https://org.langfuse.test/project/org-proj/sessions/ses_org"
 
 
 class TestContractSerialization:
