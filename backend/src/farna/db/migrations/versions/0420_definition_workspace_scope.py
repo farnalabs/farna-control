@@ -226,6 +226,20 @@ def _verify(bind: sa.Connection, before: dict[str, int]) -> None:
             raise RuntimeError(f"0420_definition_workspace_scope: {table} row count changed from {before[table]} to {after}")
 
 
+def _unowned_table_reason(bind: sa.Connection, table: str, current_role: str) -> str | None:
+    owner_rows = bind.execute(
+        sa.text("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = to_regclass(:tbl)"),
+        {"tbl": f"public.{table}"},
+    ).all()  # migration-gate: data-only
+    if not owner_rows:
+        return f"public.{table} (table missing)"
+    owner_raw = owner_rows[0][0]
+    owner = str(owner_raw) if owner_raw is not None else "<unknown>"
+    if owner != current_role:
+        return f"public.{table} (owner {owner})"
+    return None
+
+
 def _assert_migration_privileges(bind: sa.Connection) -> None:
     if bind.dialect.name != "postgresql":
         return
@@ -243,17 +257,9 @@ def _assert_migration_privileges(bind: sa.Connection) -> None:
     unowned: list[str] = []
     for raw_table in (*_WORKSPACE_TABLES, "workspaces"):
         table = _validate_identifier(raw_table)
-        owner_rows = bind.execute(
-            sa.text("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = to_regclass(:tbl)"),
-            {"tbl": f"public.{table}"},
-        ).all()  # migration-gate: data-only
-        if not owner_rows:
-            unowned.append(f"public.{table} (table missing)")
-            continue
-        owner_raw = owner_rows[0][0]
-        owner = str(owner_raw) if owner_raw is not None else "<unknown>"
-        if owner != current_role:
-            unowned.append(f"public.{table} (owner {owner})")
+        reason = _unowned_table_reason(bind, table, current_role)
+        if reason is not None:
+            unowned.append(reason)
     if unowned:
         raise RuntimeError(
             "0420_definition_workspace_scope requires the migration connection to be a superuser: "
