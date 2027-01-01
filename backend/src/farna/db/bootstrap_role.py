@@ -91,12 +91,17 @@ _CHECKPOINTER_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes", 
 #     InsufficientPrivilege until ownership was repaired.
 #   * the legacy owner role + "_app": the pre-rebrand runtime role referenced
 #     by the repo's migration environment and legacy repair tooling.
-#   * "staging_modulo": the provider-created legacy login role on staging
-#     (symmetric with "app_" + the legacy owner role on production), under
-#     which staging's checkpointer tables were found owned. The saver's startup
-#     migrations failed as farna_control_app with an ``InsufficientPrivilege``
-#     (schema version 3 vs image 10) until ownership was repaired.
-_LEGACY_RUNTIME_OWNERS = (f"app_{LEGACY_OWNER_ROLE}", f"{LEGACY_OWNER_ROLE}_app", "staging_modulo")
+#   * "staging_" + the legacy owner role: the provider-created legacy login
+#     role on staging (symmetric with "app_" + the legacy owner role on
+#     production), under which staging's checkpointer tables were found owned.
+#     The saver's startup migrations failed as farna_control_app with an
+#     ``InsufficientPrivilege`` (schema version 3 vs image 10) until ownership
+#     was repaired.
+_LEGACY_RUNTIME_OWNERS = (
+    f"app_{LEGACY_OWNER_ROLE}",
+    f"{LEGACY_OWNER_ROLE}_app",
+    f"staging_{LEGACY_OWNER_ROLE}",
+)
 
 # FAR-1200: serialise concurrent first-boot bootstraps (multi-replica deploys).
 # Dedicated (int4, int4) advisory-lock key — distinct from the migration lock
