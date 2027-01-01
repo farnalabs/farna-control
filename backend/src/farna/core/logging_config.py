@@ -325,8 +325,16 @@ def _resolve_log_level(module_name: str) -> str:
 
 
 def _log_async_emit_error(future: asyncio.Task[None]) -> None:
-    """Log any unhandled exception from ErrorTrackingLogHandler's async emit."""
-    exc = future.exception()
+    """Log unhandled async emit errors; cancelled tasks have nothing to report.
+
+    Cancellation is expected during loop/process shutdown and ``future.exception()``
+    raises ``CancelledError`` on a cancelled task. Letting that escape the done
+    callback makes asyncio emit an ERROR record that re-enters this handler.
+    """
+    try:
+        exc = future.exception()
+    except asyncio.CancelledError:
+        return
     if exc is not None:
         _log.error("ErrorTrackingLogHandler.async_emit_failed", exc_info=exc, extra={"error_tracking_skip": True})
 

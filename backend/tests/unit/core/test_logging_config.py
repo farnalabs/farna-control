@@ -1208,6 +1208,17 @@ def test_resolve_log_level_defaults_to_info(monkeypatch: pytest.MonkeyPatch) -> 
     assert _resolve_log_level("farna.unknown") == "INFO"
 
 
+async def test_log_async_emit_error_ignores_cancelled_future(caplog: pytest.LogCaptureFixture) -> None:
+    """Cancellation is expected during shutdown and must not raise or log."""
+    task = asyncio.create_task(asyncio.sleep(10))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+        _log_async_emit_error(task)
+    assert not [r for r in caplog.records if "async_emit_failed" in r.getMessage()]
+
+
 def test_log_async_emit_error_reports_exception(caplog: pytest.LogCaptureFixture) -> None:
     """A failing async-emit task surfaces its exception through the module logger."""
     future = MagicMock()
@@ -1351,6 +1362,57 @@ def test_discard_request_unattributed_empty_context() -> None:
     context = RequestContext(method="GET", path="/api/v1/auth/login")
     assert discard_request_unattributed(context, "cancelled") == 0
     assert context.flushed is True
+
+
+async def test_unattributed_persistence_never_dials_a_database_in_unit_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The unit guard discards unexpected persistence without opening a socket."""
+    import gc
+
+    from farna.api import dependencies as deps
+    from farna.core import logging_config as logging_mod
+    from farna.core.error_tracking import metrics as metrics_mod
+
+    attempts: list[tuple[object, object]] = []
+    outcomes: list[str] = []
+
+    async def blocked_create_connection(
+        _loop: object,
+        *args: object,
+        **_kwargs: object,
+    ) -> object:
+        host = args[1] if len(args) > 1 else None
+        port = args[2] if len(args) > 2 else None
+        attempts.append((host, port))
+        raise OSError("unit-test database connection blocked")
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "create_connection", blocked_create_connection)
+    monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {})
+    monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [])
+    monkeypatch.setattr(logging_mod, "_unattributed_system_role_warned", False)
+    monkeypatch.setattr(deps, "_SYSTEM_ASYNC_ENGINE", None)
+    monkeypatch.setattr(deps, "_SYSTEM_ENGINE_IS_FALLBACK", False)
+    monkeypatch.setattr(metrics_mod, "record_unattributed_error_outcome", outcomes.append)
+
+    result = await logging_mod.persist_unattributed_error(
+        logger=logging.getLogger("test.unattributed.unit_guard"),
+        metric_event="test.metric",
+        failure_event="test.failure",
+        outer_failure_event="test.outer",
+        capacity_event="test.capacity",
+        payload=logging_mod.UnattributedErrorPayload(
+            route="/far-3820/unit-guard",
+            status_code=500,
+            error_class="RuntimeError",
+            message="unit test error",
+        ),
+    )
+
+    assert result is False
+    assert not attempts
+    assert outcomes == ["discarded"]
+    gc.collect()
 
 
 async def test_unattributed_failed_write_is_not_marked_suppressed(
