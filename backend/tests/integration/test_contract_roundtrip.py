@@ -2046,6 +2046,19 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "delete",
         "operation_id": "revoke_client_api_v1_admin_scim_clients__client_row_id__delete",
     },
+    {
+        # The opt-in agent trace settings extended update_observability_settings.
+        # The PUT needs an authenticated org admin plus a DB write, so pin the
+        # wire shape deterministically against ``OtelSettingsResponse``.
+        "path": "/api/v1/settings/observability",
+        "method": "put",
+        "operation_id": "update_observability_settings_api_v1_settings_observability_put",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/tool-events",
+        "method": "post",
+        "operation_id": "ingest_run_tool_event_api_v1_runs__run_id__tool_events_post",
+    },
     # FAR-2042 added the judge-backend registry (ADR 066 S3). Its JSON routes
     # are gated on the org-scoped typed_judge flag (default off) and need
     # seeded registry rows, so their wire shapes are pinned deterministically
@@ -2430,6 +2443,27 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "account_id": "00000000-0000-0000-0000-000000000041",
         "email": "admin@example.com",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
+    },
+    # The opt-in agent trace settings extended the observability wire shape.
+    # The PUT requires an authenticated org admin plus a DB write, so pin the
+    # deterministic ``OtelSettingsResponse`` shape (including the agent_trace
+    # block and its has_*_ref booleans, never the vault references themselves).
+    "/api/v1/settings/observability": {
+        "otlp_endpoint": "http://otel-collector:4318",
+        "otlp_headers": {"Authorization": "masked"},
+        "export_interval_seconds": 10,
+        "langsmith_enabled": False,
+        "has_langsmith_api_key": False,
+        "effective_otlp_endpoint": "http://otel-collector:4318",
+        "env_override_active": False,
+        "agent_trace": {
+            "enabled": True,
+            "provider": "langfuse",
+            "host": "https://langfuse.example.com",
+            "project_id": "contract-project",
+            "has_public_key_ref": True,
+            "has_secret_key_ref": True,
+        },
     },
     # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
     # every required wire key; a created pipeline has no graph yet and the two
@@ -5430,6 +5464,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     "/api/v1/runs/{run_id}/work-items/enrichment": {"items": []},
     "/api/v1/runs/{run_id}/schema-enforcement": {},
+    "/api/v1/runs/{run_id}/tool-events": {
+        "status": "accepted",
+        "call_id": "call-1",
+        "seq": 1,
+        "provenance": "reported",
+        "witnessed_via": "opencode@1.2.3/plugin@abc123",
+        "stream_unavailable": False,
+    },
     "/api/v1/schemas": {
         "items": [
             {

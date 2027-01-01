@@ -249,4 +249,4 @@ def test_migration_metadata_constraints_and_rls() -> None:
 
 
 def test_migration_keeps_a_single_linear_head() -> None:
-    assert assert_single_linear_head(script_directory()) == "0419_pipeline_edge_loop_fields"
+    assert assert_single_linear_head(script_directory()) == "0420_pipeline_edge_loop_fields"

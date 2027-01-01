@@ -101,10 +101,13 @@ async def _restore_org_statuses(app_engine: AsyncEngine) -> AsyncGenerator[None,
     """Restore every organisation's status after each test (MINOR-7).
 
     ``_make_only_login_active_org`` suspends every other org; without a
-    restore, later tests inherit a machine-dependent active-org set.
+    restore, later tests inherit a machine-dependent active-org set. Orgs
+    created by the test are suspended too, so they cannot inflate a later
+    test's login-active tenant count.
     """
     async with app_engine.begin() as conn:
         before = (await conn.execute(text("SELECT id, status FROM organisations"))).all()
+    before_ids = {org_id for org_id, _status in before}
     yield
     async with app_engine.begin() as conn:
         for org_id, status in before:
@@ -112,6 +115,13 @@ async def _restore_org_statuses(app_engine: AsyncEngine) -> AsyncGenerator[None,
                 text("UPDATE organisations SET status = :status WHERE id = :id"),
                 {"status": status, "id": org_id},
             )
+        after_ids = (await conn.execute(text("SELECT id FROM organisations"))).all()
+        for (org_id,) in after_ids:
+            if org_id not in before_ids:
+                await conn.execute(
+                    text("UPDATE organisations SET status = 'suspended' WHERE id = :id"),
+                    {"id": org_id},
+                )
 
 
 async def _create_org(

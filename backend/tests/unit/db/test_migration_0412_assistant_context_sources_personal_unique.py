@@ -86,7 +86,8 @@ def test_revision_continues_the_single_linear_head_and_passes_the_gate() -> None
     module = _load_migration()
     assert module.revision == _REVISION
     assert module.down_revision == "0412_typed_judge_backends"
-    assert assert_single_linear_head(script_directory()) == "0419_pipeline_edge_loop_fields"
+    assert assert_single_linear_head(script_directory()) == "0420_pipeline_edge_loop_fields"
+
     assert not classify_file(_MIGRATION_PATH)
     assert classify_stop(_MIGRATION_PATH) is None
 

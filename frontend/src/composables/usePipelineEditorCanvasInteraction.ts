@@ -2,7 +2,7 @@ import { ref, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Connection } from '@vue-flow/core'
 import { api } from '../lib/api/client'
-import { formatApiError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import type { components } from '../lib/api/schema'
 import { withTimeout } from '../lib/requestTimeout'
 import { validateCanonicalGraph, type CanonicalPipelineGraphUpdate } from '../types/pipeline-graph'
@@ -152,11 +152,11 @@ export function usePipelineEditorCanvasInteraction({
         nodes: rawNodes.value.map(buildNodePayload),
         edges: updatedEdges,
       })
-      await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
+      throwOnError(await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
         params: { path: { pipeline_id: pipelineId } },
         body: graphPayload as unknown as components['schemas']['PipelineGraphUpdate'],
         signal,
-      }))
+      })))
       await loadGraph()
       const updatedEdge = rawEdges.value.find((e) => e.id === selectedEdgeId)
       if (updatedEdge) {

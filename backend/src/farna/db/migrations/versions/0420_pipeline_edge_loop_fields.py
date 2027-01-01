@@ -1,4 +1,4 @@
-"""0419 - persist loop-edge routing metadata on pipeline_edges.
+"""0420 - persist loop-edge routing metadata on pipeline_edges.
 
 The graph compiler and validator already support ``loop`` edges carrying a
 ``max_iterations`` cap and a ``default_target`` exit node, but persistence did
@@ -42,8 +42,8 @@ Drops the two columns and restores the three-value predicate (NOT VALID, then
 VALIDATE). **REFUSES** (as any CHECK re-validation does) if a ``loop`` edge row
 was written after this migration - delete those rows before downgrading.
 
-Revision ID: 0419_pipeline_edge_loop_fields
-Revises: 0418_guardrail_evasion_measurements
+Revision ID: 0420_pipeline_edge_loop_fields
+Revises: 0419_tool_event_ingest
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0419_pipeline_edge_loop_fields"
-down_revision: str | None = "0418_guardrail_evasion_measurements"
+revision: str = "0420_pipeline_edge_loop_fields"
+down_revision: str | None = "0419_tool_event_ingest"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

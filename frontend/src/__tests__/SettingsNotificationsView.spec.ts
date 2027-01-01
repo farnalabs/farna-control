@@ -496,6 +496,12 @@ describe('SettingsNotificationsView', () => {
     const provider = labels.provider as Record<string, unknown> | undefined
     expect(provider).toBeDefined()
     expect(typeof provider?.failure).toBe('string')
+
+    // The tool-event ingest stream category must carry a curated label too.
+    const guardrails = labels.guardrails as Record<string, unknown> | undefined
+    expect(guardrails).toBeDefined()
+    expect(typeof guardrails?.tool_event_stream_unavailable).toBe('string')
+    expect((guardrails?.tool_event_stream_unavailable as string).trim()).not.toBe('')
   })
 
   it('leaves the sidebar (FAR-2605) and is reached from the notification bell instead', async () => {

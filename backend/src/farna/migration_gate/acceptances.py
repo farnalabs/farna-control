@@ -44,7 +44,7 @@ BLOCKING_INDEX_ACCEPTANCES: dict[str, str] = {
 
 
 CONSTRAINT_REPLACEMENT_ACCEPTANCES: dict[str, str] = {
-    "0419_pipeline_edge_loop_fields": (
+    "0420_pipeline_edge_loop_fields": (
         "atomic same-name widening of ck_pipeline_edges_type to admit loop edges: the widened predicate is a "
         "strict superset of the three-value predicate, so every existing row and every previous-release write "
         "stays valid, and drop + NOT VALID add + VALIDATE run in the migration's single transaction so the "
