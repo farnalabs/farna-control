@@ -17,14 +17,22 @@ validated. The final ``NOT NULL`` column rewrite belongs to the contract
 release, matching the repository's expand-only migration gate (the 0413
 pipeline pattern).
 
-RLS handling
-------------
+RLS handling and role precondition
+----------------------------------
 ``workspaces`` (0413) and ``external_agents`` / ``mcp_servers`` (0351 baseline)
-have FORCE ROW LEVEL SECURITY. A non-superuser table owner permitted by the
-Helm deployment would therefore see no rows and fail the backfill/seed under
-FORCE RLS with no request context bound. The upgrade temporarily switches
-FORCE off on those three tables and restores it before returning; an aborted
-transaction rolls the switch back with the rest of the migration.
+have FORCE ROW LEVEL SECURITY. The upgrade temporarily switches FORCE off on
+those three tables and restores it before returning; an aborted transaction
+rolls the switch back with the rest of the migration.
+
+The migration connection must be a PostgreSQL superuser. Helm runs
+``bootstrap_role`` first, and migrations transfer ``workspaces``,
+``external_agents`` and ``mcp_servers`` ownership to ``farna_control_migrate``;
+a non-superuser role that does not own those tables (or a split owner) cannot
+disable FORCE RLS or alter them and would see zero rows under the tenant
+policy. ``_assert_migration_privileges`` fails fast with a clear error naming
+the role, the unowned tables and the superuser requirement before any DDL runs.
+A non-superuser role that owns every affected table is still accepted and uses
+the FORCE-off path.
 
 Verification
 ------------
@@ -212,6 +220,34 @@ def _verify(bind: sa.Connection, before: dict[str, int]) -> None:
         raise RuntimeError(f"0417_definition_workspace_scope: {missing_orgs} organisation(s) left without a Default workspace")
 
 
+def _assert_migration_privileges(bind: sa.Connection) -> None:
+    if bind.dialect.name != "postgresql":
+        return
+    role_rows = bind.execute(sa.text("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user")).all()  # migration-gate: data-only
+    if not role_rows:
+        return
+    current_role = str(role_rows[0][0])
+    if bool(role_rows[0][1]):
+        return
+    unowned: list[str] = []
+    for raw_table in (*_WORKSPACE_TABLES, "workspaces"):
+        table = _validate_identifier(raw_table)
+        owner_rows = bind.execute(
+            sa.text("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = to_regclass(:tbl)"),
+            {"tbl": f"public.{table}"},
+        ).all()  # migration-gate: data-only
+        owner = str(owner_rows[0][0]) if owner_rows and owner_rows[0][0] is not None else "<missing>"
+        if owner != current_role:
+            unowned.append(f"public.{table} (owner {owner})")
+    if unowned:
+        raise RuntimeError(
+            "0417_definition_workspace_scope requires the migration connection to be a superuser: "
+            f"role {current_role!r} does not own {', '.join(unowned)}. "
+            "Helm migrations transfer table ownership to farna_control_migrate, so DATABASE_ADMIN_URL must connect as a superuser "
+            "(CREATEROLE + CREATEDB alone is insufficient; see deploy/helm/farna-control/README.md)."
+        )
+
+
 def _set_force_rls(force: bool) -> None:
     clause = "FORCE" if force else "NO FORCE"
     for raw_table in _FORCE_RLS_TABLES:
@@ -223,6 +259,7 @@ def _set_force_rls(force: bool) -> None:
 
 def upgrade() -> None:
     bind = op.get_bind()
+    _assert_migration_privileges(bind)
     failed = False
     try:
         _set_force_rls(False)

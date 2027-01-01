@@ -185,7 +185,7 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                     "graph": json.dumps([node]),
                 },
             )
-            # Raw insert: this test runs against the pre-0403 schema, before the
+            # Raw insert: this test runs against the pre-0417 schema, before the
             # FAR-3679 workspace/visibility columns exist on composite_templates.
             await session.execute(
                 text("INSERT INTO composite_templates (id, organisation_id, account_id, name, sub_pipeline_graph_json, parameter_ports_json, version) VALUES (:id, :org, :acct, :name, CAST(:graph AS jsonb), '[]'::jsonb, '1.0.0')"),

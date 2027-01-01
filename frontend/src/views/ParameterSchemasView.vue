@@ -783,6 +783,7 @@ import type { components } from '../lib/api/schema'
 import { useDataFetch } from '../composables/useDataFetch'
 import { booleanOptions, parameterOptionValues, parameterTypeOptions } from '../composables/parameterSchemaOptions'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import { shortId } from '../utils/format'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
@@ -940,7 +941,10 @@ async function saveSchema() {
 
     let resp
     if (isNew.value) {
-      resp = await api.POST('/api/v1/parameter-schemas', { body: payload })
+      const workspaceId = await resolveDefaultWorkspaceId()
+      resp = await api.POST('/api/v1/parameter-schemas', {
+        body: { ...payload, workspace_id: workspaceId },
+      })
     } else if (editingSchema.value) {
       resp = await api.PUT('/api/v1/parameter-schemas/{schema_id}', {
         params: { path: { schema_id: editingSchema.value.id } },

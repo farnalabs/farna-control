@@ -10,7 +10,7 @@ import sys
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -127,6 +127,43 @@ def test_verify_fails_on_missing_workspace_count_change_or_missing_default() -> 
         module._verify(_VerifyBind(missing_orgs=1), before)
 
 
+class _PrivBind:
+    def __init__(self, *, dialect: str = "postgresql", results: list[list[tuple[Any, ...]]] | None = None) -> None:
+        self.dialect = SimpleNamespace(name=dialect)
+        self._results = list(results or [])
+
+    def execute(self, statement: Any, params: dict[str, Any] | None = None) -> SimpleNamespace:
+        rows = self._results.pop(0) if self._results else []
+        return SimpleNamespace(all=lambda: rows)
+
+
+def test_assert_migration_privileges_accepts_non_postgres_and_superuser() -> None:
+    module = _load_migration()
+    module._assert_migration_privileges(_PrivBind(dialect="sqlite"))
+    module._assert_migration_privileges(_PrivBind(results=[[]]))
+    module._assert_migration_privileges(_PrivBind(results=[[("admin", True)]]))
+
+
+def test_assert_migration_privileges_accepts_direct_owner() -> None:
+    module = _load_migration()
+    table_count = len((*module._WORKSPACE_TABLES, "workspaces"))
+    bind = _PrivBind(results=[[("admin", False)], *([("admin",)] for _ in range(table_count))])
+    module._assert_migration_privileges(bind)
+    assert bind._results == []
+
+
+def test_assert_migration_privileges_rejects_missing_and_other_owners() -> None:
+    module = _load_migration()
+    table_count = len((*module._WORKSPACE_TABLES, "workspaces"))
+    missing = _PrivBind(results=[[("admin", False)], [], *([("admin",)] for _ in range(table_count - 1))])
+    with pytest.raises(RuntimeError, match=r"does not own public\.external_agents \(owner <missing>\)"):
+        module._assert_migration_privileges(missing)
+    other = _PrivBind(results=[[("admin", False)], [("migrate_role",)], *([("admin",)] for _ in range(table_count - 1))])
+    with pytest.raises(RuntimeError, match="owner migrate_role") as exc_info:
+        module._assert_migration_privileges(other)
+    assert "DATABASE_ADMIN_URL" in str(exc_info.value)
+
+
 def _sync_url(raw: str) -> str:
     return re.sub(r"^postgresql(\+[a-z0-9]+)?://", "postgresql+psycopg://", raw, flags=re.IGNORECASE)
 
@@ -151,6 +188,7 @@ def _stub_upgrade_collaborators(monkeypatch: pytest.MonkeyPatch, module: ModuleT
             raise RuntimeError("verify failed")
 
     monkeypatch.setattr(module, "op", _FakeOp())
+    monkeypatch.setattr(module, "_assert_migration_privileges", lambda bind: None)
     monkeypatch.setattr(module, "_set_force_rls", _set_force_rls)
     monkeypatch.setattr(module, "_table_counts", lambda bind: dict.fromkeys(module._WORKSPACE_TABLES, 0))
     monkeypatch.setattr(module, "_add_visibility_columns", lambda: None)
@@ -304,12 +342,24 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
     }
     with engine.begin() as conn:
         conn.exec_driver_sql(_PRE_0417_DDL)
+        migrate_owner = f"m0417_owner_{uuid.uuid4().hex[:10]}"
+        conn.exec_driver_sql(f'CREATE ROLE "{migrate_owner}" NOSUPERUSER NOLOGIN BYPASSRLS')
+        for table in module._FORCE_RLS_TABLES:
+            conn.exec_driver_sql(f'ALTER TABLE public.{table} OWNER TO "{migrate_owner}"')
+            conn.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
+            conn.exec_driver_sql(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+            conn.exec_driver_sql(f"CREATE POLICY rls_team_isolation ON public.{table} FOR ALL USING (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid) WITH CHECK (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid)")
         conn.execute(sa.text("INSERT INTO organisations (id) VALUES (:a), (:b)"), {"a": org_a, "b": org_b})
         for table, entries in rows.items():
             for row_id, org_id in entries:
                 _insert_row(conn, table, row_id, org_id)
         with Operations.context(MigrationContext.configure(conn)):
             module.upgrade()
+        force_flags = conn.execute(
+            sa.text("SELECT relname, relforcerowsecurity FROM pg_class WHERE relname = ANY(:names)"),
+            {"names": list(module._FORCE_RLS_TABLES)},
+        ).all()
+        assert all(row.relforcerowsecurity is True for row in force_flags)
 
         defaults = {row.organisation_id: row.id for row in conn.execute(sa.text("SELECT id, organisation_id FROM workspaces WHERE lower(name) = 'default'")).all()}
         assert set(defaults) == {org_a, org_b}
@@ -410,4 +460,52 @@ def test_upgrade_works_under_non_bypass_owner_role(pg_url: str) -> None:
         with admin.connect() as conn:
             conn.exec_driver_sql(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
             conn.exec_driver_sql(f'DROP ROLE IF EXISTS "{role}"')
+        admin.dispose()
+
+
+def test_upgrade_rejects_non_superuser_owner_split_with_clear_precondition(pg_url: str) -> None:
+    module = _load_migration()
+    base_url = make_url(pg_url)
+    admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
+    database = f"m0417_split_{uuid.uuid4().hex[:12]}"
+    owner_role = f"m0417_app_{uuid.uuid4().hex[:10]}"
+    split_role = f"m0417_migrate_{uuid.uuid4().hex[:10]}"
+    owner_engine: sa.Engine | None = None
+    with admin.connect() as conn:
+        conn.exec_driver_sql(f"CREATE ROLE \"{owner_role}\" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'pw'")
+        conn.exec_driver_sql(f'CREATE ROLE "{split_role}" NOSUPERUSER NOLOGIN BYPASSRLS')
+        conn.exec_driver_sql(f'CREATE DATABASE "{database}"')
+    try:
+        setup_engine = sa.create_engine(base_url.set(database=database))
+        with setup_engine.begin() as conn:
+            conn.exec_driver_sql(_PRE_0417_DDL)
+            conn.exec_driver_sql(f'GRANT USAGE ON SCHEMA public TO "{owner_role}"')
+            for table in ("parameter_schemas", "composite_templates"):
+                conn.exec_driver_sql(f'ALTER TABLE public.{table} OWNER TO "{owner_role}"')
+            for table in module._FORCE_RLS_TABLES:
+                conn.exec_driver_sql(f'ALTER TABLE public.{table} OWNER TO "{split_role}"')
+                conn.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
+                conn.exec_driver_sql(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+                conn.exec_driver_sql(f"CREATE POLICY rls_team_isolation ON public.{table} FOR ALL USING (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid) WITH CHECK (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid)")
+        setup_engine.dispose()
+
+        owner_engine = sa.create_engine(base_url.set(username=owner_role, password="pw", database=database))
+        with (
+            owner_engine.begin() as conn,
+            Operations.context(MigrationContext.configure(conn)),
+            pytest.raises(RuntimeError, match="requires the migration connection to be a superuser") as exc_info,
+        ):
+            module.upgrade()
+        message = str(exc_info.value)
+        assert owner_role in message
+        assert split_role in message
+        assert "public.workspaces" in message
+        assert "DATABASE_ADMIN_URL" in message
+    finally:
+        if owner_engine is not None:
+            owner_engine.dispose()
+        with admin.connect() as conn:
+            conn.exec_driver_sql(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
+            conn.exec_driver_sql(f'DROP ROLE IF EXISTS "{owner_role}"')
+            conn.exec_driver_sql(f'DROP ROLE IF EXISTS "{split_role}"')
         admin.dispose()

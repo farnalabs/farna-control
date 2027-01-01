@@ -113,7 +113,7 @@ async def _seed_legacy_rows(database_url: str) -> SimpleNamespace:
             )
             parameter_schema_a = uuid.uuid4()
             await conn.execute(
-                text("INSERT INTO parameter_schemas (id, organisation_id, workspace_id, account_id, name, version, parameters) VALUES (:id, :oid, test_default_workspace(:oid), :aid, :name, 1, '[]'::jsonb)"),
+                text("INSERT INTO parameter_schemas (id, organisation_id, account_id, name, version, parameters) VALUES (:id, :oid, :aid, :name, 1, '[]'::jsonb)"),
                 {"id": str(parameter_schema_a), "oid": str(org_a), "aid": str(account_a), "name": f"params-{parameter_schema_a.hex[:6]}"},
             )
             schema_a = uuid.uuid4()
