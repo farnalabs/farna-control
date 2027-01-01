@@ -1111,3 +1111,9 @@ docs/operations/farna-agents.md	1
 frontend/src/__tests__/components/ReferenceStackWizard.spec.ts	2
 frontend/src/__tests__/useReferenceStackWizard.spec.ts	2
 frontend/tests/e2e/onboarding-reference-stack.spec.ts	1
+
+# Added for FAR-3681 (workspace management page): `urn:problem:modulo:` is the
+# RFC 9457 internal problem-type namespace pinned on the wire (the same frozen
+# `urn:problem:modulo:*` namespace as FAR-2992), not brand copy. Count frozen
+# at the test-fixture occurrences in that file.
+frontend/src/__tests__/WorkspacesView.spec.ts	2
