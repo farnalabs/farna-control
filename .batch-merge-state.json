@@ -174,8 +174,8 @@
       "title": "chore(deps): update dependency magic-string to v1.5.4"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T06:21:47Z",
+  "updated_at": "2027-01-01T06:21:50Z",
   "version": 1
 }
