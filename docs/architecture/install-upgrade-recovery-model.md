@@ -333,13 +333,34 @@ boot files:
   and then boots the release so its migrations run
   (`test_d5_restore_pin_vocabulary_and_refusal_state_are_shipped`,
   `test_d5_a_boot_cannot_clear_the_pin_and_only_forward_upgrade_clears_it`).
+  Both forward paths clear the pin BEFORE the forward boot deliberately: the
+  boot they start runs the same pin gate in `entry.run_start`, so a pin left in
+  place would make the target release refuse to boot. The explicit operator
+  command is the consent, and clearing sits before the destructive phase, so any
+  later abort or failed boot leaves the pin cleared (`state: cleared`) rather
+  than re-pinned: `perform_upgrade` recovers from the verified pre-upgrade
+  snapshot it took before clearing (a restore re-pins), while `upgrade forward`
+  is retried or recovered by restoring an archive (pinned in
+  `backend/tests/unit/launcher/test_schema_pin.py`). On a `start --detach`
+  whose resumed restore records a pin this release cannot cross, the refusal
+  travels through the detach handshake so the launching process exits with the
+  same `EXIT_SCHEMA_PIN_REFUSED` (77) status as a foreground refusal (pinned in
+  `backend/tests/unit/launcher/test_schema_pin.py`). The pin is the
+  native-launcher, data-dir mechanism only: the container entrypoints
+  (`backend/entrypoint.sh`, `deploy/supervisor/entrypoint.sh`,
+  `deploy/fly/entrypoint.sh`, `deploy/fly/release.sh`) honour the alignment
+  report but neither read nor enforce the schema pin.
 - **Alignment — `backend/src/farna/db/alignment.py`.** `ensure_release_aligned`
   reports skew with a warning and never refuses on skew (ADR 072).
   `evaluate_schema_pin` is the mirror-image ceiling check: it compares this
   release's own migration head with the restored pin using the same
   `release_revision_ids`/`release_head` primitives and returns
   `STATE_PIN_REFUSED` when the head would migrate above the pin, so a restored
-  ceiling is refused rather than migrated past.
+  ceiling is refused rather than migrated past. It returns `STATE_OK` when the
+  pin revision is not present in this release's migration tree: that release
+  predates the restore (the database is ahead), so per ADR 072 it boots and
+  serves the restored schema and skips the migration it does not own rather
+  than refusing (pinned in `backend/tests/unit/launcher/test_schema_pin.py`).
 
 ## 11. How to run it
 

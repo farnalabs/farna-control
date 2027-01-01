@@ -175,6 +175,30 @@ PG_VERSION_FILE = "PG_VERSION"
 # Bound on how long the --detach handshake waits for the grandchild's
 # readiness signal (first boot runs initdb, which can take minutes).
 _DETACH_HANDSHAKE_TIMEOUT_SECONDS = 300.0
+_DETACHED_READY_LINE = "ready"
+_DETACHED_FAILED_LINE_PREFIX = "failed: "
+_DETACHED_REFUSED_LINE_PREFIX = "refused: "
+
+
+class _DetachedSchemaPinRefusal(str):
+    pass
+
+
+def _parse_detached_handshake_line(line: str) -> str | None:
+    if line == _DETACHED_READY_LINE:
+        return None
+    if line.startswith(_DETACHED_REFUSED_LINE_PREFIX):
+        return _DetachedSchemaPinRefusal(f"detached boot failed: {line.removeprefix(_DETACHED_REFUSED_LINE_PREFIX)}")
+    return f"detached boot failed: {line.removeprefix(_DETACHED_FAILED_LINE_PREFIX)}"
+
+
+def _detached_outcome_exit_code(outcome: str) -> int:
+    if isinstance(outcome, _DetachedSchemaPinRefusal):
+        from farna.db import alignment
+
+        return alignment.EXIT_SCHEMA_PIN_REFUSED
+    return 1
+
 
 # The launcher-owned public surface (consumed by the CLI group; vulture's
 # dead-code gate special-cases __all__).
@@ -294,7 +318,9 @@ def run_start(
     ``upgrade_boot`` marks the upgrade flow's own health-gated boot of the
     target release, which the marker gate must let through. Raises
     :class:`SchemaPinRefusedError` when this release would migrate the database
-    schema above the post-restore schema pin.
+    schema above the post-restore schema pin; a refusal raised in the detached
+    grandchild is returned as :data:`farna.db.alignment.EXIT_SCHEMA_PIN_REFUSED`
+    (77) instead.
     """
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
@@ -336,7 +362,8 @@ def _start_detached(data_dir: Path, bin_dir: Path | None, *, clear_degraded: boo
         os.close(read_fd)
         os.close(write_fd)
         _, status = os.waitpid(first_pid, 0)
-        os._exit(0 if status == 0 else 1)
+        code = os.waitstatus_to_exitcode(status)
+        os._exit(code if code >= 0 else 1)
     os.setsid()
     second_pid = os.fork()
     if second_pid > 0:
@@ -349,17 +376,27 @@ def _start_detached(data_dir: Path, bin_dir: Path | None, *, clear_degraded: boo
             os._exit(0)
         sys.stderr.write(_detached_failure_hint(outcome, data_dir) + "\n")
         sys.stderr.flush()
-        os._exit(1)
+        os._exit(_detached_outcome_exit_code(outcome))
     os.close(read_fd)
     data_dir.mkdir(parents=True, exist_ok=True)
     _redirect_stdio(data_dir / LAUNCHER_LOG_FILENAME)
     try:
         code = _run_foreground(data_dir, bin_dir=bin_dir, clear_degraded=clear_degraded, serve=None, ready_fd=write_fd)
+    except SchemaPinRefusedError as exc:
+        message = f"{_DETACHED_REFUSED_LINE_PREFIX}{exc}\n".encode()
+        with contextlib.suppress(OSError):
+            os.write(write_fd, message)
+        sys.stderr.write(_detached_failure_hint(f"detached boot failed: {exc}", data_dir) + "\n")
+        sys.stderr.flush()
+        os.close(write_fd)
+        from farna.db import alignment
+
+        return alignment.EXIT_SCHEMA_PIN_REFUSED
     except Exception as exc:
         # Catching Exception (not BaseException) lets SystemExit/KeyboardInterrupt
         # propagate as the interpreter intends (S5754); the parent still sees the
         # closed handshake pipe and reports "died before signalling readiness".
-        message = f"failed: {exc}".encode()
+        message = f"{_DETACHED_FAILED_LINE_PREFIX}{exc}\n".encode()
         with contextlib.suppress(OSError):
             os.write(write_fd, message)
         # Also reach the (possibly redirected) stderr so the launcher log
@@ -372,7 +409,7 @@ def _start_detached(data_dir: Path, bin_dir: Path | None, *, clear_degraded: boo
         # SystemExit/KeyboardInterrupt must still propagate (S5754), but the
         # detached child should leave the operator a diagnostic first: write the
         # handshake line and the launcher-log line, then re-raise unchanged.
-        message = f"failed: {exc}".encode()
+        message = f"{_DETACHED_FAILED_LINE_PREFIX}{exc}\n".encode()
         with contextlib.suppress(OSError):
             os.write(write_fd, message)
         sys.stderr.write(_detached_failure_hint(f"detached boot failed: {exc}", data_dir) + "\n")
@@ -403,7 +440,7 @@ def _await_detached_handshake(read_fd: int) -> str | None:
         buffer.extend(chunk)
         if b"\n" in buffer:
             line = bytes(buffer).split(b"\n", 1)[0].decode(errors="replace")
-            return None if line == "ready" else f"detached boot failed: {line.removeprefix('failed: ')}"
+            return _parse_detached_handshake_line(line)
     return f"detached boot did not signal readiness within {_DETACH_HANDSHAKE_TIMEOUT_SECONDS:.0f}s — it may still be booting (initdb is slow on first boot) or stalled; check launcher.log in the data dir"
 
 

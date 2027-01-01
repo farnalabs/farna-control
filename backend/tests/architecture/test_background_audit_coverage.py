@@ -90,6 +90,7 @@ EXEMPT_REASONS: dict[str, str] = {
     "ephemeral_log_retention": ("age-based purge of ephemeral delivery-log / dedup-hash rows; the retention policy is operator-configured and the entity-bearing retention (run purge) IS audited"),
     "derived_cache": "writes a derived cache/probe row re-derivable from its source of truth",
     "derived_state": ("re-derives a row from state that is already recorded elsewhere (idempotent, compare-and-set)"),
+    "derived_measurement": ("append-only derived measurement row recomputed from already-recorded config and the fixed corpus; not idempotent per tick and mutates no user-facing entity"),
     "derived_analytics": "internal analytics facts maintenance; no user-visible entity change",
     "probe_bookkeeping": "probe watermark / cooldown state; the consequential action audits separately",
     "liveness": "per-tick liveness heartbeat or memory forensics — never audit internal bookkeeping",
@@ -260,6 +261,7 @@ INVENTORY: dict[str, PathRecord] = {
         ("src/farna/core/run_context/autonomy_signals.py", 'AUTONOMY_DEMOTION_SHADOWED = "pipeline.autonomy_demotion_shadowed"'),
         ("src/farna/core/run_context/autonomy_signals.py", 'AUTONOMY_PROMOTION_SHADOWED = "pipeline.autonomy_promotion_shadowed"'),
     ),
+    "guardrail_evasion_sweep": _exempt("derived_measurement"),
     # --- reconcilers / sweep helpers declared under core/ -----------------
     "reconcile_facts": _exempt("derived_analytics"),
     "reconcile_runner_workspaces": _exempt("infra_container_gc"),

@@ -420,7 +420,6 @@
     "put /api/v1/parameter-schemas/{schema_id}",
     "put /api/v1/parameter-schemas/{schema_id}/sets/{set_id}",
     "put /api/v1/product-analytics/instance-switch",
-    "put /api/v1/settings/observability",
     "put /api/v1/system-admin/config/{key}",
     "put /api/v1/system-maps/{map_id}",
     "put /api/v1/triggers/{trigger_id}"

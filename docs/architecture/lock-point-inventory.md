@@ -149,7 +149,7 @@ Each site is assigned **exactly one** category:
 
 ---
 
-## 3. SQLAlchemy `.with_for_update` inventory (78 lock sites; 79 rows incl. lockless D4)
+## 3. SQLAlchemy `.with_for_update` inventory (80 lock sites; 81 rows incl. lockless D4)
 
 `lock` = the effective PostgreSQL strength (`with_for_update()` → `FOR UPDATE`;
 `key_share=True` → `FOR NO KEY UPDATE`; `read=True` → `FOR SHARE`). `txn` = transaction the
@@ -247,7 +247,7 @@ unrelated writer or is held across non-lock work.
 | C29 | `db/crud/agent_version.py` | `lock_agent` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the lock; added by FAR-3518) | Serializes draft create/edit, publish and archive against the owning agent identity row. | no. |
 | C30 | `db/crud/agent_version.py` | `lock_agent_version` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the lock; added by FAR-3518) | Locks one agent version row for a draft edit, publication or archive. | no. |
 | C31 | `core/workspace_allowlist.py:206` | `_lock_org_settings` | FOR UPDATE | caller txn, **unbounded** (FAR-3546; no request caller issues `set_mutation_row_lock_timeout` yet) | Organisation-row lock serialising runner run directory allowlist seed/add/remove RMW on `settings_json`. | watch – org settings row; held only for the allowlist RMW. |
-### D – operational / other (18 lock sites; D4 retained as a none-row)
+### D – operational / other (20 lock sites; D4 retained as a none-row)
 
 > **D7, D9 and D14 have been removed.** **FAR-1822** removed D7 (the `cron_helpers`
 > scheduled-report lock – PR #1842 merged 2026-10-15; the stamp-and-commit path now
@@ -278,6 +278,8 @@ unrelated writer or is held across non-lock work.
 | D20 | `db/crud/daily_run_count.py:562` | `release_abandoned_budget_reservations` | FOR UPDATE **OF run_budget_reservations SKIP LOCKED** (`of=RunBudgetReservation`, `skip_locked=True`) | own system-sweep txn (`cron_helpers._sweep_budget_reservations`) | Non-blocking claim of abandoned reservation rows for release; never waits on a locked row. | no. |
 | D21 | `auth/login_lockout.py:185` | `_load_for_update` | FOR UPDATE | caller txn (login attempt) | Locks the per-email `login_lockouts` row to serialise failed-attempt count updates across concurrent logins. | no – per-account row. |
 | D22 | `auth/login_lockout.py:196` | `_create_row` | FOR UPDATE | caller txn (login attempt, IntegrityError retry path) | Re-reads and locks the row another concurrent login just inserted before returning it for the same transaction. | no – per-account row. |
+| D23 | `core/guardrails/tool_event_ingest.py:104` | `_get_locked_stream` | FOR UPDATE | caller txn (tool-event ingest), **bounded** by the request transaction's lock timeout | Locks the per-run tool-event stream row before sequence/duplicate bookkeeping and first-stream creation. | no – per-run stream row. |
+| D24 | `core/guardrails/tool_event_ingest.py:460` | `sweep_tool_event_stream_absence` | FOR UPDATE **SKIP LOCKED** | own sweep txn, **bounded** by the reconcile org transaction bound | Batch-claims stale non-terminal stream rows for unavailable marking without waiting on locked rows. | no – non-blocking claim. |
 
 > **D9 is retired (FAR-1833).** The org spend-ceiling gate
 > (`core/cost_controller/finalize.py::_apply_spend_ceiling_gate`) no longer takes
@@ -311,8 +313,8 @@ unrelated writer or is held across non-lock work.
 | A – pipeline/trigger serialization | 20 | 1 (R2) | **21** |
 | B – credential rotation | 12 | 0 | **12** |
 | C – entity CRUD | 28 | 0 | **28** |
-| D – operational/other | 18 | 1 (R1) | **19** |
-| **Total** | **78** | **2** | **80** |
+| D – operational/other | 20 | 1 (R1) | **21** |
+| **Total** | **80** | **2** | **82** |
 
 These are the §3 counts as they stand on this branch: the FAR-1801 authoring snapshot
 with D7 retired by FAR-1822, C1/C2/C3/D14 removed by FAR-1832, D9 retired by
@@ -327,8 +329,8 @@ and C27 `update_agent` sites, the composed FAR-3518 batch's C28 `create_snippet_
 C29 `lock_agent` and C30 `lock_agent_version` sites, the FAR-3546 C31
 `_lock_org_settings` site, the FAR-1177 A20 `get_pipeline_for_update` site, and the
 four parallel-work sites D19–D22 (`daily_run_count` budget-reservation locks and
-`login_lockout` row locks), bringing the measured totals on this branch tip to **78**
-SQLAlchemy sites (74 `.with_for_update(` + 4 kwarg code sites) and **80** total
+`login_lockout` row locks), bringing the measured totals on this branch tip to **80**
+SQLAlchemy sites (76 `.with_for_update(` + 4 kwarg code sites) and **82** total
 row-lock sites (plus 2 raw SQL); category C remains **28** sites. See §3, §5 and §10.
 
 Distinct **locked tables** (by frequency): `runs` (heaviest – A5, A6, A7, A14, A15, A18, R2, D10, D15, D16, D17, R1), `organisations` (C5, C6-generic-fallback, **D1–D3**; D4 is now "none"), `pipelines` (A1–A4, A10–A13, A16, A17, A19, A20), `accounts` (B9, C8), `token_families` (B4–B6), `ScheduledReport` (D8), `login_lockouts` (D21–D22), `run_budget_reservations` (D19–D20), plus

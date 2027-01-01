@@ -118,6 +118,7 @@ from farna.core.run_context.autonomy_telemetry import (
     GATE_OUTCOME_FIRED,
     GATE_OUTCOME_SKIPPED,
 )
+from farna.db.crud.active_pipelines import list_active_pipeline_org_pairs
 from farna.db.models.audit_event import AuditEvent
 from farna.db.models.feedback_record import FeedbackRecord
 from farna.db.models.hitl_claim import HitlClaim
@@ -1256,22 +1257,6 @@ async def run_autonomy_shadow_evaluation(
 ShadowEvaluator = Callable[..., Awaitable[PipelineSignalReport | None]]
 
 
-async def _list_active_pipelines(session: Any) -> list[tuple[uuid.UUID, uuid.UUID]]:
-    from farna.db.models.organisation import Organisation
-
-    rows = (
-        await session.execute(
-            sa.select(Pipeline.id, Pipeline.organisation_id)
-            .join(Organisation, Organisation.id == Pipeline.organisation_id)
-            .where(
-                Organisation.status == "active",
-                Pipeline.deleted_at.is_(None),
-            )
-        )
-    ).all()
-    return [(row[0], row[1]) for row in rows]
-
-
 def _sweep_outcome_key(report: PipelineSignalReport | None) -> str:
     if report is None:
         return "skipped"
@@ -1314,7 +1299,7 @@ async def sweep_autonomy_shadow_evaluations(
         "errors": 0,
     }
     async with session_factory() as session, session.begin():
-        targets = await _list_active_pipelines(session)
+        targets = await list_active_pipeline_org_pairs(session)
     stats["pipelines"] = len(targets)
     for pipeline_id, org_id in targets:
         try:

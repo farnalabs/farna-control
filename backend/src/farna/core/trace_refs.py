@@ -84,6 +84,7 @@ __all__ = [
     "record_run_trace_refs",
     "record_trace_ref",
     "resolve_langfuse_target",
+    "resolve_langfuse_target_for_org",
     "trace_ref_contract",
     "trace_ref_provenance",
 ]
@@ -126,10 +127,47 @@ def _normalise_host(value: Any) -> str | None:
 
 
 def resolve_langfuse_target() -> LangfuseTarget:
-    """Read the configured Langfuse target from the process environment."""
+    """Read the configured Langfuse target from the process environment.
+
+    Bounded legacy fallback: :func:`resolve_langfuse_target_for_org` consults
+    the process environment ONLY when the organisation has no stored
+    ``agent_trace`` block at all. Once the organisation configures the
+    setting, that stored destination is authoritative (including disabled).
+    """
     host = _normalise_host(os.environ.get(LANGFUSE_HOST_ENV))
     project_id = _clean_component(os.environ.get(LANGFUSE_PROJECT_ID_ENV), max_len=_MAX_PROJECT_ID_LEN)
     return LangfuseTarget(host=host, project_id=project_id)
+
+
+def _langfuse_target_from_agent_trace(agent_trace: Any) -> LangfuseTarget:
+    """Derive the snapshotted target from the org ``agent_trace`` block."""
+    if not isinstance(agent_trace, dict) or agent_trace.get("enabled") is not True:
+        return LangfuseTarget(host=None, project_id=None)
+    provider = str(agent_trace.get("provider") or "").strip().lower()
+    if provider != TRACE_PROVIDER_LANGFUSE:
+        return LangfuseTarget(host=None, project_id=None)
+    host = _normalise_host(agent_trace.get("host"))
+    project_id = _clean_component(agent_trace.get("project_id"), max_len=_MAX_PROJECT_ID_LEN)
+    return LangfuseTarget(host=host, project_id=project_id)
+
+
+async def resolve_langfuse_target_for_org(session: AsyncSession, organisation_id: uuid.UUID) -> LangfuseTarget:
+    """Resolve the Langfuse target for one organisation's run trace refs.
+
+    The organisation's ``otel_config_json.agent_trace`` destination is the
+    source for host/project (the same setting the sandbox boot-time trace
+    injection uses). An explicitly stored block — enabled or disabled — is
+    authoritative and never falls back to process env. The env fallback
+    applies only when no ``agent_trace`` block was ever stored for the org.
+    """
+    from farna.db.crud.observability import get_otel_config
+
+    config = await get_otel_config(session, organisation_id)
+    if not isinstance(config, dict):
+        config = {}
+    if "agent_trace" in config:
+        return _langfuse_target_from_agent_trace(config.get("agent_trace"))
+    return resolve_langfuse_target()
 
 
 def build_trace_link(
@@ -472,7 +510,7 @@ async def record_run_trace_refs(
     and swallowed — a trace ref can never change a run's outcome.
     """
     try:
-        resolved = target if target is not None else resolve_langfuse_target()
+        resolved = target if target is not None else await resolve_langfuse_target_for_org(session, organisation_id)
         grouped = _collect_observations(telemetry, markers)
         written = 0
         for (node_id, attempt), raw_values in grouped.items():

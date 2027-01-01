@@ -6447,6 +6447,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/tool-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Run Tool Event
+         * @description Ingest one reported runtime tool event for the run bound to the credential.
+         */
+        post: operations["ingest_run_tool_event_api_v1_runs__run_id__tool_events_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run_id}/agent-activity": {
         parameters: {
             query?: never;
@@ -13285,6 +13305,11 @@ export interface components {
              */
             revision: number;
         };
+        /**
+         * ActionKind
+         * @enum {string}
+         */
+        ActionKind: "command" | "tool";
         /** ActivityReportFactResponse */
         ActivityReportFactResponse: {
             /** Value */
@@ -14147,6 +14172,54 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** AgentTraceSettingsResponse */
+        AgentTraceSettingsResponse: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Provider
+             * @default
+             */
+            provider: string;
+            /**
+             * Host
+             * @default
+             */
+            host: string;
+            /**
+             * Project Id
+             * @default
+             */
+            project_id: string;
+            /**
+             * Has Public Key Ref
+             * @default false
+             */
+            has_public_key_ref: boolean;
+            /**
+             * Has Secret Key Ref
+             * @default false
+             */
+            has_secret_key_ref: boolean;
+        };
+        /** AgentTraceSettingsUpdate */
+        AgentTraceSettingsUpdate: {
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Provider */
+            provider?: string | null;
+            /** Host */
+            host?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /** Public Key Ref */
+            public_key_ref?: string | null;
+            /** Secret Key Ref */
+            secret_key_ref?: string | null;
         };
         /** AgentUpdate */
         AgentUpdate: {
@@ -22233,6 +22306,7 @@ export interface components {
             effective_otlp_endpoint: string;
             /** Env Override Active */
             env_override_active: boolean;
+            agent_trace: components["schemas"]["AgentTraceSettingsResponse"];
         };
         /** OtelSettingsUpdate */
         OtelSettingsUpdate: {
@@ -22248,6 +22322,7 @@ export interface components {
             langsmith_enabled?: boolean | null;
             /** Langsmith Api Key */
             langsmith_api_key?: string | null;
+            agent_trace?: components["schemas"]["AgentTraceSettingsUpdate"] | null;
         };
         /** OverdueClaimItem */
         OverdueClaimItem: {
@@ -28685,6 +28760,57 @@ export interface components {
             enabled?: boolean | null;
             /** Position */
             position?: ("off" | "available" | "on") | null;
+        };
+        /** ToolEventIngestResponse */
+        ToolEventIngestResponse: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "accepted" | "duplicate";
+            /** Call Id */
+            call_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * Provenance
+             * @constant
+             */
+            provenance: "reported";
+            /** Witnessed Via */
+            witnessed_via: string;
+            /** Stream Unavailable */
+            stream_unavailable: boolean;
+        };
+        /** ToolEventRequest */
+        ToolEventRequest: {
+            /** Call Id */
+            call_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * Seam
+             * @enum {string}
+             */
+            seam: "loop" | "ingestion_edge" | "node_output_edge";
+            /** Runtime */
+            runtime: string;
+            /** Tool */
+            tool: string;
+            kind: components["schemas"]["ActionKind"];
+            /** Subject */
+            subject: string;
+            /** Args */
+            args?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "before" | "after";
+            /** Plugin Hash */
+            plugin_hash: string;
         };
         /**
          * TraceRefResponse
@@ -44021,6 +44147,43 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    ingest_run_tool_event_api_v1_runs__run_id__tool_events_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ToolEventRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolEventIngestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
             };
         };
     };
