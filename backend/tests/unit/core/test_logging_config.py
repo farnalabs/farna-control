@@ -1399,7 +1399,7 @@ async def test_unattributed_persistence_never_dials_a_database_in_unit_tests(
         attempts.append((host, port))
         raise OSError("unit-test database connection blocked")
 
-    engine = create_async_engine("postgresql+asyncpg://localhost/modulo-system-unit-test")
+    engine = create_async_engine("postgresql+asyncpg://localhost/farna-control-system-unit-test")
     monkeypatch.setattr(asyncio.BaseEventLoop, "create_connection", blocked_create_connection)
     monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {})
     monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [])

@@ -218,7 +218,7 @@ class _ProvisionedSystemSettings:
     touching the lru-cached real :class:`Settings`.
     """
 
-    system_database_url = "postgresql+asyncpg://localhost/modulo-system-unit-test"
+    system_database_url = "postgresql+asyncpg://localhost/farna-control-system-unit-test"
     # FAR-1524: get_or_create_system_engine passes this to create_async_engine
     # as pool_recycle; the stub must expose it just like the real Settings.
     db_pool_recycle_seconds = 1500
