@@ -18,29 +18,38 @@ Expand-only:
 
 * two nullable ``ADD COLUMN`` statements, no server default, so PostgreSQL 11+
   adds them as metadata only (no table rewrite, no backfill);
-* ``ck_pipeline_edges_type`` is replaced ATOMICALLY inside the migration
-  transaction: ``DROP CONSTRAINT`` then ``ADD CONSTRAINT ... NOT VALID`` and a
-  separate ``VALIDATE CONSTRAINT`` (``SHARE UPDATE EXCLUSIVE``, not the
-  write-blocking full-table scan an immediately-valid add takes). The widened
-  vocabulary is a STRICT SUPERSET of the three-value predicate, so every
-  existing row and every write a still-running previous release can make stays
-  valid, and no other session observes the constraint missing between the two
-  statements.
+* ``ck_pipeline_edges_type`` is replaced within the migration transaction:
+  ``DROP CONSTRAINT``, then ``ADD CONSTRAINT ... NOT VALID``, then
+  ``VALIDATE CONSTRAINT``. Locking is not free: ``DROP CONSTRAINT``,
+  ``ADD CONSTRAINT ... NOT VALID`` and ``ADD COLUMN`` each take an ``ACCESS
+  EXCLUSIVE`` lock on ``pipeline_edges``, and PostgreSQL holds a lock until the
+  transaction commits. Alembic runs the whole upgrade in one transaction, so
+  ``ACCESS EXCLUSIVE`` is held for the entire migration - including the
+  ``VALIDATE CONSTRAINT`` table scan, which on its own would take only
+  ``SHARE UPDATE EXCLUSIVE``. All reads and writes on ``pipeline_edges`` block
+  for that window (bounded by the table's row count and the duration of the
+  scan). The running previous release sees the table locked rather than the
+  constraint missing, and the widened predicate is a STRICT SUPERSET of the
+  three-value predicate, so every existing row and every write a
+  previous-release session makes after commit stays valid.
 
   A same-name constraint replacement is contraction (the gate cannot prove the
   new predicate does not narrow the vocabulary), so this revision carries an
   explicit declared acceptance in
   ``farna.migration_gate.acceptances`` (``CONSTRAINT_REPLACEMENT_ACCEPTANCES``).
-  The gate honours it only when the same migration recreates a CHECK
-  constraint of the same name on the same table and includes a matching
-  ``VALIDATE CONSTRAINT`` for it; the recreate itself is still held to the
-  NOT VALID + VALIDATE rule.
+  The gate honours it only when the same migration drops a CHECK constraint
+  (``type_='check'``) and recreates a CHECK constraint of the same name on the
+  same table, and includes a matching ``VALIDATE CONSTRAINT`` for it; the
+  recreate itself is still held to the NOT VALID + VALIDATE rule.
 
 Downgrade
 ---------
 Drops the two columns and restores the three-value predicate (NOT VALID, then
-VALIDATE). **REFUSES** (as any CHECK re-validation does) if a ``loop`` edge row
-was written after this migration - delete those rows before downgrading.
+VALIDATE). Like the upgrade, it holds ``ACCESS EXCLUSIVE`` on ``pipeline_edges``
+from the first ``ALTER TABLE`` through commit, so the validate scan blocks all
+reads and writes for its duration. **REFUSES** (as any CHECK re-validation
+does) if a ``loop`` edge row was written after this migration - delete those
+rows before downgrading.
 
 Revision ID: 0422_pipeline_edge_loop_fields
 Revises: 0421_definition_workspace_scope
@@ -66,7 +75,7 @@ WIDENED_TYPE_CHECK = "edge_type IN ('normal', 'reject', 'conditional', 'loop')"
 
 
 def _replace_type_check(predicate: str) -> None:
-    """Atomically replace the CHECK with a NOT VALID add and a separate validate."""
+    """Replace the CHECK in one transaction; DROP's ACCESS EXCLUSIVE lasts through VALIDATE."""
     op.drop_constraint(_CHECK_CONSTRAINT_NAME, _TABLE_NAME, type_="check")
     op.create_check_constraint(
         _CHECK_CONSTRAINT_NAME,

@@ -1355,6 +1355,9 @@ def _constraint_op_target(op: RecordedOp) -> tuple[str, str] | None:
 def _dropped_constraint(op: RecordedOp) -> tuple[str, str] | None:
     if op.name != "drop_constraint":
         return None
+    raw_type = op.kwargs.get("type_") if "type_" in op.kwargs else (op.args[2] if len(op.args) > 2 else None)
+    if not isinstance(raw_type, str) or raw_type.lower() != "check":
+        return None
     return _constraint_op_target(op)
 
 
@@ -1394,10 +1397,11 @@ def _accepted_constraint_replacement(
     """Whether *op* is an accepted atomic same-name CHECK constraint replacement.
 
     The revision must carry a declared ``CONSTRAINT_REPLACEMENT_ACCEPTANCES``
-    rationale, the same migration must recreate a CHECK constraint of the same
-    name on the same table, and it must include a matching
-    ``ALTER TABLE ... VALIDATE CONSTRAINT`` statement for that name. The
-    recreate itself is still classified and held to the NOT VALID rule.
+    rationale, the drop must declare ``type_='check'``, the same migration must
+    recreate a CHECK constraint of the same name on the same table, and it must
+    include a matching ``ALTER TABLE ... VALIDATE CONSTRAINT`` statement for
+    that name. The recreate itself is still classified and held to the NOT
+    VALID rule.
     """
     if constraint_replacement_acceptance_rationale(revision) is None:
         return False

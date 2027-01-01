@@ -1462,6 +1462,26 @@ def test_declared_constraint_replacement_rejects_a_unique_constraint_of_another_
     assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
 
 
+def test_declared_constraint_replacement_rejects_a_non_check_drop_of_the_same_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(
+        tmp_path,
+        "accepted_ck_non_check_drop.py",
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_t', 't', type_='foreignkey')\n    op.create_check_constraint('ck_t', 't', 'x IS NOT NULL', postgresql_not_valid=True)\n    op.execute('ALTER TABLE t VALIDATE CONSTRAINT ck_t')  # migration-gate: additive-sql\n",
+    )
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"accepted_ck_non_check_drop": "atomic widening of ck_t to accept loop"})
+    assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
+
+
+def test_declared_constraint_replacement_rejects_a_drop_without_a_check_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(
+        tmp_path,
+        "accepted_ck_untyped_drop.py",
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_t', 't')\n    op.create_check_constraint('ck_t', 't', 'x IS NOT NULL', postgresql_not_valid=True)\n    op.execute('ALTER TABLE t VALIDATE CONSTRAINT ck_t')  # migration-gate: additive-sql\n",
+    )
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"accepted_ck_untyped_drop": "atomic widening of ck_t to accept loop"})
+    assert [violation.operation for violation in gate.classify_file(path)] == ["drop_constraint"]
+
+
 def test_constraint_name_helpers_handle_kwargs_and_non_string_names() -> None:
     ops = [
         _op("create_check_constraint", constraint_name='"public"."CK_New"', table_name='"Public"."T"'),
@@ -1469,14 +1489,20 @@ def test_constraint_name_helpers_handle_kwargs_and_non_string_names() -> None:
         _op("create_check_constraint", 123, "t"),
         _op("create_check_constraint", "ck_t", ""),
         _op("create_check_constraint", "ck_t"),
-        _op("drop_constraint", constraint_name="ck_old", table_name='"public"."T"'),
-        _op("drop_constraint", 123, "t"),
+        _op("drop_constraint", constraint_name="ck_old", table_name='"public"."T"', type_="check"),
+        _op("drop_constraint", 123, "t", "check"),
+        _op("drop_constraint", "ck_fk", "t", type_="foreignkey"),
+        _op("drop_constraint", "ck_missing_type", "t"),
         _op("drop_column", "ck_t", "t"),
+        _op("drop_constraint", "ck_pos_check", "t", "check"),
     ]
     assert gate._recreated_check_constraints(ops) == {("t", "ck_new")}
     assert gate._dropped_constraint(ops[5]) == ("t", "ck_old")
     assert gate._dropped_constraint(ops[6]) is None
     assert gate._dropped_constraint(ops[7]) is None
+    assert gate._dropped_constraint(ops[8]) is None
+    assert gate._dropped_constraint(ops[9]) is None
+    assert gate._dropped_constraint(ops[10]) == ("t", "ck_pos_check")
     assert gate._validated_constraints(
         [
             _op("execute", "ALTER TABLE public.t VALIDATE CONSTRAINT ck_t;"),
