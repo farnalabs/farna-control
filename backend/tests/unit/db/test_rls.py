@@ -104,6 +104,15 @@ class TestClearRlsOrg:
         session.execute.assert_not_called()
         assert _TENANT_KEY not in session.info
 
+    async def test_generic_backend_is_a_noop_when_tenant_key_is_absent(self) -> None:
+        session = _make_session(dialect="sqlite")
+        session.info = {}
+
+        await clear_rls_org(session)
+
+        session.execute.assert_not_called()
+        assert not session.info
+
     async def test_raises_without_an_active_transaction(self) -> None:
         session = _make_session(in_tx=False, dialect="postgresql")
 
