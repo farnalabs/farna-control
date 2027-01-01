@@ -367,7 +367,7 @@ def _interpret_observations_body(
     """Parse one observations response body into a read-back outcome."""
     try:
         payload = json.loads(body.decode("utf-8")) if body else None
-    except (UnicodeDecodeError, ValueError):
+    except ValueError:
         payload = None
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         _log.warning(

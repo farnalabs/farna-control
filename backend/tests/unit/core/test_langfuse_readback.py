@@ -629,6 +629,14 @@ class TestFetchTraceObservations:
 
         assert outcome is ReadbackOutcome.TRANSIENT_ERROR
 
+    async def test_invalid_utf8_body_is_transient(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=b"\xff\xfe\x00")
+
+        outcome, _clients, _requests = await _fetch(handler)
+
+        assert outcome is ReadbackOutcome.TRANSIENT_ERROR
+
     async def test_non_dict_payload_is_transient(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[{"sessionId": _SESSION}])
