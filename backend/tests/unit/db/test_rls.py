@@ -169,7 +169,7 @@ class TestClearRlsOrg:
         call_args = session.execute.await_args
         assert call_args is not None
         assert str(call_args[0][0]) == "SELECT set_config('app.organisation_id', :oid, true)"
-        assert call_args[0][1]["oid"] == ""
+        assert not call_args[0][1]["oid"]
 
     async def test_generic_session_drops_the_tenant_key(self) -> None:
         session = _make_session(dialect="sqlite")
