@@ -207,6 +207,40 @@ pipelines without an onboarding policy are unchanged. Tests live in
 `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket_runtime.py` and
 `backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`.
 
+## Review a PR starter job
+
+`backend/src/farna/core/onboarding_jobs/review_pr.py` implements the
+Review a Pull Request starter job. It accepts only the `pr.review` scope
+(over-scoped credentials raise `CredentialScopeError`; an absent scope is
+refused), verifies the forge declares `post_pull_request_review` through the
+common code-source contract (an unsupported forge raises
+`UnsupportedCodeSourceCapabilityError`, never a fallback to another provider)
+and reads the selected pull request's diff, changed files, relevant file
+contents and available checks through `CodeSourceAdapter`.
+
+A review target that is closed raises `ReviewTargetClosedError`, a merged one
+raises `ReviewTargetMergedError`, and a private/inaccessible pull request
+(`not_found`, `no_access` or `missing_scope` from the code-source contract)
+raises `ReviewTargetAccessError`. Generated reviews are validated to require
+decision, summary and per-finding severity, file, line and comment.
+
+The `review.post` operation key is derived with `operation_key`, embedded in a
+deterministic review-body marker and checked across every page of the forge's
+existing pull-request reviews (and the passed `OperationRecord` list) before
+posting, so a retry does not post a duplicate review. When posting fails (or
+the existing-review check fails) before any side effect, the job returns the
+generated review with its findings, diff digest, checks and refusal evidence
+with status `generated_not_posted` and the message `review generated, not
+posted`, and writes a refusal audit event rather than discarding the review.
+When a connector applied one side effect before a later step failed (for
+example Approve/Request changes posted but the review body comment did not),
+it raises `ConnectorPartialWriteError`; the job preserves the generated review
+and reports status `partially_posted` with a `review partially posted: ...`
+message and `evidence["posted_id"]` (when a review id is known), never the
+false not-posted state. A successful post returns the posted review id, a
+provider-appropriate review URL, its evidence and a `REVIEW_RECORDED` audit
+event.
+
 ## Audit
 
 `build_audit_event` emits frozen `AuditEvent` records for auth, credential

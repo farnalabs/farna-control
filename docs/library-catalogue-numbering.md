@@ -9,13 +9,15 @@ seed data, the collection cards or the collection detail page.
 At the time of this pass the built-in set (seeded in
 `backend/src/farna/core/library_service/_seed_data.py`, with the Find and Fix
 onboarding starter entries defined in
-`backend/src/farna/core/library_service/onboarding_find_fix.py` and the Deliver a
+`backend/src/farna/core/library_service/onboarding_find_fix.py`, the Deliver a
 Ticket onboarding starter entries registered from
-`backend/src/farna/core/library_service/onboarding_deliver_ticket.py` through
-`backend/src/farna/core/library_service/__init__.py`) is:
+`backend/src/farna/core/library_service/onboarding_deliver_ticket.py` and the
+Review a Pull Request onboarding starter entries defined in
+`backend/src/farna/core/library_service/onboarding_review_pr.py`, all registered
+through `backend/src/farna/core/library_service/__init__.py`) is:
 
-- **16 `library_collection` entries** (the Collections tab);
-- **82 built-in primitives in total** across every primitive type, including
+- **17 `library_collection` entries** (the Collections tab);
+- **85 built-in primitives in total** across every primitive type, including
   the three stack-independent generic default roles (`implementer`,
   `reviewer`, `fixer`).
 
@@ -210,3 +212,14 @@ request or reuse an existing branch. The bundle contract is covered by
 `backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`
 and the job behaviour by
 `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`.
+
+**Review a Pull Request** (`onboarding-review-pr`) is the onboarding starter job
+for reviewing an existing pull request. Its first artefact is the posted forge
+review, not a code change: it reads the selected PR/MR diff, relevant files and
+available checks through the common code-source contract, produces findings
+with file and line evidence and posts an approve, request-changes or comment
+review. It requires pull-request review permission only (no code write, branch
+push, issue mutation or merge). A forge without review posting is refused with a
+typed capability error; Azure Repos is not listed for this entry. A retry does
+not post a duplicate review, and a review that fails to post is preserved as
+generated-but-not-posted evidence.
