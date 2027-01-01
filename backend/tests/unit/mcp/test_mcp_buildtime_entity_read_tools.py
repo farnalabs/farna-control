@@ -1317,3 +1317,91 @@ class TestGetParameterSet(AuthContext):
         result = await get_parameter_set(schema_id=str(schema_id), set_id=str(ps.id))
         assert result["data"]["name"] == "staging"
         assert result["data"]["version"] == 2
+
+
+# ---------------------------------------------------------------------------
+# FAR-3808 workspace scoping: list filters are validated and forwarded
+# ---------------------------------------------------------------------------
+
+
+class TestListWorkspaceFilters(AuthContext):
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.agent.list_agents")
+    async def test_list_agents_workspace_filter_is_validated_and_forwarded(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        mock_list.return_value = _page([])
+        mock_session.return_value = make_session_context(make_session_scope())
+        workspace_id = uuid.uuid4()
+
+        result = await list_agents(workspace_id=str(workspace_id))
+        assert result["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] == workspace_id
+
+        invalid = await list_agents(workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.connector_instance.list_connector_instances")
+    async def test_list_connectors_workspace_filter_is_validated_and_forwarded(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        mock_list.return_value = _page([])
+        mock_session.return_value = make_session_context(make_session_scope())
+        workspace_id = uuid.uuid4()
+
+        result = await list_connectors(workspace_id=str(workspace_id))
+        assert result["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] == workspace_id
+
+        invalid = await list_connectors(workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.model_backend.list_model_backends")
+    async def test_list_model_backends_workspace_filter_is_validated_and_forwarded(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        mock_list.return_value = _page([])
+        mock_session.return_value = make_session_context(make_session_scope())
+        workspace_id = uuid.uuid4()
+
+        result = await list_model_backends(workspace_id=str(workspace_id))
+        assert result["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] == workspace_id
+
+        invalid = await list_model_backends(workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.environment_profile.list_environment_profiles")
+    async def test_list_profiles_workspace_filter_is_validated_and_forwarded(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        mock_list.return_value = _page([])
+        mock_session.return_value = make_session_context(make_session_scope())
+        workspace_id = uuid.uuid4()
+        org_patch, plan_patch, settings_patch = _patch_plan(enabled=True)
+        with org_patch, plan_patch, settings_patch:
+            result = await list_environment_profiles(workspace_id=str(workspace_id))
+        assert result["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] == workspace_id
+
+        invalid = await list_environment_profiles(workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"

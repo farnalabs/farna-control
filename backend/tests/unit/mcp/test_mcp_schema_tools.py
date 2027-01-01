@@ -1391,3 +1391,50 @@ class TestValidatePayloadDogfoodSchemas(AuthContext):
 
         assert result["valid"] is False
         assert result["errors"]
+
+
+# ---------------------------------------------------------------------------
+# FAR-3808 workspace scoping: create/list workspace argument branches
+# ---------------------------------------------------------------------------
+
+
+class TestCreateWorkspaceScoping(AuthContext):
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_create_agent_requires_workspace(self, mock_validate: AsyncMock) -> None:
+        assert await create_agent(name="qa", prompt_template="Review PRs") == {"error": "workspace_required", "detail": "workspace_id is required"}
+        invalid = await create_agent(name="qa", prompt_template="Review PRs", workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_create_model_backend_requires_workspace(self, mock_validate: AsyncMock) -> None:
+        missing = await create_model_backend(name="mb", display_name="MB", provider="openai", model_id="gpt-test")
+        assert missing == {"error": "workspace_required", "detail": "workspace_id is required"}
+        invalid = await create_model_backend(name="mb", display_name="MB", provider="openai", model_id="gpt-test", workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_create_schema_requires_workspace(self, mock_validate: AsyncMock) -> None:
+        missing = await create_schema(name="customer")
+        assert missing == {"error": "workspace_required", "detail": "workspace_id is required"}
+        invalid = await create_schema(name="customer", workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.api.mcp_server.db_list_schemas")
+    async def test_list_schemas_workspace_filter_is_validated_and_forwarded(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        mock_list.return_value = PageResult(items=[], total=0, page=1, page_size=20, next_cursor=None, has_more=False)
+        mock_session.return_value = make_session_context(make_session_scope())
+        workspace_id = uuid.uuid4()
+
+        result = await list_schemas(workspace_id=str(workspace_id))
+        assert result["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] == workspace_id
+
+        invalid = await list_schemas(workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"

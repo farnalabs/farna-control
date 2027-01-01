@@ -391,3 +391,12 @@ class TestDeleteConnectorSuccess(AuthContext):
 
         assert result == {"status": "deleted", "connector_id": connector_id}
         mock_delete.assert_awaited_once()
+
+
+class TestCreateConnectorWorkspaceScoping(AuthContext):
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_create_connector_requires_workspace(self, mock_validate: AsyncMock) -> None:
+        missing = await create_connector(name="gh", connector_type_id="github", credentials="sk-secret")
+        assert missing == {"error": "workspace_required", "detail": "workspace_id is required"}
+        invalid = await create_connector(name="gh", connector_type_id="github", credentials="sk-secret", workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"

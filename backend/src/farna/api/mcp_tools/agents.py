@@ -157,8 +157,6 @@ async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch v
         parsed_parameter_schema_id = parsed_ids["parameter_schema_id"]
         parsed_template_id = parsed_ids["template_id"]
         parsed_workspace_id = parsed_ids["workspace_id"]
-        if parsed_workspace_id is None:
-            return {"error": "workspace_required", "detail": "workspace_id is required"}
         if kind is not None and kind not in ("inline_llm", "harness"):
             return {"error": "validation_failed", "field": "kind", "detail": "kind must be inline_llm or harness"}
         if slug is not None:
