@@ -142,6 +142,8 @@ def test_parse_ack_converts_an_offset_timestamp_to_utc() -> None:
         ("backup=<backup-reference>;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z", "placeholder"),
         ("backup=x;release=<version>;backed_up_at=2027-01-01T06:58:34Z", "placeholder"),
         ("backup=x;release=0.4.9;backed_up_at=<backed-up-at>", "placeholder"),
+        ("backup=x;release=0.4.9;backed_up_at=<only", "placeholder"),
+        ("backup=x;release=0.4.9;backed_up_at=only>", "placeholder"),
         ("backup=x;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z;extra=y", "unknown acknowledgement key"),
         ("backup=x;release=0.4.9;head=abc", "unknown acknowledgement key"),
         ("backup=x;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z;head=abc", "unknown acknowledgement key"),
@@ -160,6 +162,8 @@ def test_parse_ack_converts_an_offset_timestamp_to_utc() -> None:
         "backup-placeholder",
         "release-placeholder",
         "timestamp-placeholder",
+        "timestamp-angle-bracket-open-only",
+        "timestamp-angle-bracket-close-only",
         "unknown-key",
         "head-key-rejected",
         "head-key-with-new-shape-rejected",
@@ -177,6 +181,16 @@ def test_parse_ack_rejects_malformed_or_placeholder_values(value: str | None, fr
         gate.parse_ack(value)
 
 
+@pytest.mark.parametrize("raw", ["<only", "only>"])
+def test_parse_ack_backed_up_at_placeholder_names_field_and_expected_form(raw: str) -> None:
+    with pytest.raises(gate.GateError) as exc_info:
+        gate.parse_ack(_ack(backed_up_at=raw))
+    message = str(exc_info.value)
+    assert "backed_up_at" in message
+    assert "explicit UTC offset" in message
+    assert "converted to UTC" in message
+
+
 def test_parse_ack_redacts_credentials_in_a_malformed_field() -> None:
     with pytest.raises(gate.GateError) as exc_info:
         gate.parse_ack("postgresql://user:supersecret@host/db")
@@ -187,6 +201,15 @@ def test_parse_ack_redacts_credentials_in_an_unknown_key() -> None:
     with pytest.raises(gate.GateError, match="unknown acknowledgement key") as exc_info:
         gate.parse_ack("postgresql://user:supersecret@host/db?sslmode=require=1;backup=x")
     assert "supersecret" not in str(exc_info.value)
+
+
+def test_check_freshness_truncates_the_displayed_age_to_whole_seconds() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    with pytest.raises(gate.GateError) as exc_info:
+        gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=24, seconds=1, microseconds=500000))
+    message = str(exc_info.value)
+    assert "1 day, 0:00:01 old" in message
+    assert "500000" not in message
 
 
 def test_check_freshness_accepts_a_fresh_backup() -> None:
@@ -244,7 +267,7 @@ def test_check_freshness_rejects_a_future_timestamp_beyond_the_clock_skew_tolera
 
 def test_check_freshness_rejects_a_naive_reference_clock() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    with pytest.raises(gate.GateError, match="timezone-aware"):
+    with pytest.raises(TypeError, match="timezone-aware"):
         gate.check_freshness(ack, now=datetime(2027, 1, 1, 6, 58, 34))
 
 
@@ -339,7 +362,7 @@ def test_pending_migration_without_ack_is_blocked_with_actionable_guidance(
     assert "pg_dump" in captured.err
     assert "DATABASE_ADMIN_URL" in captured.err
     assert "release=0.4.9;backed_up_at=" in captured.err
-    assert "backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>" in captured.err
+    assert "backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>" in captured.err
     assert "within the last 24 hours" in captured.err
     assert "Fly Managed Postgres" in captured.err
     assert "Railway Postgres" in captured.err
@@ -354,7 +377,7 @@ def test_fly_blocked_message_prints_the_expected_secrets_command(
     code = _in_process(monkeypatch, revisions=frozenset({"older"}), owner="fly-release")
     captured = capsys.readouterr()
     assert code == 1
-    assert ("flyctl secrets set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release=0.4.9;backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>' -a <fly-app>") in captured.err
+    assert ("flyctl secrets set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release=0.4.9;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>' -a <fly-app>") in captured.err
     assert "then re-run the deploy (flyctl deploy)" in captured.err
 
 

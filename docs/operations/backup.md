@@ -174,7 +174,7 @@ command:
 | Container (compose) | the image entrypoint, immediately before `alembic upgrade heads` and only when a migration is pending | `/backups/pre-upgrade-dump-<TAG>-<ts>/` in the `snapshot_data` volume |
 | Native bundle | `farna-control upgrade` / the installer, before the binary swap and only when a migration is pending against the new bundle | `<data-dir>/pre-upgrade-dump-<version>-<ts>/`, a sibling of `pgdata/` |
 | Helm (Kubernetes) | the single pre-install/pre-upgrade migration Job, as the owner role, immediately before `alembic upgrade heads` and only when a migration is pending | `/backups/pre-upgrade-dump-<version>-<ts>/` on the separate `migration.snapshot.*` PVC; the Job skips ahead/pristine/already-at-head states |
-| Fly.io | no automatic snapshot; the `[release]` command migrates before any machine boots and gates a pending migration on `FARNA_CONTROL_UPGRADE_BACKUP_ACK` (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 UTC timestamp with an offset>`) | out-of-band (take one before a schema-changing deploy), a Fly Postgres WAL backup, or a Fly Managed Postgres backup |
+| Fly.io | no automatic snapshot; the `[release]` command migrates before any machine boots and gates a pending migration on `FARNA_CONTROL_UPGRADE_BACKUP_ACK` (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset>`) | out-of-band (take one before a schema-changing deploy), a Fly Postgres WAL backup, or a Fly Managed Postgres backup |
 | Railway | no automatic snapshot; the boot entrypoint (`backend/entrypoint.sh` on the backend image; `deploy/supervisor/entrypoint.sh` on the all-in-one image) with `FARNA_CONTROL_SNAPSHOT_DIR` unset gates a pending migration on `FARNA_CONTROL_UPGRADE_BACKUP_ACK` before `alembic upgrade heads` | out-of-band or a Railway Postgres backup |
 
 The snapshot-taking paths call the same helper and share the same guarantees.
@@ -183,8 +183,8 @@ out-of-band backup through the shared acknowledgement gate
 (`farna.launcher.backup_gate`): a pending migration fails before `alembic
 upgrade heads` unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the backup
 reference, the target release and the backup's completion time in UTC
-(`backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 UTC
-timestamp with an explicit offset>`, for example
+(`backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601
+timestamp with an explicit UTC offset, converted to UTC>`, for example
 `backup=20270101T065627;release=0.4.9;backed_up_at=2027-01-01T06:56:27Z`). The gate
 accepts the acknowledgement only when it names this target release and the
 backup was taken within the last 24 hours; a missing, malformed, stale or

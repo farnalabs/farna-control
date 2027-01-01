@@ -398,7 +398,7 @@ operator-facing contract lives in `docs/operations/backup.md`.
       gate (`farna.launcher.backup_gate`). A pending migration fails before
       `alembic upgrade heads` unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the
       backup reference, the target release and a backup taken within the last
-      24 hours (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 UTC timestamp>`);
+      24 hours (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`);
       an acknowledgement naming a different release or a backup older than 24
       hours is rejected as stale, and a naive, unparseable, placeholder or
       future-dated (beyond a 5-minute clock-skew tolerance) timestamp is
@@ -490,7 +490,7 @@ and asserts the purge is not visible) and at the unit level by
   (`farna.launcher.backup_gate`): when a migration is pending,
   `FARNA_CONTROL_UPGRADE_BACKUP_ACK` must name the backup reference, THIS
   target release and a backup taken within the last 24 hours
-  (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 UTC timestamp>`); a
+  (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`); a
   missing, malformed, stale or future-dated acknowledgement fails before
   `alembic upgrade heads` with the exact `pg_dump` / `farna-control backup`
   commands and how to set the variable. No acknowledgement is needed for a

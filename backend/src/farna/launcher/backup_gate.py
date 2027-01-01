@@ -12,7 +12,7 @@ from farna.db import alignment
 
 ACK_ENV: Final[str] = "FARNA_CONTROL_UPGRADE_BACKUP_ACK"
 _ACK_KEYS: Final[frozenset[str]] = frozenset({"backup", "release", "backed_up_at"})
-_TIMESTAMP_EXPECTED: Final[str] = "an ISO-8601 UTC timestamp with an explicit offset (for example 2027-01-01T06:58:34Z)"
+_TIMESTAMP_EXPECTED: Final[str] = "an ISO-8601 timestamp with an explicit UTC offset (converted to UTC), for example 2027-01-01T06:58:34Z"
 _FRESHNESS_WINDOW: Final[timedelta] = timedelta(hours=24)
 _FUTURE_SKEW_TOLERANCE: Final[timedelta] = timedelta(minutes=5)
 _OWNER_LABELS: Final[dict[str, str]] = {
@@ -21,9 +21,11 @@ _OWNER_LABELS: Final[dict[str, str]] = {
     "all-in-one-boot": "The all-in-one container entrypoint (deploy/supervisor/entrypoint.sh)",
 }
 _OWNER_SET_INSTRUCTIONS: Final[dict[str, str]] = {
-    "fly-release": ("  flyctl secrets set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>' -a <fly-app>\n  then re-run the deploy (flyctl deploy)."),
-    "railway-boot": ("  set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>'\n  in the deployment environment (Railway service Variables, or your container environment), then redeploy."),
-    "all-in-one-boot": ("  set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>'\n  in the container environment, then restart the container."),
+    "fly-release": ("  flyctl secrets set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>' -a <fly-app>\n  then re-run the deploy (flyctl deploy)."),
+    "railway-boot": (
+        "  set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>'\n  in the deployment environment (Railway service Variables, or your container environment), then redeploy."
+    ),
+    "all-in-one-boot": ("  set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>'\n  in the container environment, then restart the container."),
 }
 
 
@@ -78,9 +80,15 @@ def _format_utc(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _whole_seconds(delta: timedelta) -> timedelta:
+    return timedelta(seconds=int(delta.total_seconds()))
+
+
 def _parse_backed_up_at(raw: str) -> datetime:
-    if "<" in raw or ">" in raw:
-        raise GateError(f"backed_up_at is still the placeholder text; give the backup's completion time as {_TIMESTAMP_EXPECTED}")
+    raw = _concrete_value(
+        raw,
+        f"backed_up_at is still the placeholder text; give the backup's completion time as {_TIMESTAMP_EXPECTED}",
+    )
     try:
         parsed = datetime.fromisoformat(raw)
     except ValueError as exc:
@@ -112,12 +120,12 @@ def parse_ack(value: str | None) -> Ack:
 def check_freshness(ack: Ack, *, now: datetime | None = None) -> None:
     reference = now if now is not None else datetime.now(UTC)
     if reference.tzinfo is None or reference.utcoffset() is None:
-        raise GateError("the freshness reference clock must be a timezone-aware UTC timestamp")
+        raise TypeError("the freshness reference clock must be a timezone-aware UTC timestamp")
     age = reference.astimezone(UTC) - ack.backed_up_at
     if age < -_FUTURE_SKEW_TOLERANCE:
-        raise GateError(f"the backup timestamp {_format_utc(ack.backed_up_at)} is {-age} in the future, beyond the 5-minute clock-skew tolerance; check the system clock and set backed_up_at to the backup's completion time in UTC")
+        raise GateError(f"the backup timestamp {_format_utc(ack.backed_up_at)} is {_whole_seconds(-age)} in the future, beyond the 5-minute clock-skew tolerance; check the system clock and set backed_up_at to the backup's completion time in UTC")
     if age > _FRESHNESS_WINDOW:
-        raise GateError(f"the backup timestamp {_format_utc(ack.backed_up_at)} is {age} old, beyond the 24-hour freshness window (stale); take a fresh backup and set backed_up_at to the backup's completion time in UTC")
+        raise GateError(f"the backup timestamp {_format_utc(ack.backed_up_at)} is {_whole_seconds(age)} old, beyond the 24-hour freshness window (stale); take a fresh backup and set backed_up_at to the backup's completion time in UTC")
 
 
 def migration_state(
@@ -177,7 +185,7 @@ def _blocked_message(
         "reference and its completion time in UTC as backed_up_at.\n"
         "\n"
         f"Then acknowledge THIS release and a backup taken within the last 24 hours, and re-run the deploy:\n"
-        f'  export {ACK_ENV}="backup=<backup-reference>;release={expected_release};backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>"\n'
+        f'  export {ACK_ENV}="backup=<backup-reference>;release={expected_release};backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>"\n'
         f"{set_instructions}\n"
         f"The acknowledgement is bound to release {expected_release} and to a backup taken within the last 24 hours; an old {ACK_ENV} copied from a different schema-changing release or naming a stale backup is rejected."
     )

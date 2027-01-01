@@ -489,7 +489,7 @@ mandatory for a schema-changing deploy: the release command calls the shared
 gate (`farna.launcher.backup_gate`), which compares the database revision
 with this image's migration head and, when a migration is pending, fails before
 `alembic upgrade heads` unless
-`FARNA_CONTROL_UPGRADE_BACKUP_ACK="backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 UTC timestamp with an explicit offset>"`
+`FARNA_CONTROL_UPGRADE_BACKUP_ACK="backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>"`
 names this target release and a backup taken within the last 24 hours. A
 missing, malformed or stale acknowledgement (one carried over from a different
 schema-changing release, or naming a backup older than 24 hours, or more than
@@ -523,7 +523,7 @@ A Railway deployment of the backend container image runs
 that entrypoint runs `alembic upgrade heads` with no durable snapshot directory
 (`FARNA_CONTROL_SNAPSHOT_DIR` is unset). It applies the same FAR-3272 gate: a
 pending migration requires
-`FARNA_CONTROL_UPGRADE_BACKUP_ACK="backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 UTC timestamp with an explicit offset>"`
+`FARNA_CONTROL_UPGRADE_BACKUP_ACK="backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>"`
 naming this target release and a backup taken within the last 24 hours (or the
 deploy stops before migrating), a fresh/at-head/ahead database needs none, and
 a Railway Postgres backup is a valid recovery point (record the newest DONE

@@ -115,7 +115,7 @@ heads`:
 - a migration pending against this image fails the deploy unless
   `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the backup reference, THIS target
   release and the backup's completion time in UTC:
-  `backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 UTC timestamp with an explicit offset>`
+  `backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`
   (for example `backup=<backup-id>;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z`);
 - the gate accepts the acknowledgement only when it names this target release
   and the backup was taken within the last 24 hours; a stale timestamp, a
@@ -130,7 +130,11 @@ cluster or off Fly (and off Railway). Verify it (`pg_restore --list` for a
 provider-managed database backup is also a valid recovery point: Fly Postgres
 WAL backups (`FullBackupFrequency 24h`, listed by `fly postgres backup list`),
 Fly Managed Postgres, or Railway Postgres. Record the newest DONE backup's id
-as the backup reference and its completion time in UTC as `backed_up_at`.
+as the backup reference and its completion time in UTC as `backed_up_at`. The
+24-hour window is strict against a 24-hour provider backup cadence, so the
+newest DONE provider backup can briefly be over 24 hours old just before the
+next one finishes; in that window take an out-of-band backup with `pg_dump` (or
+`farna-control backup`), or wait for the next DONE backup.
 
 For Helm, the chart-owned snapshot is on a separate in-cluster PVC; still take
 an off-cluster backup before a production upgrade because deleting the cluster
@@ -1169,7 +1173,7 @@ deploy:
    `backed_up_at`.
 2. Set the acknowledgement in the Railway service **Variables**:
    `FARNA_CONTROL_UPGRADE_BACKUP_ACK` =
-   `backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 UTC timestamp with an explicit offset>`.
+   `backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`.
    The gate error on a missed or stale value prints the exact `release` for the
    target image. An acknowledgement from an earlier schema-changing release or
    naming a backup older than 24 hours is rejected as stale; update it for each
