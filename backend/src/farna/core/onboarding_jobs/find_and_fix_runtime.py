@@ -1061,10 +1061,8 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
     try:
         revalidate_selected_folder(matched)
     except WorkspacePathValidationError as exc:
-        raise FindFixError(
-            "allowlisted workspace folder no longer resolves to its stored path (workspace_path_changed); re-add it after reviewing the change",
-            error_code=_CODE_WORKSPACE_INVALID,
-        ) from exc
+        message = "allowlisted workspace folder no longer resolves to its stored path (workspace_path_changed); re-add it after reviewing the change" if exc.code == "workspace_path_changed" else f"allowlisted workspace folder is invalid ({exc.code}); re-add it after reviewing the folder"
+        raise FindFixError(message, error_code=_CODE_WORKSPACE_INVALID) from exc
     if getattr(matched, "read_only", False):
         raise FindFixError("the selected workspace folder is read-only", error_code="find_fix.workspace_read_only")
     return candidate
