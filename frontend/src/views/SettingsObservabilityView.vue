@@ -187,6 +187,59 @@
           </div>
         </DataCard>
 
+        <DataCard
+          variant="bordered"
+          padding="lg"
+          elevation="sm"
+          heading-level="h2"
+          :title="$t('views.SettingsObservabilityView.agent_trace')"
+        >
+          <p data-testid="settings-observability-agent-trace-description" class="mb-4 text-sm text-muted-foreground">
+            {{ $t('views.SettingsObservabilityView.agent_trace_description') }}
+          </p>
+          <div class="space-y-4">
+            <div class="flex items-center gap-3">
+              <button
+                type="button"
+                class="relative inline-flex h-6 w-11 items-center"
+                data-testid="settings-observability-agent-trace-toggle"
+                :aria-label="$t('views.SettingsObservabilityView.toggle_agent_trace')"
+                @click="agentTraceEnabled = !agentTraceEnabled"
+              >
+                <div class="h-6 w-11 rounded-full transition-colors" :class="agentTraceEnabled ? 'bg-primary' : 'bg-input'">
+                  <div class="h-5 w-5 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform" :class="agentTraceEnabled ? 'translate-x-[1.375rem]' : ''" style="margin-top: 2px;" />
+                </div>
+              </button>
+              <span class="text-sm font-medium">{{ $t('views.SettingsObservabilityView.enable_agent_trace') }}</span>
+            </div>
+            <div v-if="agentTraceEnabled" class="space-y-4">
+              <Field id="settingsobservabilityview-agent-trace-provider" :label="$t('views.SettingsObservabilityView.agent_trace_provider')">
+                <Input
+                  :model-value="$t('views.SettingsObservabilityView.agent_trace_provider_langfuse')"
+                  readonly
+                  data-testid="settings-observability-agent-trace-provider"
+                  :aria-label="$t('views.SettingsObservabilityView.agent_trace_provider')"
+                  class="w-full rounded-lg border border-input bg-muted px-3 py-2 text-sm"
+                />
+              </Field>
+              <Field id="settingsobservabilityview-agent-trace-host" :label="$t('views.SettingsObservabilityView.agent_trace_host')">
+                <Input v-model="agentTraceHost" type="url" data-testid="settings-observability-agent-trace-host" class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+              </Field>
+              <Field id="settingsobservabilityview-agent-trace-project-id" :label="$t('views.SettingsObservabilityView.agent_trace_project_id')">
+                <Input v-model="agentTraceProjectId" type="text" data-testid="settings-observability-agent-trace-project-id" class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+              </Field>
+              <Field id="settingsobservabilityview-agent-trace-public-key-ref" :label="$t('views.SettingsObservabilityView.agent_trace_public_key_ref')">
+                <Input v-model="agentTracePublicKeyRef" type="password" autocomplete="off" data-testid="settings-observability-agent-trace-public-key-ref" :placeholder="hasAgentTracePublicKeyRef ? $t('views.SettingsObservabilityView.leave_blank_to_keep_existing_key') : $t('views.SettingsObservabilityView.agent_trace_vault_key_placeholder')" class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                <span v-if="hasAgentTracePublicKeyRef && !agentTracePublicKeyRef" data-testid="settings-observability-agent-trace-public-key-stored" class="mt-1 block text-xs text-muted-foreground">{{ $t('views.SettingsObservabilityView.agent_trace_key_already_stored') }}</span>
+              </Field>
+              <Field id="settingsobservabilityview-agent-trace-secret-key-ref" :label="$t('views.SettingsObservabilityView.agent_trace_secret_key_ref')">
+                <Input v-model="agentTraceSecretKeyRef" type="password" autocomplete="off" data-testid="settings-observability-agent-trace-secret-key-ref" :placeholder="hasAgentTraceSecretKeyRef ? $t('views.SettingsObservabilityView.leave_blank_to_keep_existing_key') : $t('views.SettingsObservabilityView.agent_trace_vault_key_placeholder')" class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                <span v-if="hasAgentTraceSecretKeyRef && !agentTraceSecretKeyRef" data-testid="settings-observability-agent-trace-secret-key-stored" class="mt-1 block text-xs text-muted-foreground">{{ $t('views.SettingsObservabilityView.agent_trace_key_already_stored') }}</span>
+              </Field>
+            </div>
+          </div>
+        </DataCard>
+
         <!-- Save action error: no refetch loader; the Save button is the
              retry path. -->
         <ErrorAlert
@@ -284,6 +337,15 @@ const { loading, error: loadError, load: loadSettings } = useDataFetch(
       exportIntervalSeconds.value = s.export_interval_seconds
       langsmithEnabled.value = s.langsmith_enabled
       hasLangsmithKey.value = s.has_langsmith_api_key
+      const trace = s.agent_trace
+      agentTraceEnabled.value = trace?.enabled ?? false
+      agentTraceProvider.value = trace?.provider ?? ''
+      agentTraceHost.value = trace?.host ?? ''
+      agentTraceProjectId.value = trace?.project_id ?? ''
+      hasAgentTracePublicKeyRef.value = trace?.has_public_key_ref ?? false
+      hasAgentTraceSecretKeyRef.value = trace?.has_secret_key_ref ?? false
+      agentTracePublicKeyRef.value = ''
+      agentTraceSecretKeyRef.value = ''
       envOverrideActive.value = s.env_override_active
       effectiveOtlpEndpoint.value = s.effective_otlp_endpoint
     }
@@ -301,6 +363,14 @@ const showLangsmithKey = ref(false)
 const envOverrideActive = ref(false)
 const effectiveOtlpEndpoint = ref('')
 const hasLangsmithKey = ref(false)
+const agentTraceEnabled = ref(false)
+const agentTraceProvider = ref('')
+const agentTraceHost = ref('')
+const agentTraceProjectId = ref('')
+const agentTracePublicKeyRef = ref('')
+const agentTraceSecretKeyRef = ref('')
+const hasAgentTracePublicKeyRef = ref(false)
+const hasAgentTraceSecretKeyRef = ref(false)
 
 const saving = ref(false)
 const formError = ref<string | null>(null)
@@ -335,6 +405,12 @@ function rowsToHeaders(rows: HeaderRow[]): Record<string, string> {
     }
   }
   return result
+}
+
+function normalizeSecretRef(value: string): string {
+  const trimmed = value.trim()
+  const key = trimmed.startsWith('secretref://') ? trimmed.slice('secretref://'.length) : trimmed
+  return `secretref://${key}`
 }
 
 function resetForm() {
@@ -383,6 +459,15 @@ async function saveSettings() {
     body.otlp_headers = headers
     body.export_interval_seconds = exportIntervalSeconds.value
     body.langsmith_enabled = langsmithEnabled.value
+    const agentTrace: Record<string, unknown> = {
+      enabled: agentTraceEnabled.value,
+      provider: agentTraceEnabled.value ? 'langfuse' : agentTraceProvider.value,
+      host: agentTraceHost.value,
+      project_id: agentTraceProjectId.value,
+    }
+    if (agentTracePublicKeyRef.value.trim()) agentTrace.public_key_ref = normalizeSecretRef(agentTracePublicKeyRef.value)
+    if (agentTraceSecretKeyRef.value.trim()) agentTrace.secret_key_ref = normalizeSecretRef(agentTraceSecretKeyRef.value)
+    body.agent_trace = agentTrace
     if (langsmithApiKey.value) {
       body.langsmith_api_key = langsmithApiKey.value
     } else if (!hasLangsmithKey.value) {
@@ -402,6 +487,15 @@ async function saveSettings() {
       langsmithEnabled.value = s.langsmith_enabled
       hasLangsmithKey.value = s.has_langsmith_api_key
       langsmithApiKey.value = ''
+      const trace = s.agent_trace
+      agentTraceEnabled.value = trace?.enabled ?? false
+      agentTraceProvider.value = trace?.provider ?? ''
+      agentTraceHost.value = trace?.host ?? ''
+      agentTraceProjectId.value = trace?.project_id ?? ''
+      hasAgentTracePublicKeyRef.value = trace?.has_public_key_ref ?? false
+      hasAgentTraceSecretKeyRef.value = trace?.has_secret_key_ref ?? false
+      agentTracePublicKeyRef.value = ''
+      agentTraceSecretKeyRef.value = ''
       envOverrideActive.value = s.env_override_active
       effectiveOtlpEndpoint.value = s.effective_otlp_endpoint
       formSuccess.value = t('views.SettingsObservabilityView.settings_saved_successfully')
