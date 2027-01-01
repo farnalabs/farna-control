@@ -3827,7 +3827,7 @@ class GraphValidator:
                 seen_agent_ids.add(parsed_agent)
                 agent = agents_by_id.get(parsed_agent)
                 if agent is not None:
-                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=str(node.get("id")) if node_id is not None else None)
+                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=node_id)
 
     async def _check_legacy_single_environment_profile(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
         self,
