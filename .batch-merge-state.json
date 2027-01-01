@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "91513d4429d27ac46864c8b6d1a42d017b358d30",
-  "batch_head_sha": "91513d4429d27ac46864c8b6d1a42d017b358d30",
+  "batch_head_sha": "3cfd4abed89f5ff86615fe308b1a26796b3a2d66",
   "batch_id": "1798767815-7f70a21b",
   "branch": "batch/1798767815-7f70a21b",
   "checkpointed_at": "2027-01-01T01:43:49Z",
@@ -149,12 +149,7 @@
       "title": "chore(deps): update javascript dependencies"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-2086-tool-event-ingest",
       "head_sha": "d6d24e43a04c1ab5e88546b624874948b4531a03",
@@ -169,7 +164,13 @@
       ],
       "number": 5005,
       "title": "feat(FAR-2086): authenticated tool-event ingest on the run-scoped credential (reported provenance)"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3797-api-error-guard",
       "head_sha": "07c14676dd8bb92700897f3b85c985a0724407dc",
@@ -211,6 +212,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T01:43:53Z",
+  "updated_at": "2027-01-01T01:47:34Z",
   "version": 1
 }
