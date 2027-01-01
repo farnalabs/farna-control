@@ -29,7 +29,6 @@ from farna.core.logging_config import (
     redact_sensitive,
 )
 
-# Captured before any unit fixture replaces the module attribute with the guard.
 _REAL_GET_UNATTRIBUTED_SESSION_FACTORY = getattr(logging_config_module, "_get_unattributed_session_factory", None)
 
 
@@ -1381,6 +1380,8 @@ def test_discard_request_unattributed_empty_context() -> None:
 async def test_unattributed_persistence_never_dials_a_database_in_unit_tests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
     from farna.api import dependencies as deps
     from farna.core import logging_config as logging_mod
     from farna.core.error_tracking import metrics as metrics_mod
@@ -1398,27 +1399,32 @@ async def test_unattributed_persistence_never_dials_a_database_in_unit_tests(
         attempts.append((host, port))
         raise OSError("unit-test database connection blocked")
 
+    engine = create_async_engine("postgresql+asyncpg://localhost/modulo-system-unit-test")
     monkeypatch.setattr(asyncio.BaseEventLoop, "create_connection", blocked_create_connection)
     monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {})
     monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [])
     monkeypatch.setattr(logging_mod, "_unattributed_system_role_warned", False)
-    monkeypatch.setattr(deps, "_SYSTEM_ASYNC_ENGINE", None)
+    monkeypatch.setattr(deps, "_SYSTEM_ASYNC_ENGINE", engine)
+    monkeypatch.setattr(deps, "_SYSTEM_SESSION_FACTORY", None)
     monkeypatch.setattr(deps, "_SYSTEM_ENGINE_IS_FALLBACK", False)
     monkeypatch.setattr(metrics_mod, "record_unattributed_error_outcome", outcomes.append)
 
-    result = await logging_mod.persist_unattributed_error(
-        logger=logging.getLogger("test.unattributed.unit_guard"),
-        metric_event="test.metric",
-        failure_event="test.failure",
-        outer_failure_event="test.outer",
-        capacity_event="test.capacity",
-        payload=logging_mod.UnattributedErrorPayload(
-            route="/far-3820/unit-guard",
-            status_code=500,
-            error_class="RuntimeError",
-            message="unit test error",
-        ),
-    )
+    try:
+        result = await logging_mod.persist_unattributed_error(
+            logger=logging.getLogger("test.unattributed.unit_guard"),
+            metric_event="test.metric",
+            failure_event="test.failure",
+            outer_failure_event="test.outer",
+            capacity_event="test.capacity",
+            payload=logging_mod.UnattributedErrorPayload(
+                route="/far-3820/unit-guard",
+                status_code=500,
+                error_class="RuntimeError",
+                message="unit test error",
+            ),
+        )
+    finally:
+        await engine.dispose()
 
     assert result is False
     assert not attempts

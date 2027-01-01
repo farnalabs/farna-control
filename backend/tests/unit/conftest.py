@@ -29,6 +29,9 @@ def _restore_root_logging() -> Generator[None, None, None]:
     for handler in handlers:
         root.addHandler(handler)
     root.setLevel(level)
+    from farna.core.logging_config import ErrorTrackingLogHandler
+
+    ErrorTrackingLogHandler._last_write_time.clear()
 
 
 @pytest.fixture(autouse=True)

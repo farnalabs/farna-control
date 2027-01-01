@@ -13,6 +13,7 @@ from tests.helpers.unattributed_persistence_guard import (
 
 def test_guard_fixture_is_autouse() -> None:
     assert _unit_conftest._guard_unattributed_persistence._fixture_function_marker.autouse is True
+    assert _unit_conftest._restore_root_logging._fixture_function_marker.autouse is True
 
 
 def test_guard_fixture_replaces_unattributed_seam(monkeypatch: pytest.MonkeyPatch) -> None:
