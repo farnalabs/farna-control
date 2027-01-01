@@ -117,6 +117,8 @@ The `beta-reference-stack` reference stack (version `1.0.0`) binds every closed 
 | beta_proof | rules_projection | python-workspace-rules | 1.0 |
 | additional_named | agent_runtime | local-process-runtime | 1.0 |
 | additional_named | model_endpoint | loopback-http-model-endpoint | 1.0 |
+| additional_named | model_endpoint | direct-provider-endpoint | 1.0 |
+| additional_named | model_endpoint | external-gateway-endpoint | 1.0 |
 
 ### Adapter capability manifests
 
@@ -129,6 +131,8 @@ The `beta-reference-stack` reference stack (version `1.0.0`) binds every closed 
 | rules_projection | python-workspace-rules | 1.0 | rules.compile, rules.digest.pin, rules.drift.detect, rules.project | - | supported | conformance-kit:rules_projection:sha256:56d20906102ad7a54679a072ea84a30bcf9f829d4e6fa83a90eb63a47d5542f5:1.0 |
 | agent_runtime | local-process-runtime | 1.0 | artifact.read, log.tail, session.cancel, session.create, session.execute, session.stream, session.teardown, tool.call, usage.report | - | supported | conformance-kit:agent_runtime:sha256:b75393c48761ed50fe02cb68f437dfe8a0d3e07b69e2a3b291f00766528d30b3:1.0 |
 | model_endpoint | loopback-http-model-endpoint | 1.0 | completion.invoke, completion.stream, completion.structured, embeddings.create, health.probe, model.list, usage.report | - | supported | conformance-kit:model_endpoint:sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a:1.0 |
+| model_endpoint | direct-provider-endpoint | 1.0 | completion.invoke, completion.stream, completion.structured, embeddings.create, health.probe, model.list, usage.report | - | supported | conformance-kit:model_endpoint:sha256:a76434bf80d9cf2bf6bc0119dfd07c5aba153b110708d38a973e3875896a83cd:1.0 |
+| model_endpoint | external-gateway-endpoint | 1.0 | completion.invoke, completion.stream, completion.structured, embeddings.create, health.probe, model.list, usage.report | - | supported | conformance-kit:model_endpoint:sha256:ecb7a02d374f55a6a2d64df1de69b20e6eab14b3a0d3b0609f8dafbd5abdaecf:1.0 |
 
 ### Capability deltas
 

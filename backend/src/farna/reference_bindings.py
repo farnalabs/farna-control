@@ -13,6 +13,13 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
+from farna.endpoint_profiles import (
+    DIRECT_PROVIDER_ENDPOINT_BINDING,
+    ENDPOINT_BINDING_PROFILES,
+    ENDPOINT_PROFILE_BINDINGS,
+    GATEWAY_ENDPOINT_BINDING,
+    endpoint_profile_configuration_schema,
+)
 from farna.port_contracts import CURRENT_CONTRACT_VERSION, Port, port_contract
 from farna.ports.rules_projection import (
     RULES_PROJECTION_OPTIONAL_CAPABILITIES,
@@ -31,6 +38,10 @@ GITLAB_SOURCE_HOST_BINDING: Final[str] = "gitlab"
 BETA_RULES_PROJECTION_BINDING: Final[str] = "python-workspace-rules"
 LOCAL_AGENT_RUNTIME_BINDING: Final[str] = "local-process-runtime"
 LOOPBACK_GATEWAY_BINDING: Final[str] = "loopback-http-model-endpoint"
+MODEL_ENDPOINT_PROFILE_BINDINGS: Final[tuple[str, ...]] = (
+    DIRECT_PROVIDER_ENDPOINT_BINDING,
+    GATEWAY_ENDPOINT_BINDING,
+)
 RULES_PROJECTION_SUPPORTED_STACK_TUPLE: Final[str] = "python-uv-pytest"
 REFERENCE_ADAPTER_VERSION: Final[str] = "1"
 REFERENCE_LICENCE: Final[str] = "BUSL-1.1"
@@ -62,7 +73,7 @@ def named_binding_identifiers(port: Port) -> tuple[str, ...]:
     if port is Port.AGENT_RUNTIME:
         return (LOCAL_AGENT_RUNTIME_BINDING,)
     if port is Port.MODEL_ENDPOINT:
-        return (LOOPBACK_GATEWAY_BINDING,)
+        return (LOOPBACK_GATEWAY_BINDING, *MODEL_ENDPOINT_PROFILE_BINDINGS)
     raise ReferenceBindingError(f"Port {port.value!r} has no named binding.")
 
 
@@ -146,6 +157,7 @@ def binding_manifest_payload(
     contract_version: str = CURRENT_CONTRACT_VERSION,
     degraded_modes: Sequence[Mapping[str, Any]] = (),
     credential_name: str | None = "token",
+    configuration_schema: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a closed capability-manifest payload for a named Beta port binding."""
     contract = port_contract(port)
@@ -161,7 +173,7 @@ def binding_manifest_payload(
         "required_capabilities": sorted(required_capabilities),
         "optional_capabilities": sorted(optional_capabilities),
         "degraded_modes": [dict(mode) for mode in degraded_modes],
-        "configuration_schema": {"type": "object", "properties": {}},
+        "configuration_schema": dict(configuration_schema) if configuration_schema is not None else {"type": "object", "properties": {}},
         "credential_requirements": credential_requirements,
         "observability_events": sorted(contract.governance_events),
         "adapter_private_events": [],
@@ -210,9 +222,17 @@ def reference_degraded_modes(port: Port) -> tuple[dict[str, Any], ...]:
     return named_binding_degraded_modes(port, reference_adapter_identifier(port))
 
 
+def named_binding_configuration_schema(port: Port, adapter_identifier: str) -> dict[str, Any]:
+    """Return the closed configuration schema for one named binding of *port*."""
+    if port is Port.MODEL_ENDPOINT and adapter_identifier in ENDPOINT_BINDING_PROFILES:
+        return endpoint_profile_configuration_schema(ENDPOINT_BINDING_PROFILES[adapter_identifier])
+    return {"type": "object", "properties": {}}
+
+
 def named_binding_payload(port: Port, adapter_identifier: str) -> dict[str, Any]:
     """Build the closed capability-manifest payload for one named binding of *port*."""
     required, optional = named_binding_capability_declarations(port, adapter_identifier)
+    endpoint_profile_binding = port is Port.MODEL_ENDPOINT and adapter_identifier in ENDPOINT_PROFILE_BINDINGS.values()
     return binding_manifest_payload(
         port,
         adapter_identifier=adapter_identifier,
@@ -221,7 +241,8 @@ def named_binding_payload(port: Port, adapter_identifier: str) -> dict[str, Any]
         required_capabilities=required,
         optional_capabilities=optional,
         degraded_modes=named_binding_degraded_modes(port, adapter_identifier),
-        credential_name=None if port in (Port.RULES_PROJECTION, Port.AGENT_RUNTIME, Port.MODEL_ENDPOINT) else "token",
+        credential_name="api_key" if endpoint_profile_binding else (None if port in (Port.RULES_PROJECTION, Port.AGENT_RUNTIME, Port.MODEL_ENDPOINT) else "token"),
+        configuration_schema=named_binding_configuration_schema(port, adapter_identifier),
     )
 
 
@@ -234,11 +255,14 @@ __all__ = [
     "BETA_RULES_PROJECTION_BINDING",
     "BETA_SOURCE_HOST_BINDING",
     "BETA_TRACKER_BINDING",
+    "DIRECT_PROVIDER_ENDPOINT_BINDING",
+    "GATEWAY_ENDPOINT_BINDING",
     "GITLAB_SOURCE_HOST_BINDING",
     "JIRA_TRACKER_BINDING",
     "LOCAL_AGENT_RUNTIME_BINDING",
     "LOOPBACK_GATEWAY_BINDING",
     "LOW_RISK_BINDING_PORTS",
+    "MODEL_ENDPOINT_PROFILE_BINDINGS",
     "REFERENCE_ADAPTER_VERSION",
     "REFERENCE_BINDING_PORTS",
     "REFERENCE_LICENCE",
@@ -252,6 +276,7 @@ __all__ = [
     "low_risk_binding_identifiers",
     "named_binding_adapter_digest",
     "named_binding_capability_declarations",
+    "named_binding_configuration_schema",
     "named_binding_degraded_modes",
     "named_binding_identifiers",
     "named_binding_identity_error",

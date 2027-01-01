@@ -22,6 +22,14 @@ from farna.core.capability_manifest import CapabilityManifest, load_capability_m
 from farna.core.conformance_kit import WireReplayResult
 from farna.core.model_endpoint_contract import DEFAULT_MODEL, DEFAULT_TIMEOUT_SECONDS, MAX_INPUT_CHARS, MAX_PROMPT_CHARS
 from farna.core.ssrf import default_trust_env, pinned_async_client_sync
+from farna.endpoint_profiles import (
+    DIRECT_PROVIDER_ENDPOINT_BINDING,
+    DIRECT_PROVIDER_PROFILE,
+    GATEWAY_ENDPOINT_BINDING,
+    GATEWAY_PROFILE,
+    permitted_networks_for_endpoint,
+    validate_endpoint_profile_configuration,
+)
 from farna.port_contracts import Port
 from farna.ports import CapabilityProbeResult
 from farna.reference_bindings import LOOPBACK_GATEWAY_BINDING, named_binding_payload
@@ -125,7 +133,7 @@ class HttpModelEndpointAdapter:
         self._base_url = base_url.rstrip("/")
         self._timeout_seconds = _resolve_timeout(timeout_seconds, DEFAULT_TIMEOUT_SECONDS)
         self._headers = dict(headers) if headers is not None else {}
-        self._allow_networks = ("127.0.0.1/32", "::1/128") if parsed.hostname in {"127.0.0.1", "::1", "localhost"} else None
+        self._allow_networks = permitted_networks_for_endpoint(base_url)
         self._ssl_context: ssl.SSLContext | None = None
         self._completion_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 
@@ -420,11 +428,58 @@ class HttpModelEndpointAdapter:
         return WireReplayResult(request={"method": "POST", "path": _CHAT_COMPLETIONS_PATH, "body": body}, response={"status": 200, "body": payload})
 
 
+class _EndpointProfileAdapter(HttpModelEndpointAdapter):
+    """Base for the two real endpoint-profile bindings (EGRESS-03).
+
+    The profile configuration is validated against the closed profile schema at
+    bind time (construction). The same validator runs at mint time in the
+    binding-snapshot builder, and the normalised values are pinned there.
+    """
+
+    adapter_profile: str = ""
+
+    def __init__(self, config: Mapping[str, Any]) -> None:
+        normalized = validate_endpoint_profile_configuration(self.adapter_profile, config)
+        self._profile_config = normalized
+        timeout = normalized.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
+        super().__init__(str(normalized["base_url"]), timeout_seconds=float(timeout))
+
+    @property
+    def endpoint_profile(self) -> str:
+        """The endpoint profile this adapter binds."""
+        return self.adapter_profile
+
+    @property
+    def profile_config(self) -> dict[str, Any]:
+        """A copy of the normalised profile configuration validated at bind time."""
+        return dict(self._profile_config)
+
+    def manifest(self) -> CapabilityManifest:
+        """Return the closed capability manifest declared for this profile binding."""
+        return load_capability_manifest(named_binding_payload(Port.MODEL_ENDPOINT, self.adapter_identity))
+
+
+class DirectProviderEndpointAdapter(_EndpointProfileAdapter):
+    """Direct-provider endpoint profile binding (OpenAI-compatible provider endpoint)."""
+
+    adapter_identity = DIRECT_PROVIDER_ENDPOINT_BINDING
+    adapter_profile = DIRECT_PROVIDER_PROFILE
+
+
+class GatewayEndpointAdapter(_EndpointProfileAdapter):
+    """External gateway endpoint profile binding (LiteLLM-compatible URL)."""
+
+    adapter_identity = GATEWAY_ENDPOINT_BINDING
+    adapter_profile = GATEWAY_PROFILE
+
+
 __all__ = [
     "DEFAULT_MODEL",
     "DEFAULT_TIMEOUT_SECONDS",
     "MAX_INPUT_CHARS",
     "MAX_PROMPT_CHARS",
+    "DirectProviderEndpointAdapter",
+    "GatewayEndpointAdapter",
     "HttpModelEndpointAdapter",
     "ModelEndpointError",
 ]
