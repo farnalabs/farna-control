@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "09768b32710d354278face1227c0678721607042",
-  "batch_head_sha": "a5ed6e636f2c52170e0b98620e3267447293b9dc",
+  "batch_head_sha": "40952cfb3bed26ece63921065d529bfd2875d6e1",
   "batch_id": "1798794813-5fc54313",
   "branch": "batch/1798794813-5fc54313",
-  "checkpointed_at": "2027-01-01T09:14:39Z",
+  "checkpointed_at": "2027-01-01T09:14:42Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 2,
       "pr_number": 5061
+    },
+    {
+      "checkpointed_at": "2027-01-01T09:14:42Z",
+      "head_sha": "40952cfb3bed26ece63921065d529bfd2875d6e1",
+      "included_count": 2,
+      "pending_count": 1,
+      "pr_number": 5063
     }
   ],
   "created_at": "2027-01-01T09:13:33Z",
@@ -162,13 +169,7 @@
       ],
       "number": 5061,
       "title": "fix(FAR-3759): match allowlisted workspace by stored path before revalidating"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3760-pr-marker-docstring-final",
       "head_sha": "3c177aaeac557ee73c41823bf128ff4bb85e32e3",
@@ -179,7 +180,13 @@
       ],
       "number": 5063,
       "title": "fix(FAR-3760): correct pr_marker docstring"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3814-cli-workspace-cleanup",
       "head_sha": "c899cc533d10375ec70ea032cc88a640bf72b1d2",
@@ -194,6 +201,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-01T09:14:39Z",
+  "updated_at": "2027-01-01T09:14:42Z",
   "version": 1
 }
