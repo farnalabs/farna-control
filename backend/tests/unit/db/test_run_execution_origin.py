@@ -311,7 +311,7 @@ class TestCreateRunExecutionOrigin:
 
         await _seed_org(session)
 
-        origin, _payload, _graph, _environment_profile_id, _model_backend_pins = await _read_snapshot_capture_source(
+        origin, _payload, _graph, _environment_profile_id, _model_backend_pins, _pipeline_config = await _read_snapshot_capture_source(
             session,
             snapshot_id=uuid.uuid4(),
             pipeline_id=_PIPELINE,

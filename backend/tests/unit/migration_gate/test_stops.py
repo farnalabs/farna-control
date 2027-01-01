@@ -145,6 +145,16 @@ def test_classify_stop_treats_an_accepted_blocking_index_as_additive(tmp_path: P
     assert stops.classify_stop(accepted) is None
 
 
+def test_classify_stop_treats_an_accepted_constraint_replacement_as_additive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(acceptances, "CONSTRAINT_REPLACEMENT_ACCEPTANCES", {"accepted": "atomic widening of ck_t to accept loop"})
+    accepted = tmp_path / "accepted.py"
+    accepted.write_text(
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_t', 't', type_='check')\n    op.create_check_constraint('ck_t', 't', 'x IS NOT NULL', postgresql_not_valid=True)\n    op.execute('ALTER TABLE t VALIDATE CONSTRAINT ck_t')  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    assert stops.classify_stop(accepted) is None
+
+
 def test_classify_stop_records_a_rejected_raw_blocking_index(tmp_path: Path) -> None:
     rejected = tmp_path / "rejected.py"
     rejected.write_text(

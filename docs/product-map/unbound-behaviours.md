@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 957 of 1161 ticked behaviours (580 node, 150 feature, 227 module strength).
+Bound today: 975 of 1165 ticked behaviours (598 node, 150 feature, 227 module strength).
 Weak bindings (module-only): 227. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -18,39 +18,6 @@ Weak bindings (module-only): 227. This count is ratcheted shrink-only in the bas
 Derived status: `partial`
 
 - `product-analytics-14` - The frontend event-capture composable is initialized in the app root
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/build/determination.md
-
-Derived status: `partial`
-
-- `determination-01` - The `/determination` route runs `GET /api/v1/determination` and renders every sampled source (connector type, resource, record count, connector id, error) and e
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-02` - Generate draft calls `POST /api/v1/determination/draft` and renders the returned `alpha.determination-proposal.v1` `ProposalContract`: contract version, attempt
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-03` - The review panel records `approve`, `reject` or `needs_review` through `POST /api/v1/determination/review`; a reject is refused client-side while the reason is
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-04` - Approval is blocked while any low or unknown-confidence unresolved assumption is unacknowledged: each blocking assumption renders an acknowledgement checkbox, t
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-05` - Derived elements are correctable before submission: statement and confidence are editable in place, an element can be removed and restored, and only actual chan
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-06` - The backend refuses an approve while an unacknowledged low/unknown-confidence assumption remains (422), refuses an acknowledged id or corrected element that is
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-07` - The decision is recorded as one audit-chain event (`determination.proposal_review_decided`, resource type `determination_proposal`) carrying the decision, reaso
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-08` - A recorded decision shows `review_state`, the deciding actor, `decided_at` and an explicit not-activated statement; generating a new draft clears the previous r
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-09` - Each evidence reference is a per-element drill-down: a toggle (with `aria-expanded` / `aria-controls`) reveals the matching sampled source record from the attem
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-10` - Per-element evidence drill-down (FAR-2472): selecting an observed fact, derived element or unresolved assumption opens a modal panel naming the element kind, it
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-11` - The proposal carries a provenance trail for the proposal as a whole (FAR-2472): the determination attempt id and status, the contract version, the overall confi
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-12` - Observed and derived content are never collapsed (FAR-2472): every proposal element renders its kind badge (Observed / Derived / Unresolved assumption) and ever
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-13` - Migration comparison (FAR-2473): the `/determination` surface holds a generated draft as the current baseline in memory (its attempt id and proposal id shown, w
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `determination-14` - Rerun determination (FAR-2474): `POST /api/v1/determination/rerun` sends the proposal on screen as the prior attempt plus the review panel's current corrections
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/build/runs.md
@@ -579,7 +546,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 580  Feature: 150  Module (weak): 227
+Node: 598  Feature: 150  Module (weak): 227
 
 ### Weak (module-only) bindings
 

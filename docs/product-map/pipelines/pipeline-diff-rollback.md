@@ -184,6 +184,14 @@ centralized authorization cleanup.
 - [x] Snapshot authorization re-reads the live role under the pipeline row lock
       (`rollback_to_snapshot`, graph-replace, pipeline update)
       <!-- behaviour: pipeline-diff-rollback-22 | tests: none -->
+- [x] Snapshot diff and rebuild report loop-edge routing metadata (FAR-3651):
+      a change to `max_iterations` or `default_target` is a per-field edge
+      change, the rebuilt frozen edge carries both fields, and a rollback
+      restores them onto the recreated `PipelineEdge` rows
+      (`_compute_edge_changes`, `_rebuild_graph`, `rollback_to_snapshot`;
+      `backend/tests/unit/pipelines/test_snapshot_versioning.py::test_loop_metadata_changes_are_reported`,
+      `backend/tests/unit/pipelines/test_snapshot_crud.py::TestRollbackToSnapshot::test_rollback_to_snapshot_replaces_graph_nodes_and_edges`)
+      <!-- behaviour: pipeline-diff-rollback-23 | tests: backend/tests/unit/pipelines/test_snapshot_versioning.py::test_loop_metadata_changes_are_reported -->
 
 ## Known Gaps
 

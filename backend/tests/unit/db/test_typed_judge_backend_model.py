@@ -249,4 +249,4 @@ def test_migration_metadata_constraints_and_rls() -> None:
 
 
 def test_migration_keeps_a_single_linear_head() -> None:
-    assert assert_single_linear_head(script_directory()) == "0422_scim_managed_marker"
+    assert assert_single_linear_head(script_directory()) == "0423_scim_managed_marker"

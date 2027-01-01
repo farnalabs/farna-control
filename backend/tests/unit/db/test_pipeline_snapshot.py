@@ -130,6 +130,8 @@ async def test_live_graph_becomes_executable_snapshot_with_dependency_pins() -> 
     edge.edge_type = "normal"
     edge.hitl_review_config = None
     edge.condition_expression = None
+    edge.max_iterations = None
+    edge.default_target = None
     edge.retry = None
     edge.on_failure_target = None
 
@@ -223,6 +225,8 @@ async def test_live_graph_becomes_executable_snapshot_with_dependency_pins() -> 
             "condition_expression": None,
             "retry": None,
             "on_failure_target": None,
+            "max_iterations": None,
+            "default_target": None,
         }
     ]
     assert snapshot.connector_bindings_json[0]["instance_name"] == "Workspace"
@@ -383,6 +387,8 @@ async def test_snapshot_carries_condition_expression_for_conditional_edge() -> N
     edge.condition_expression = expr
     edge.retry = None
     edge.on_failure_target = None
+    edge.max_iterations = None
+    edge.default_target = None
 
     session = AsyncMock(spec=AsyncSession)
     session.execute.side_effect = [
@@ -409,6 +415,8 @@ async def test_snapshot_carries_condition_expression_for_conditional_edge() -> N
             "condition_expression": expr,
             "retry": None,
             "on_failure_target": None,
+            "max_iterations": None,
+            "default_target": None,
         }
     ]
     session.add.assert_called_once_with(snapshot)
@@ -442,6 +450,8 @@ async def test_snapshot_carries_pipeline_default_autonomy_level(autonomy: str | 
     edge.edge_type = "normal"
     edge.hitl_review_config = None
     edge.condition_expression = None
+    edge.max_iterations = None
+    edge.default_target = None
 
     session = AsyncMock(spec=AsyncSession)
     session.execute.side_effect = [
@@ -490,6 +500,8 @@ async def test_snapshot_carries_pipeline_max_autonomy_level(ceiling: str | None)
     edge.edge_type = "normal"
     edge.hitl_review_config = None
     edge.condition_expression = None
+    edge.max_iterations = None
+    edge.default_target = None
 
     session = AsyncMock(spec=AsyncSession)
     session.execute.side_effect = [
@@ -561,6 +573,8 @@ async def test_snapshot_lock_retry_succeeds_when_lock_frees_within_budget() -> N
     edge.edge_type = "normal"
     edge.hitl_review_config = None
     edge.condition_expression = None
+    edge.max_iterations = None
+    edge.default_target = None
 
     session = AsyncMock(spec=AsyncSession)
     lock_stub = _bind_lock_connection(
@@ -741,6 +755,8 @@ async def test_lock_connection_comes_from_a_dedicated_engine_not_the_callers_poo
     edge.edge_type = "normal"
     edge.hitl_review_config = None
     edge.condition_expression = None
+    edge.max_iterations = None
+    edge.default_target = None
 
     session = AsyncMock(spec=AsyncSession)
     caller_engine = MagicMock(spec=AsyncEngine)  # the MAIN pool
@@ -991,6 +1007,8 @@ def _two_node_pipeline(pipeline_id: uuid.UUID) -> tuple[MagicMock, MagicMock]:
     edge.edge_type = "normal"
     edge.hitl_review_config = None
     edge.condition_expression = None
+    edge.max_iterations = None
+    edge.default_target = None
     return pipeline, edge
 
 
@@ -1388,6 +1406,8 @@ def _binding_snapshot_setup(bound_profile_id: uuid.UUID | None) -> tuple[AsyncMo
     edge.edge_type = "normal"
     edge.hitl_review_config = None
     edge.condition_expression = None
+    edge.max_iterations = None
+    edge.default_target = None
 
     profile = (
         SimpleNamespace(

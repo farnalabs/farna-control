@@ -1,5 +1,6 @@
 """Unit tests for loop edge type in pipeline graphs."""
 
+import copy
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -177,6 +178,13 @@ class TestBuildGraphWithLoop:
 
     def test_loop_edge_compiles_successfully(self):
         compiled = build_graph_from_json(_LOOP_SELF_GRAPH)
+        assert compiled is not None
+
+    def test_loop_edge_accepts_null_max_iterations(self):
+        """FAR-3651: a persisted nullable cap serialises as ``max_iterations: None``."""
+        graph = copy.deepcopy(_LOOP_WITH_CONDITION_GRAPH)
+        graph["edges"][1]["max_iterations"] = None
+        compiled = build_graph_from_json(graph)
         assert compiled is not None
 
     async def test_loop_with_max_iterations_executes_and_terminates(self):

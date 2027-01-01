@@ -92,8 +92,8 @@ a provenance header inside their `content_json`:
 "trust_header": {"source": "modulo", "verified": true}
 ```
 
-The built-in set has grown since. The current count is fifteen
-`library_collection` entries among the eighty built-in primitives in
+The built-in set has grown since. The current count is sixteen
+`library_collection` entries among the eighty-two built-in primitives in
 `_BUILTIN_PRIMITIVES` from
 `backend/src/farna/core/library_service/_seed_data.py`, which holds the
 primitives seeded from `_seed_data.py`, including the Find and Fix onboarding

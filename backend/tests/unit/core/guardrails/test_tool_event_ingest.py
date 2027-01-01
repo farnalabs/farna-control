@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
-from farna.api.models.tool_event import ToolEventIngestResponse, ToolEventRequest
+from farna.api.models.tool_event import MAX_TOOL_EVENT_SUBJECT_CHARS, ToolEventIngestResponse, ToolEventRequest
 from farna.core.guardrails import tool_event_ingest
 from farna.core.guardrails.tool_event_ingest import (
     REJECTION_REASON_OUT_OF_ORDER,
     REJECTION_REASON_RUN_TERMINAL,
+    TOOL_EVENT_AUTH_REJECTION_AUDIT_ROUTE,
     TOOL_EVENT_REJECTED_AUDIT_EVENT,
+    TOOL_EVENT_STREAM_RECOVERED_AUDIT_EVENT,
     TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT,
     UNAVAILABLE_REASON_ABSENCE_WINDOW,
     UNAVAILABLE_REASON_REJECTION_THRESHOLD,
@@ -28,12 +30,14 @@ from farna.core.guardrails.tool_event_ingest import (
     _build_notifier,
     _duplicate_exists,
     _get_locked_stream,
+    _mark_recovered,
     _mark_unavailable,
     _rejected_outcome,
     build_witnessed_via,
     dispatch_stream_unavailable_alert,
     ingest_tool_event,
     record_auth_rejection,
+    record_unauthenticated_auth_rejection,
     sweep_tool_event_stream_absence,
 )
 from farna.core.notifier import EVENT_TOOL_EVENT_STREAM_UNAVAILABLE
@@ -97,6 +101,15 @@ def test_tool_event_request_rejects_extra_fields_and_bad_seq() -> None:
 def test_tool_event_request_bounds_args_payload() -> None:
     with pytest.raises(ValidationError):
         ToolEventRequest.model_validate(_payload(args={"blob": "a" * 100_001}))
+
+
+def test_tool_event_request_bounds_subject_length() -> None:
+    accepted = ToolEventRequest.model_validate(_payload(subject="s" * MAX_TOOL_EVENT_SUBJECT_CHARS))
+    assert len(accepted.subject) == MAX_TOOL_EVENT_SUBJECT_CHARS
+    with pytest.raises(ValidationError):
+        ToolEventRequest.model_validate(_payload(subject="s" * (MAX_TOOL_EVENT_SUBJECT_CHARS + 1)))
+    with pytest.raises(ValidationError):
+        ToolEventRequest.model_validate(_payload(subject="a" * 100_000))
 
 
 def test_tool_event_request_bounds_joint_witnessed_via_length() -> None:
@@ -430,14 +443,58 @@ async def test_ingest_accepts_event_and_updates_stream(monkeypatch: pytest.Monke
     assert not audits
 
 
-async def test_ingest_accepts_when_stream_is_already_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ingest_accepts_event_and_recovers_unavailable_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    audits: list[dict[str, Any]] = []
+
     async def _audit(*args: Any, **kwargs: Any) -> None:
-        return None
+        audits.append(kwargs)
 
     monkeypatch.setattr(tool_event_ingest, "append_audit_event", _audit)
     org_id = uuid.uuid4()
     run_id = uuid.uuid4()
-    stream = _stream(unavailable=True, unavailable_reason="rejection_threshold")
+    stream = _stream(unavailable=True, unavailable_reason="rejection_threshold", rejected_count=5)
+    stream.organisation_id = org_id
+    stream.run_id = run_id
+    session = _SequenceSession([_ScalarResult("pending"), _ScalarResult(stream), _ScalarResult(None)])
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+    outcome = await ingest_tool_event(
+        cast(Any, session),
+        org_id=org_id,
+        run_id=run_id,
+        descriptor=_descriptor(),
+        call_id="call-1",
+        seq=1,
+        plugin_hash="abc123",
+        now=now,
+    )
+
+    assert outcome.status == "accepted"
+    assert outcome.stream_unavailable is False
+    assert outcome.unavailable_transitioned is False
+    assert stream.unavailable is False
+    assert stream.unavailable_reason is None
+    assert stream.unavailable_at is None
+    assert stream.rejected_count == 0
+    assert stream.accepted_count == 1
+    assert len(audits) == 1
+    assert audits[0]["event_type"] == TOOL_EVENT_STREAM_RECOVERED_AUDIT_EVENT
+    assert audits[0]["payload_json"]["previous_reason"] == UNAVAILABLE_REASON_REJECTION_THRESHOLD
+    assert audits[0]["payload_json"]["rejected_count"] == 5
+    assert audits[0]["payload_json"]["stream_state"] == "available"
+    assert audits[0]["payload_json"]["recovered_at"] == "2026-01-01T12:00:00+00:00"
+
+
+async def test_ingest_accepts_event_and_leaves_available_stream_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    audits: list[dict[str, Any]] = []
+
+    async def _audit(*args: Any, **kwargs: Any) -> None:
+        audits.append(kwargs)
+
+    monkeypatch.setattr(tool_event_ingest, "append_audit_event", _audit)
+    org_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+    stream = _stream(unavailable=False)
     stream.organisation_id = org_id
     stream.run_id = run_id
     session = _SequenceSession([_ScalarResult("pending"), _ScalarResult(stream), _ScalarResult(None)])
@@ -453,8 +510,22 @@ async def test_ingest_accepts_when_stream_is_already_unavailable(monkeypatch: py
     )
 
     assert outcome.status == "accepted"
-    assert outcome.stream_unavailable is True
-    assert outcome.unavailable_transitioned is False
+    assert outcome.stream_unavailable is False
+    assert not audits
+
+
+async def test_mark_recovered_is_noop_for_available_stream() -> None:
+    stream = _stream(unavailable=False)
+    assert (
+        await _mark_recovered(
+            cast(Any, None),
+            stream,
+            org_id=stream.organisation_id,
+            run_id=stream.run_id,
+            now=datetime.now(UTC),
+        )
+        is False
+    )
 
 
 async def test_ingest_terminal_run_rejects_and_transitions_at_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -910,3 +981,247 @@ async def test_sweep_budget_breaks_inside_stream_and_notify_loops(monkeypatch: p
     assert result["notify_failed"] == 1
     assert stale_two.unavailable is True
     assert not dispatched
+
+
+async def test_duplicate_while_unavailable_does_not_recover_stream() -> None:
+    org_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+    stream = _stream(last_seq=3, unavailable=True, unavailable_reason=UNAVAILABLE_REASON_ABSENCE_WINDOW)
+    stream.organisation_id = org_id
+    stream.run_id = run_id
+    session = _SequenceSession([_ScalarResult("pending"), _ScalarResult(stream), _ScalarResult(uuid.uuid4())])
+
+    outcome = await ingest_tool_event(
+        cast(Any, session),
+        org_id=org_id,
+        run_id=run_id,
+        descriptor=_descriptor(),
+        call_id="call-1",
+        seq=1,
+        plugin_hash="abc123",
+        now=datetime.now(UTC),
+    )
+
+    assert outcome.status == "duplicate"
+    assert outcome.stream_unavailable is True
+    assert stream.unavailable is True
+    assert stream.unavailable_reason == UNAVAILABLE_REASON_ABSENCE_WINDOW
+    assert stream.rejected_count == 0
+
+
+async def test_rejection_does_not_recover_unavailable_stream_or_reaudit(monkeypatch: pytest.MonkeyPatch) -> None:
+    audits: list[dict[str, Any]] = []
+    dispatched: list[dict[str, Any]] = []
+
+    async def _audit(*args: Any, **kwargs: Any) -> None:
+        audits.append(kwargs)
+
+    async def _dispatch(**kwargs: Any) -> bool:
+        dispatched.append(kwargs)
+        return True
+
+    monkeypatch.setattr(tool_event_ingest, "append_audit_event", _audit)
+    monkeypatch.setattr(tool_event_ingest, "dispatch_stream_unavailable_alert", _dispatch)
+    org_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+    stream = _stream(rejected_count=5, unavailable=True, unavailable_reason=UNAVAILABLE_REASON_REJECTION_THRESHOLD)
+    stream.organisation_id = org_id
+    stream.run_id = run_id
+    session = _SequenceSession([_ScalarResult("complete"), _ScalarResult(stream)])
+
+    outcome = await ingest_tool_event(
+        cast(Any, session),
+        org_id=org_id,
+        run_id=run_id,
+        descriptor=_descriptor(),
+        call_id="call-1",
+        seq=1,
+        plugin_hash="abc123",
+        now=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+    )
+
+    assert outcome.status == "rejected"
+    assert outcome.stream_unavailable is True
+    assert outcome.unavailable_transitioned is False
+    assert stream.unavailable is True
+    assert stream.rejected_count == 6
+    assert len(audits) == 1
+    assert audits[0]["event_type"] == TOOL_EVENT_REJECTED_AUDIT_EVENT
+    assert not dispatched
+
+
+async def test_recovered_stream_can_transition_unavailable_again_after_new_rejection_streak(monkeypatch: pytest.MonkeyPatch) -> None:
+    audits: list[dict[str, Any]] = []
+
+    async def _audit(*args: Any, **kwargs: Any) -> None:
+        audits.append(kwargs)
+
+    monkeypatch.setattr(tool_event_ingest, "append_audit_event", _audit)
+    org_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+    stream = _stream(unavailable=True, unavailable_reason=UNAVAILABLE_REASON_ABSENCE_WINDOW, rejected_count=7)
+    stream.organisation_id = org_id
+    stream.run_id = run_id
+    await _mark_recovered(
+        cast(Any, None),
+        stream,
+        org_id=org_id,
+        run_id=run_id,
+        now=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+    )
+    assert stream.unavailable is False
+    assert stream.rejected_count == 0
+    audits.clear()
+
+    for index in range(4):
+        record = await _apply_rejection(
+            cast(Any, None),
+            stream,
+            org_id=org_id,
+            run_id=run_id,
+            reason=REJECTION_REASON_RUN_TERMINAL,
+            call_id=f"call-{index}",
+            now=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+        )
+        assert record.unavailable_transitioned is False
+        assert stream.unavailable is False
+
+    transition = await _apply_rejection(
+        cast(Any, None),
+        stream,
+        org_id=org_id,
+        run_id=run_id,
+        reason=REJECTION_REASON_RUN_TERMINAL,
+        call_id="call-final",
+        now=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+    )
+    assert transition.unavailable_transitioned is True
+    assert transition.unavailable_reason == UNAVAILABLE_REASON_REJECTION_THRESHOLD
+    assert stream.unavailable is True
+    assert audits[-1]["event_type"] == TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT
+
+
+async def test_sweep_uses_configured_absence_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _audit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def _noop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    dispatched: list[dict[str, Any]] = []
+
+    async def _dispatch(**kwargs: Any) -> bool:
+        dispatched.append(kwargs)
+        return True
+
+    monkeypatch.setattr(tool_event_ingest, "append_audit_event", _audit)
+    monkeypatch.setattr("farna.db.rls.set_rls_org", _noop)
+    monkeypatch.setattr("farna.core.cron_helpers._bound_org", lambda org_id: _AsyncContext())
+    monkeypatch.setattr(tool_event_ingest, "dispatch_stream_unavailable_alert", _dispatch)
+    monkeypatch.setattr(
+        "farna.settings.get_settings",
+        lambda: SimpleNamespace(tool_event_stream_absence_window_seconds=600),
+    )
+    org_id = uuid.uuid4()
+    stale = _stream()
+    stale.organisation_id = org_id
+    stale.last_accepted_at = datetime(2026, 1, 1, 11, 45, tzinfo=UTC)
+    factory = _AsyncFactory(
+        [
+            _SequenceSession([_ScalarResult([org_id])]),
+            _SequenceSession([_ScalarResult([stale])]),
+        ]
+    )
+
+    result = await sweep_tool_event_stream_absence(
+        factory,
+        now=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+        notifier=_FakeNotifier(),
+    )
+
+    assert result["marked"] == 1
+    assert stale.unavailable is True
+    assert dispatched[0]["reason"] == UNAVAILABLE_REASON_ABSENCE_WINDOW
+
+
+async def test_sweep_computes_cutoff_from_configured_absence_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    org_id = uuid.uuid4()
+
+    async def _org_ids(factory: Any) -> list[uuid.UUID]:
+        return [org_id]
+
+    async def _scan(factory: Any, *, org_id: uuid.UUID, cutoff: datetime, batch_size: int, now: datetime, deadline: float) -> tuple[int, list[Any]]:
+        captured["cutoff"] = cutoff
+        captured["org_id"] = org_id
+        return 0, []
+
+    monkeypatch.setattr(tool_event_ingest, "_sweep_org_ids", _org_ids)
+    monkeypatch.setattr(tool_event_ingest, "_scan_org_absence", _scan)
+    monkeypatch.setattr(
+        "farna.settings.get_settings",
+        lambda: SimpleNamespace(tool_event_stream_absence_window_seconds=7200),
+    )
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+    result = await sweep_tool_event_stream_absence(object(), now=now)
+
+    assert result["errors"] == 0
+    assert captured["org_id"] == org_id
+    assert captured["cutoff"] == now - timedelta(seconds=7200)
+
+
+async def test_record_unauthenticated_auth_rejection_persists_system_level_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, Any]] = []
+
+    async def _persist(**kwargs: Any) -> bool:
+        captured.append(kwargs)
+        return True
+
+    monkeypatch.setattr("farna.core.logging_config.persist_unattributed_error", _persist)
+    run_id = uuid.uuid4()
+    result = await record_unauthenticated_auth_rejection(
+        run_id=run_id,
+        reason="invalid_credential",
+        now=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+    )
+
+    assert result is True
+    assert len(captured) == 1
+    payload = captured[0]["payload"]
+    assert payload.route == TOOL_EVENT_AUTH_REJECTION_AUDIT_ROUTE
+    assert payload.status_code == 401
+    assert payload.error_class == "ToolEventAuthRejection.invalid_credential"
+    assert payload.method == "POST"
+    assert payload.level == "warning"
+    assert payload.context_json == {
+        "reason": "invalid_credential",
+        "run_id": str(run_id),
+        "observed_at": "2026-01-01T12:00:00+00:00",
+    }
+    assert "invalid_credential" in str(payload.message)
+
+
+async def test_record_unauthenticated_auth_rejection_returns_false_when_persist_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _persist(**kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr("farna.core.logging_config.persist_unattributed_error", _persist)
+    assert await record_unauthenticated_auth_rejection(run_id=uuid.uuid4(), reason="missing_credential") is False
+
+
+async def test_record_unauthenticated_auth_rejection_swallows_persistence_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _persist(**kwargs: Any) -> bool:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr("farna.core.logging_config.persist_unattributed_error", _persist)
+    assert await record_unauthenticated_auth_rejection(run_id=uuid.uuid4(), reason="missing_credential") is False
+
+
+async def test_record_unauthenticated_auth_rejection_propagates_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _persist(**kwargs: Any) -> bool:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("farna.core.logging_config.persist_unattributed_error", _persist)
+    with pytest.raises(asyncio.CancelledError):
+        await record_unauthenticated_auth_rejection(run_id=uuid.uuid4(), reason="missing_credential")
