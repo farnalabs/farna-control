@@ -143,9 +143,10 @@ postgres:
   # (postgres.systemUsername below is the third role — system crons.)
   username: farna_control_app
   # The admin/superuser role used for migrations and role bootstrap
-  # (DATABASE_ADMIN_URL). The operator must provision this role with
-  # superuser (or at minimum CREATEROLE + CREATEDB) rights so
-  # bootstrap_role can create/alter the app role.
+  # (DATABASE_ADMIN_URL). The operator must provision this role as a
+  # PostgreSQL superuser. CREATEROLE + CREATEDB alone is insufficient:
+  # bootstrap_role creates BYPASSRLS roles and migrations transfer table
+  # ownership to farna_control_migrate, both of which need superuser.
   adminUsername: modulo
   # The cross-org system-cron role (LOGIN, BYPASSRLS) used by
   # FARNA_CONTROL_SYSTEM_DATABASE_URL; created by bootstrap_role with the shared

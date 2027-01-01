@@ -223,6 +223,17 @@ describe('CompositeEditorView', () => {
       if (url === '/api/v1/composite-templates/{template_id}/editor') {
         return Promise.resolve({ data: editorPayload(), error: undefined })
       }
+      if (url === '/api/v1/workspaces') {
+        return Promise.resolve({
+          data: {
+            items: [{ id: 'ws-default', organisation_id: 'org-1', name: 'Default', description: 'Default workspace', owner_team_id: null, visibility: 'org', created_by: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }],
+            total: 1,
+            page: 1,
+            page_size: 100,
+          },
+          error: undefined,
+        })
+      }
       return Promise.resolve({ data: null, error: undefined })
     })
     postMock.mockResolvedValue({ data: { id: 'new-tpl' }, error: undefined })
@@ -662,6 +673,7 @@ describe('CompositeEditorView', () => {
       name: 'Cloned Composite',
       description: 'a copy',
       version: '1.0.0',
+      workspace_id: 'ws-default',
       sub_pipeline_graph_json: { nodes: editorPayload().nodes, edges: editorPayload().edges },
     })
     expect(options.body.parameter_ports_json).toHaveLength(1)
@@ -725,6 +737,27 @@ describe('CompositeEditorView', () => {
     await vm.handleSaveAs()
     await flush()
     expect(vm.saveAsError).toContain('duplicate composite name')
+    expect(routerPush).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('handleSaveAs reports a workspace-resolution failure and does not POST', async () => {
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      saveAsName: string
+      saveAsError: string | null
+      handleSaveAs: () => Promise<void>
+    }
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/workspaces') return Promise.resolve({ data: undefined, error: { detail: 'down' } })
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    vm.saveAsName = 'No Workspace'
+    await vm.handleSaveAs()
+    await flush()
+    expect(postMock).not.toHaveBeenCalled()
+    expect(vm.saveAsError).toContain('Could not load workspaces to resolve the default workspace')
     expect(routerPush).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -877,6 +910,17 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
       }
       if (url === '/api/v1/composite-templates/{template_id}/editor') {
         return Promise.resolve({ data: runnerLeafPayload(), error: undefined })
+      }
+      if (url === '/api/v1/workspaces') {
+        return Promise.resolve({
+          data: {
+            items: [{ id: 'ws-default', organisation_id: 'org-1', name: 'Default', description: 'Default workspace', owner_team_id: null, visibility: 'org', created_by: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }],
+            total: 1,
+            page: 1,
+            page_size: 100,
+          },
+          error: undefined,
+        })
       }
       return Promise.resolve({ data: null, error: undefined })
     })

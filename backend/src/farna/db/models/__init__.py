@@ -60,6 +60,7 @@ from farna.db.models.evidence import Evidence
 from farna.db.models.evidence_redaction_rule import EvidenceRedactionRule
 from farna.db.models.external_agent import ExternalAgent
 from farna.db.models.feedback_record import FeedbackRecord
+from farna.db.models.guardrail_evasion import GuardrailEvasionMeasurement
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.invitation import Invitation
 from farna.db.models.journey import Journey
@@ -110,6 +111,7 @@ from farna.db.models.run_daily_facts import JourneyFact, RunDailyFact
 from farna.db.models.run_event import RunEventRecord
 from farna.db.models.run_evidence import RunEvidence
 from farna.db.models.run_node_outputs import RunNodeOutput
+from farna.db.models.run_tool_event import RunToolEvent, RunToolEventStream
 from farna.db.models.run_trace_ref import RunTraceRef
 from farna.db.models.runner_probe_cache import RunnerProbeCache
 from farna.db.models.scheduled_report import ScheduledReport
@@ -202,6 +204,7 @@ __all__ = [
     "ExternalAgent",
     "FeatureFlagCatalog",
     "FeedbackRecord",
+    "GuardrailEvasionMeasurement",
     "HitlClaim",
     "IllegalStateTransitionError",
     "Invitation",
@@ -259,6 +262,8 @@ __all__ = [
     "RunEventRecord",
     "RunEvidence",
     "RunNodeOutput",
+    "RunToolEvent",
+    "RunToolEventStream",
     "RunTraceRef",
     "RunnerProbeCache",
     "ScheduledReport",

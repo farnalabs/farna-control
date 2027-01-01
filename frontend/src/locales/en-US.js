@@ -1139,6 +1139,7 @@ export default {
         "guardrails": {
           "enforcement_gap": "Guardrail enforcement gap",
           "kill_switch": "Guardrail kill switch",
+          "tool_event_stream_unavailable": "Tool event stream unavailable",
           "unexpected_skip": "Guardrail unexpected skip"
         },
         "hitl": {
@@ -1650,12 +1651,12 @@ export default {
       "collapse_message": "Collapse error message",
       "no_error_groups_description": "Try adjusting your filters or wait for errors to be ingested.",
       "no_instance_error_groups_found": "No instance-scope error groups found",
-      "no_instance_error_groups_description": "Instance-level errors appear here once they are ingested by the public frontend endpoint or an org-less backend error.",
+      "no_instance_error_groups_description": "Instance-level errors appear here once they are ingested by the public frontend endpoint. Organisation-less backend and pre-auth errors are retained separately as unattributed records and are not shown in this view.",
       "scope_group_label": "Error scope",
       "scope_label": "Scope",
       "scope_organisation": "Organization",
       "scope_instance": "Instance",
-      "scope_instance_hint": "Instance-level errors are not attributed to any organization (public frontend ingest and org-less backend errors). This view is read-only and for system admins.",
+      "scope_instance_hint": "Instance-level errors are not attributed to any organization (public frontend ingest). Organisation-less backend and pre-auth errors are retained separately as unattributed records. This view is read-only and for system admins.",
       "dashboard": "Dashboard",
       "level": "Level",
       "level_error": "Error",
@@ -4194,6 +4195,7 @@ export default {
       "pipeline_decay": "Pipeline Degraded",
       "pipeline_decay_recovered": "Pipeline Recovered",
       "audit_chain_lapse": "Audit Chain Continuity Alert",
+      "tool_event_stream_unavailable": "Tool Event Stream Unavailable",
       "autonomy_demoted": "Autonomy Demoted",
       "response_body": "Response Body",
       "admin_view_of_all_webhook_notification_deliveries": "Admin view of all webhook notification deliveries",
@@ -7586,6 +7588,7 @@ export default {
       "pipeline_decay": "Pipeline Degraded",
       "pipeline_decay_recovered": "Pipeline Recovered",
       "audit_chain_lapse": "Audit Chain Continuity Alert",
+      "tool_event_stream_unavailable": "Tool Event Stream Unavailable",
       "autonomy_demoted": "Autonomy Demoted"
     },
     "NotificationBell": {

@@ -25,6 +25,7 @@ async def create_mcp_server(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     transport: str,
     endpoint: str | None = None,
@@ -37,6 +38,7 @@ async def create_mcp_server(
 ) -> McpServer:
     server = McpServer(
         organisation_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         transport=transport,
         endpoint=endpoint,
@@ -69,20 +71,26 @@ async def list_mcp_servers(
     session: AsyncSession,
     *,
     organisation_id: uuid.UUID | None = None,
+    workspace_id: uuid.UUID | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> PageResult[McpServer]:
     org_filter = McpServer.organisation_id == organisation_id if organisation_id else None
+    workspace_filter = McpServer.workspace_id == workspace_id if workspace_id is not None else None
 
     total_query = select(func.count()).select_from(McpServer)
     if org_filter is not None:
         total_query = total_query.where(org_filter)
+    if workspace_filter is not None:
+        total_query = total_query.where(workspace_filter)
     total = (await session.execute(total_query)).scalar_one()
 
     offset = (page - 1) * page_size
     items_stmt = select(McpServer).order_by(McpServer.created_at.desc(), McpServer.id.desc()).offset(offset).limit(page_size)
     if org_filter is not None:
         items_stmt = items_stmt.where(org_filter)
+    if workspace_filter is not None:
+        items_stmt = items_stmt.where(workspace_filter)
     items = list((await session.execute(items_stmt)).scalars())
     has_more = (offset + len(items)) < total
     return PageResult(items=items, total=total, page=page, page_size=page_size, has_more=has_more)

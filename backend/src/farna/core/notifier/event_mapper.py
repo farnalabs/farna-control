@@ -82,6 +82,7 @@ from farna.core.notifier import (
     EVENT_QUEUE_PRESSURE_WARNING,
     EVENT_RUN_FAILED,
     EVENT_RUN_STALLED,
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE,
     EVENT_TRIGGER_DEACTIVATED,
     EVENT_TRIGGER_STREAK_ALERT,
 )
@@ -386,6 +387,14 @@ _EVENT_CONFIG: dict[str, dict[str, Any]] = {
         "dismissible_at_scope": True,
         "ttl_hours": 24,
     },
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE: {
+        "level": "warning",
+        "scope": "admin",
+        "category": "guardrails.tool_event_stream_unavailable",
+        "dismiss_strategy": "org_admin",
+        "dismissible_at_scope": True,
+        "ttl_hours": 168,
+    },
     # ADR 062 S3 — automatic demotion. ORG scope by default; when the
     # evaluator supplies target_user_id (the pipeline's reliability owner) the
     # mapper narrows it to user scope. Warning level, 168h TTL so an
@@ -431,6 +440,7 @@ _TITLE_TEMPLATES: dict[str, str] = {
     EVENT_PIPELINE_DECAY: "Pipeline degraded — {pipeline_name}",
     EVENT_PIPELINE_DECAY_RECOVERED: "Pipeline recovered — {pipeline_name}",
     EVENT_AUDIT_CHAIN_LAPSE: "Audit chain continuity lapse detected — {status}",
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE: "Runtime tool-event stream unavailable — run {run_id}",
     EVENT_AUTONOMY_DEMOTED: "Autonomy lowered — {pipeline_name}",
 }
 
@@ -482,6 +492,7 @@ _BODY_TEMPLATES: dict[str, str] = {
         "expected max gap: {gap_threshold_minutes} minutes. Gap window: {gap_started_at} to "
         "{gap_ended_at}. Review the Audit Log page."
     ),
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE: ("The reported runtime tool-event stream for run {run_id} is unavailable ({reason}; {rejected_count} rejected event(s)). This is a reported fact about the runtime plugin, not evidence that a guardrail enforced in-loop."),
     # ADR 062 S3 — every placeholder is always present in the
     # evaluator's notification payload, so the render never falls back to
     # "[unknown]".
@@ -528,6 +539,7 @@ _ACTION_URL_TEMPLATES: dict[str, str | None] = {
     EVENT_PIPELINE_DECAY: "/analytics?pipeline_id={pipeline_id}",
     EVENT_PIPELINE_DECAY_RECOVERED: "/analytics?pipeline_id={pipeline_id}",
     EVENT_AUDIT_CHAIN_LAPSE: "/admin/audit",
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE: _RUN_DETAIL_URL,
     # ADR 062 S3 — the progressive-autonomy panel lives on the pipeline editor.
     EVENT_AUTONOMY_DEMOTED: "/pipelines/{pipeline_id}/editor",
 }

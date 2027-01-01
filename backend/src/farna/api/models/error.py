@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
+
+
+class ErrorScope(StrEnum):
+    organisation = "organisation"
+    unattributed = "unattributed"
+
 
 # ---------------------------------------------------------------------------
 # Error ingestion schemas
@@ -147,3 +154,33 @@ class SchedulerStarvationResponse(BaseModel):
     items: list[SchedulerStarvationItem]
     total: int
     threshold_minutes: int
+
+
+class UnattributedErrorEvent(BaseModel):
+    """One aggregated unattributed error record."""
+
+    id: str
+    attribution: str
+    route: str
+    method: str | None = None
+    status_code: int
+    error_class: str
+    level: str
+    message: str
+    stacktrace: str | None = None
+    context_json: dict[str, Any] | None = None
+    source: str | None = None
+    environment: str | None = None
+    version: str | None = None
+    correlation_id: str | None = None
+    occurrence_count: int
+    first_seen: str
+    last_seen: str
+    created_at: str
+
+
+class UnattributedErrorListResponse(BaseModel):
+    items: list[UnattributedErrorEvent]
+    total: int
+    limit: int
+    offset: int

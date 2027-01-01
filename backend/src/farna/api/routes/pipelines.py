@@ -197,7 +197,7 @@ from farna.db.crud.pipeline_snapshot_versioning import (
     tag_snapshot,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
-from farna.db.crud.workspace import require_workspace_open
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -1746,6 +1746,10 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         ge=60,
         le=604800,
         description="Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.",
+    )
+    input_schema_json: dict[str, Any] | None = Field(
+        default=None,
+        description="Inline JSON Schema defining the node's input shape.",
     )
     output_schema_json: dict[str, Any] | None = Field(
         default=None,
@@ -6269,9 +6273,11 @@ async def save_as_composite_endpoint(
                 org_id=principal.organisation_id,
                 graph={"nodes": sub_graph_nodes, "edges": sub_edges},
             )
+            template_workspace_id = require_workspace_id(pipeline.workspace_id)
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=template_workspace_id,
                 account_id=principal.account_id,
                 name=req.name,
                 description=req.description,
