@@ -53,6 +53,7 @@ from farna.db.models.invitation import Invitation
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.scim_oauth_client import ScimOAuthClient
+from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.models.token_family import TokenFamily
@@ -84,6 +85,7 @@ _TABLES = [
     OrgApiKey.__table__,
     TokenFamily.__table__,
     ScimOAuthClient.__table__,
+    SystemConfig.__table__,
 ]
 
 
