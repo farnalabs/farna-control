@@ -62,10 +62,6 @@ _MAX_SESSION_ID_LEN: Final[int] = 255
 _MAX_NODE_ID_LEN: Final[int] = 512
 _MAX_TAG_LEN: Final[int] = 512
 
-# Langfuse enforces a maximum of 200 characters per tag
-# (https://langfuse.com/docs/tracing-features/tags); an over-length tag is
-# dropped by Langfuse, so the optional instance tag is truncated deterministically
-# to fit. The prefix is 15 chars, leaving 185 for the slug.
 _LANGFUSE_MAX_TAG_LEN: Final[int] = 200
 _INSTANCE_TAG_PREFIX: Final[str] = "farna:instance="
 _MAX_INSTANCE_SLUG_LEN: Final[int] = _LANGFUSE_MAX_TAG_LEN - len(_INSTANCE_TAG_PREFIX)
@@ -205,15 +201,6 @@ def build_trace_link(
 
 
 def _normalise_instance_slug(value: Any) -> str | None:
-    """Normalise an organisation slug for the optional ``farna:instance`` tag.
-
-    Trims surrounding whitespace; rejects ``None``/empty, control characters
-    and any character outside ASCII letters/digits/underscore/dot/colon/hyphen.
-    Disallowed characters are rejected (the tag is omitted) rather than
-    rewritten, so a slug is never silently altered into a different identifier.
-    Over-length slugs are truncated deterministically to fit Langfuse's 200
-    character per-tag limit.
-    """
     if not isinstance(value, str):
         return None
     candidate = value.strip()

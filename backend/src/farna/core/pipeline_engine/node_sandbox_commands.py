@@ -1149,12 +1149,6 @@ async def _read_org_slug_best_effort(
     session_factory: Callable[..., Any],
     org_uuid: uuid.UUID,
 ) -> str | None:
-    """Read the organisation slug for the optional ``farna:instance`` trace tag.
-
-    Best-effort: the slug is an optional discovery aid, so a read failure logs a
-    warning and returns ``None`` rather than failing the dispatch. The slug is
-    non-secret and is never logged with a credential.
-    """
     from sqlalchemy import select
 
     from farna.db.models.organisation import Organisation
@@ -1195,10 +1189,6 @@ async def _resolve_agent_trace_payload(
     dispatch cannot honour it — non-OpenCode harness, malformed settings,
     unresolvable vault reference — raises the typed AgentTraceUnavailableError
     rather than silently sending nothing.
-
-    The organisation slug is read best-effort for the optional
-    ``farna:instance=<slug>`` tag; an unreadable or unusable slug omits the tag
-    and never fails the dispatch.
     """
     if session_factory is None:
         return None
