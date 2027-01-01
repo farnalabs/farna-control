@@ -1447,3 +1447,131 @@ class TestOnboardingJobPolicySaveGuard:
         )
         assert accepted.status_code == 201, accepted.text
         assert accepted.json()["config_json"] == _VALID_ONBOARDING_POLICY
+
+
+_ENDPOINT_PROFILE_GATEWAY: dict[str, Any] = {
+    "endpoint_profile": {
+        "profile": "gateway",
+        "base_url": "http://127.0.0.1:8080/",
+        "timeout_seconds": 30,
+    }
+}
+_ENDPOINT_PROFILE_DIRECT: dict[str, Any] = {
+    "endpoint_profile": {
+        "profile": "direct_provider",
+        "provider": "OpenAI",
+    }
+}
+_INVALID_ENDPOINT_PROFILE: dict[str, Any] = {
+    "endpoint_profile": {
+        "profile": "gateway",
+        "base_url": "http://example.com",
+    }
+}
+
+
+class TestEndpointProfileConfigSaveGuard:
+    """The production selection path: pipeline config_json.endpoint_profile is
+    validated at bind, persisted, frozen onto the run snapshot and pinned into
+    the run binding snapshot at mint."""
+
+    @pytest.fixture(autouse=True)
+    def _apply_patches(self):
+        lock_patch, release_patch, role_patch = _patch_snapshot_and_role()
+        with lock_patch, release_patch, role_patch:
+            yield
+
+    async def test_pipeline_create_validates_and_normalizes_endpoint_profile(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        rejected = await asgi_client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Rejected profile pipeline", "config_json": _INVALID_ENDPOINT_PROFILE},
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert "endpoint_profile.invalid_endpoint" in rejected.text
+
+        rejected_unknown = await asgi_client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Unknown profile pipeline", "config_json": {"endpoint_profile": {"profile": "mystery"}}},
+        )
+        assert rejected_unknown.status_code == 422, rejected_unknown.text
+
+        accepted = await asgi_client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Accepted profile pipeline", "config_json": _ENDPOINT_PROFILE_DIRECT},
+        )
+        assert accepted.status_code == 201, accepted.text
+        assert accepted.json()["config_json"] == {
+            "endpoint_profile": {
+                "profile": "direct_provider",
+                "provider": "openai",
+                "base_url": "https://api.openai.com/v1",
+            }
+        }
+
+    async def test_pipeline_patch_persists_normalized_endpoint_profile(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        rejected = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": _INVALID_ENDPOINT_PROFILE},
+        )
+        assert rejected.status_code == 422, rejected.text
+
+        accepted = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": _ENDPOINT_PROFILE_GATEWAY},
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["config_json"] == {
+            "endpoint_profile": {
+                "profile": "gateway",
+                "base_url": "http://127.0.0.1:8080",
+                "timeout_seconds": 30.0,
+            }
+        }
+
+        fetched = await asgi_client.get(f"/api/v1/pipelines/{_PIPELINE_ID}")
+        assert fetched.status_code == 200, fetched.text
+        assert fetched.json()["config_json"] == accepted.json()["config_json"]
+
+    async def test_patch_graph_and_endpoint_profile_freezes_selection_in_snapshot(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        resp = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": _ENDPOINT_PROFILE_GATEWAY, "graph_json": _build_graph_payload()},
+        )
+        assert resp.status_code == 200, resp.text
+
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            snapshots = list((await s.execute(select(PipelineSnapshot).where(PipelineSnapshot.pipeline_id == _PIPELINE_ID))).scalars())
+            pipeline = await s.get(Pipeline, _PIPELINE_ID)
+        assert pipeline is not None
+        assert snapshots
+        assert pipeline.config_json["endpoint_profile"]["profile"] == "gateway"
+        assert snapshots[-1].config_json["endpoint_profile"] == {
+            "profile": "gateway",
+            "base_url": "http://127.0.0.1:8080",
+            "timeout_seconds": 30.0,
+        }
+
+    async def test_invalid_endpoint_profile_in_stored_config_blocks_graph_save(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            pipeline = await s.get(Pipeline, _PIPELINE_ID)
+            assert pipeline is not None
+            pipeline.config_json = dict(_INVALID_ENDPOINT_PROFILE)
+            await s.commit()
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=_build_graph_payload())
+        assert resp.status_code == 422, resp.text
+        assert "endpoint_profile.invalid_endpoint" in resp.text

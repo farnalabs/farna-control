@@ -2210,6 +2210,28 @@ async def test_materialize_rejects_invalid_config_json_policy(monkeypatch: pytes
     created["prim"].assert_not_awaited()
 
 
+async def test_materialize_rejects_invalid_endpoint_profile_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    created = _patch_crud(monkeypatch)
+    schema_id = str(uuid.uuid4())
+    bundle = _make_bundle(
+        pipeline={"config_json": {"endpoint_profile": {"profile": "gateway", "base_url": "http://example.com"}}},
+        schemas=[
+            {
+                "id": schema_id,
+                "name": "Schema A",
+                "description": "sd",
+                "abstract_name": "abs",
+                "latest_version": "1.0",
+                "definition_json": {"type": "object"},
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match=r"endpoint_profile\.invalid_endpoint"):
+        await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
+    created["schema"].assert_not_awaited()
+    created["pipeline"].assert_not_awaited()
+
+
 async def test_materialize_absent_queue_timeout_imports_as_null(monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-1883: a bundle with no ``queue_timeout_seconds`` key (every bundle
     exported before the column existed) imports as NULL — the shipped

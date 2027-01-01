@@ -543,6 +543,7 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
             "LOOP_INVALID_MAX_ITERATIONS",
             "SANDBOX_MISSING_COMMAND",
             "ONBOARDING_JOB_POLICY_INVALID",
+            "ENDPOINT_PROFILE_CONFIG_INVALID",
         ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -822,16 +823,26 @@ def _validate_pipeline_config_json(value: Any) -> dict[str, Any]:
     The optional ``onboarding_job`` safety contract is parsed here so a
     malformed or over-scoped declaration is refused with 422 rather than
     persisted; the same parser re-runs in GraphValidator at save and run time.
+    The optional ``endpoint_profile`` model-endpoint selection is validated
+    against its closed profile schema and returned normalised, so the stored
+    value is the validated one GraphValidator and run-binding mint will pin.
     """
     if not isinstance(value, dict):
         raise ValueError("config_json must be an object")
     from farna.core.onboarding_jobs import OnboardingJobPolicyError, parse_onboarding_job_policy
+    from farna.endpoint_profiles import ENDPOINT_PROFILE_CONFIG_KEY, EndpointProfileConfigurationError, endpoint_profile_from_config
 
     try:
         parse_onboarding_job_policy(value)
     except OnboardingJobPolicyError as exc:
         raise ValueError(str(exc)) from exc
-    return value
+    normalized = dict(value)
+    if ENDPOINT_PROFILE_CONFIG_KEY in normalized:
+        try:
+            normalized[ENDPOINT_PROFILE_CONFIG_KEY] = endpoint_profile_from_config(normalized[ENDPOINT_PROFILE_CONFIG_KEY])
+        except EndpointProfileConfigurationError as exc:
+            raise ValueError(str(exc)) from exc
+    return normalized
 
 
 class PipelineCreate(TeamVisibilityMixin):
@@ -882,7 +893,7 @@ class PipelineCreate(TeamVisibilityMixin):
     run_context_defaults: dict[str, Any] = Field(default_factory=dict)
     config_json: dict[str, Any] = Field(
         default_factory=dict,
-        description=("Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration."),
+        description=("Optional pipeline-level configuration declaration. Carries the onboarding_job safety contract {onboarding_job: {...}} and/or an endpoint profile selection {endpoint_profile: {profile, ...}}. Validated fail-closed; empty object = no declaration."),
     )
     default_autonomy_level: str = "manual_approval"
     max_autonomy_level: str | None = Field(
@@ -1031,7 +1042,7 @@ class PipelineUpdate(TeamVisibilityMixin):
     run_context_defaults: dict[str, Any] | None = None
     config_json: dict[str, Any] = Field(
         default_factory=dict,
-        description=("Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed."),
+        description=("Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract and the optional endpoint_profile model-endpoint selection are validated fail-closed."),
     )
     default_autonomy_level: str | None = None
     # FAR-1163: PATCH merges with the EXISTING row for the ceiling >= default

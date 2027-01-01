@@ -33,6 +33,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from farna.core.capability_manifest import Port
+from farna.endpoint_profiles import DIRECT_PROVIDER_ENDPOINT_BINDING, GATEWAY_ENDPOINT_BINDING
+from farna.reference_bindings import LOCAL_AGENT_RUNTIME_BINDING
 from farna.version_manifest import VersionManifest
 
 if TYPE_CHECKING:
@@ -54,6 +56,10 @@ CELL_CLASSES: Final[tuple[str, ...]] = (
 LIVE_PARITY_SEAMS: Final[dict[str, str]] = {
     "runtime": Port.AGENT_RUNTIME.value,
     "gateway": Port.MODEL_ENDPOINT.value,
+}
+LIVE_PARITY_SEAM_BINDINGS: Final[dict[str, tuple[str, ...]]] = {
+    "runtime": (LOCAL_AGENT_RUNTIME_BINDING,),
+    "gateway": (DIRECT_PROVIDER_ENDPOINT_BINDING, GATEWAY_ENDPOINT_BINDING),
 }
 REQUIRED_NEGATIVE_CONTROL_KINDS: Final[tuple[str, ...]] = (
     "mutation_negative_controls",
@@ -86,6 +92,7 @@ class LiveParityEntry(BaseModel):
     port: str
     seam: str
     description: str
+    binding: str | None = None
 
 
 class NegativeControlEntry(BaseModel):
@@ -122,6 +129,7 @@ class MatrixCell:
     packaging_shape: str | None = None
     seam: str | None = None
     kind: str | None = None
+    binding: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,7 +174,26 @@ def _validate_run_paths(run_paths: Sequence[RunPath], closed_ports: set[str]) ->
         raise MatrixDefinitionError(f"run paths must cover every closed port; missing: {', '.join(missing)}")
 
 
-def _live_parity_entry_problems(entry: LiveParityEntry, seen_seams: set[str]) -> list[str]:
+def _live_parity_binding_problems(entry: LiveParityEntry, seen_bindings: set[tuple[str, str]]) -> list[str]:
+    problems: list[str] = []
+    allowed = LIVE_PARITY_SEAM_BINDINGS[entry.seam]
+    effective = entry.binding
+    if effective is None and len(allowed) == 1:
+        effective = allowed[0]
+    if effective is None:
+        problems.append(f"live parity seam {entry.seam!r} must name a binding")
+        return problems
+    if effective not in allowed:
+        problems.append(f"live parity binding {effective!r} is not a load-bearing second binding for seam {entry.seam!r}")
+        return problems
+    if (entry.seam, effective) in seen_bindings:
+        problems.append(f"live parity seam {entry.seam!r} binding {effective!r} is declared more than once")
+        return problems
+    seen_bindings.add((entry.seam, effective))
+    return problems
+
+
+def _live_parity_entry_problems(entry: LiveParityEntry, seen_seams: set[str], seen_bindings: set[tuple[str, str]]) -> list[str]:
     problems: list[str] = []
     if not entry.description.strip():
         problems.append(f"live parity entry for {entry.port!r} must record a description")
@@ -179,9 +206,11 @@ def _live_parity_entry_problems(entry: LiveParityEntry, seen_seams: set[str]) ->
             problems.append(f"live parity is not allowed for low-risk port {entry.port!r}")
         else:
             problems.append(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
-    if entry.seam in seen_seams:
-        problems.append(f"live parity seam {entry.seam!r} is declared more than once")
-    seen_seams.add(entry.seam)
+    if len(LIVE_PARITY_SEAM_BINDINGS[entry.seam]) == 1:
+        if entry.seam in seen_seams:
+            problems.append(f"live parity seam {entry.seam!r} is declared more than once")
+        seen_seams.add(entry.seam)
+    problems.extend(_live_parity_binding_problems(entry, seen_bindings))
     return problems
 
 
@@ -191,11 +220,16 @@ def live_parity_definition_problems(entries: Sequence[LiveParityEntry]) -> list[
         return ["matrix definition must declare live parity checks for the runtime and gateway seams"]
     problems: list[str] = []
     seen_seams: set[str] = set()
+    seen_bindings: set[tuple[str, str]] = set()
     for entry in entries:
-        problems.extend(_live_parity_entry_problems(entry, seen_seams))
+        if entry.seam in LIVE_PARITY_SEAMS and entry.binding is not None:
+            seen_seams.add(entry.seam)
+        problems.extend(_live_parity_entry_problems(entry, seen_seams, seen_bindings))
     missing = [seam for seam in LIVE_PARITY_SEAMS if seam not in seen_seams]
     if missing:
         problems.append(f"live parity must cover the runtime and gateway seams; missing: {', '.join(missing)}")
+    for seam, bindings in LIVE_PARITY_SEAM_BINDINGS.items():
+        problems.extend(f"live parity seam {seam!r} must cover binding {binding!r}" for binding in bindings if (seam, binding) not in seen_bindings)
     return problems
 
 
@@ -436,11 +470,12 @@ def build_matrix(definition: MatrixDefinition, manifest: VersionManifest) -> Cel
         )
     cells.extend(
         MatrixCell(
-            id=f"live-parity-{live_entry.seam}",
+            id=f"live-parity-{live_entry.seam}-{live_entry.binding}" if live_entry.binding is not None else f"live-parity-{live_entry.seam}",
             cell_class="live_parity",
             description=live_entry.description,
             ports=(live_entry.port,),
             seam=live_entry.seam,
+            binding=live_entry.binding,
         )
         for live_entry in definition.live_parity
     )
@@ -539,20 +574,44 @@ def _live_parity_cell_problems(cell: MatrixCell) -> list[str]:
     live_port = cell.ports[0] if len(cell.ports) == 1 else None
     if cell.seam not in LIVE_PARITY_SEAMS:
         return [f"live parity cell {cell.id!r} names unknown seam {cell.seam!r}"]
+    problems: list[str] = []
     expected_port = LIVE_PARITY_SEAMS[cell.seam]
-    if live_port == expected_port:
-        return []
-    if live_port is not None and live_port not in LIVE_PARITY_SEAMS.values():
-        return [f"live parity is not allowed for low-risk port {live_port!r}"]
-    return [f"live parity cell {cell.id!r} for seam {cell.seam!r} must use port {expected_port!r}"]
+    if live_port != expected_port:
+        if live_port is not None and live_port not in LIVE_PARITY_SEAMS.values():
+            return [f"live parity is not allowed for low-risk port {live_port!r}"]
+        problems.append(f"live parity cell {cell.id!r} for seam {cell.seam!r} must use port {expected_port!r}")
+    allowed = LIVE_PARITY_SEAM_BINDINGS[cell.seam]
+    if cell.binding is not None and cell.binding not in allowed:
+        problems.append(f"live parity cell {cell.id!r} names unknown binding {cell.binding!r} for seam {cell.seam!r}")
+    elif len(allowed) > 1 and cell.binding is None:
+        problems.append(f"live parity cell {cell.id!r} for seam {cell.seam!r} must name a binding")
+    return problems
 
 
-def _live_parity_problems(matrix: CellMatrix) -> list[str]:
+def _live_parity_entry_problem(entry: LiveParityEntry, live_cells: Sequence[MatrixCell]) -> str | None:
+    if entry.seam not in LIVE_PARITY_SEAMS:
+        return None
+    expected_binding = entry.binding
+    if expected_binding is None and len(LIVE_PARITY_SEAM_BINDINGS[entry.seam]) > 1:
+        return None
+    if any(cell.seam == entry.seam and cell.ports == (entry.port,) and cell.binding == expected_binding for cell in live_cells):
+        return None
+    label = f" binding {expected_binding!r}" if expected_binding is not None else ""
+    return f"matrix must contain a live parity cell for the {entry.seam} seam{label}"
+
+
+def _live_parity_problems(matrix: CellMatrix, definition: MatrixDefinition) -> list[str]:
     live_cells = matrix.of_class("live_parity")
     problems: list[str] = []
     for cell in live_cells:
         problems.extend(_live_parity_cell_problems(cell))
-    problems.extend(f"matrix must contain a live parity cell for the {seam} seam" for seam, expected_port in LIVE_PARITY_SEAMS.items() if not any(cell.seam == seam and cell.ports == (expected_port,) for cell in live_cells))
+    for seam, expected_port in LIVE_PARITY_SEAMS.items():
+        if not any(cell.seam == seam and cell.ports == (expected_port,) for cell in live_cells):
+            problems.append(f"matrix must contain a live parity cell for the {seam} seam")
+    for entry in definition.live_parity:
+        problem = _live_parity_entry_problem(entry, live_cells)
+        if problem is not None:
+            problems.append(problem)
     return problems
 
 
@@ -586,7 +645,7 @@ def meta_check_problems(
         *_swap_cell_problems(matrix, ports),
         *_pairwise_problems(matrix, definition),
         *_cross_product_problems(matrix, definition, ports),
-        *_live_parity_problems(matrix),
+        *_live_parity_problems(matrix, definition),
         *_negative_control_problems(matrix),
     ]
     if live_parity_results is not None:
@@ -606,6 +665,7 @@ __all__ = [
     "DEFINITION_FILE",
     "LEVELS",
     "LIVE_PARITY_SEAMS",
+    "LIVE_PARITY_SEAM_BINDINGS",
     "REFERENCE_LEVEL",
     "REQUIRED_NEGATIVE_CONTROL_KINDS",
     "SCHEMA_VERSION",

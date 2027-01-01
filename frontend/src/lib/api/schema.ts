@@ -14205,6 +14205,16 @@ export interface components {
              * @default false
              */
             has_secret_key_ref: boolean;
+            /**
+             * Has Read Public Key Ref
+             * @default false
+             */
+            has_read_public_key_ref: boolean;
+            /**
+             * Has Read Secret Key Ref
+             * @default false
+             */
+            has_read_secret_key_ref: boolean;
         };
         /** AgentTraceSettingsUpdate */
         AgentTraceSettingsUpdate: {
@@ -14220,6 +14230,10 @@ export interface components {
             public_key_ref?: string | null;
             /** Secret Key Ref */
             secret_key_ref?: string | null;
+            /** Read Public Key Ref */
+            read_public_key_ref?: string | null;
+            /** Read Secret Key Ref */
+            read_secret_key_ref?: string | null;
         };
         /** AgentUpdate */
         AgentUpdate: {
@@ -22635,7 +22649,7 @@ export interface components {
             };
             /**
              * Config Json
-             * @description Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration.
+             * @description Optional pipeline-level configuration declaration. Carries the onboarding_job safety contract {onboarding_job: {...}} and/or an endpoint profile selection {endpoint_profile: {profile, ...}}. Validated fail-closed; empty object = no declaration.
              */
             config_json?: {
                 [key: string]: unknown;
@@ -23483,7 +23497,7 @@ export interface components {
             } | null;
             /**
              * Config Json
-             * @description Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed.
+             * @description Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract and the optional endpoint_profile model-endpoint selection are validated fail-closed.
              */
             config_json?: {
                 [key: string]: unknown;

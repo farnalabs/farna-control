@@ -77,6 +77,7 @@ from farna.db.models.schema import Schema, SchemaVersion
 from farna.db.models.snippet import Snippet, SnippetVersion
 from farna.db.models.team import Team
 from farna.db.models.trigger import Trigger
+from farna.endpoint_profiles import EndpointProfileConfigurationError, endpoint_profile_from_pipeline_config
 from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, read_pipeline_queue_priority
 from farna.util import sanitise_log_value as _sanitise_log_value
 
@@ -1683,6 +1684,10 @@ async def materialize_import(
     try:
         parse_onboarding_job_policy(imported_config)
     except OnboardingJobPolicyError as exc:
+        raise ValueError(str(exc)) from exc
+    try:
+        endpoint_profile_from_pipeline_config(imported_config)
+    except EndpointProfileConfigurationError as exc:
         raise ValueError(str(exc)) from exc
     await enforce_graph_secret_use(
         session,

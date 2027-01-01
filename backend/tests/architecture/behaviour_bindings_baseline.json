@@ -77,62 +77,6 @@
       "entry": "docs/product-map/infra/container-deployment.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "determination-01": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-02": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-03": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-04": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-05": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-06": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-07": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-08": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-09": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-10": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-11": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-12": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-13": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-14": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "environments-02": {
       "entry": "docs/product-map/environments/environments.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1058,7 +1002,7 @@
     "agents-04": "3252f5832fef2193",
     "agents-05": "06e03073961a7524",
     "agents-06": "57ca2afbb59baea7",
-    "agents-07": "99cbbf5bec6c32b0",
+    "agents-07": "dfde0dfd9f264766",
     "agents-08": "a7ba4438fe0b4786",
     "agents-09": "cbb9717a41c4b0bf",
     "agents-10": "a6aa48d53ba42496",
@@ -1357,6 +1301,7 @@
     "egress-broker-03": "0a13c64bcc966867",
     "egress-broker-04": "8d318fcf62ece689",
     "egress-broker-05": "139af8b7b326e8a4",
+    "egress-broker-06": "8696908f0c4e4ec5",
     "environments-01": "eec10aa0f5ad81b3",
     "environments-02": "bb82916981f03bf1",
     "environments-03": "d71a95be56959e6f",
@@ -1467,7 +1412,7 @@
     "guardrails-17": "e03c00d097dc2d9a",
     "guardrails-18": "89564cba8107a7c3",
     "guardrails-19": "2cbb999a049e6453",
-    "guardrails-20": "410e4b0b5738761b",
+    "guardrails-20": "cdeea3608c8ce6f3",
     "health-checks-01": "ce02ac428f9e4543",
     "health-checks-02": "6e1adeb6d6f2f8b9",
     "health-checks-03": "228cfc57fe59298f",

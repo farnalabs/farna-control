@@ -1,0 +1,4 @@
+{"type":"step_start","sessionID":"ses_e2e_trace_7f3a91","timestamp":1792383277000,"part":{"type":"step-start"}}
+{"type":"text","sessionID":"ses_e2e_trace_7f3a91","timestamp":1792383277100,"part":{"type":"text","text":"working on the task"}}
+{"type":"step_finish","sessionID":"ses_e2e_trace_7f3a91","timestamp":1792383277600,"part":{"type":"step-finish","cost":0.000478,"tokens":{"input":1200,"output":300,"total":1500,"cache":{"read":100,"write":20}}}}
+{"type":"step_finish","sessionID":"ses_e2e_trace_7f3a91","timestamp":1792383278200,"part":{"type":"step-finish","cost":0.000211,"tokens":{"input":400,"output":80,"total":480,"cache":{"read":50,"write":0}}}}

@@ -1927,6 +1927,7 @@ class GraphValidator:
         result = ValidationResult()
 
         self._check_onboarding_job_policy(pipeline_config, result)
+        self._check_endpoint_profile_config(pipeline_config, result)
 
         # FAR-613: gate-description requirement (save-time only — see the
         # method docstring for the blast-radius scoping).
@@ -2139,7 +2140,9 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
-        self._check_onboarding_job_policy(read_pipeline_config(snapshot), result)
+        snapshot_pipeline_config = read_pipeline_config(snapshot)
+        self._check_onboarding_job_policy(snapshot_pipeline_config, result)
+        self._check_endpoint_profile_config(snapshot_pipeline_config, result)
 
         # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
         # after the earlier early-returns, each of which already rejects the
@@ -2161,6 +2164,15 @@ class GraphValidator:
             parse_onboarding_job_policy(pipeline_config)
         except OnboardingJobPolicyError as exc:
             result.error(ONBOARDING_JOB_POLICY_ERROR_CODE, str(exc))
+
+    @staticmethod
+    def _check_endpoint_profile_config(pipeline_config: Any, result: ValidationResult) -> None:
+        from farna.endpoint_profiles import EndpointProfileConfigurationError, endpoint_profile_from_pipeline_config
+
+        try:
+            endpoint_profile_from_pipeline_config(pipeline_config)
+        except EndpointProfileConfigurationError as exc:
+            result.error("ENDPOINT_PROFILE_CONFIG_INVALID", str(exc))
 
     def _strip_warnings(self, result: ValidationResult) -> ValidationResult:
         """Return a copy containing only error-severity issues."""
@@ -3823,7 +3835,7 @@ class GraphValidator:
                 seen_agent_ids.add(parsed_agent)
                 agent = agents_by_id.get(parsed_agent)
                 if agent is not None:
-                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=str(node.get("id")) if node_id is not None else None)
+                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=node_id)
 
     async def _check_legacy_single_environment_profile(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
         self,

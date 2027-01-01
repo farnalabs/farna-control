@@ -94,6 +94,7 @@ PERMISSIONS: dict[str, str] = {
     # runs
     "run.trigger": "runner",
     "run.cancel": "runner",
+    "tool_event.ingest": "runner",
     "run.list": "viewer",
     "run.output": "runner",
     "run.checks": "runner",
