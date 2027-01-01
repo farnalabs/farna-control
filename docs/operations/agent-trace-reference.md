@@ -64,7 +64,7 @@ Farna writes three Langfuse trace tags at sandbox boot through the OpenCode plug
 
 ### Organisation settings
 
-The `agent_trace` block lives on the observability settings endpoint (`GET`/`PUT /api/v1/settings/observability`, feature-gated on `observability`, `backend/src/farna/api/routes/observability.py`), stored at `organisations.otel_config_json.agent_trace`.
+The `agent_trace` block lives on the observability settings endpoint (`GET`/`PUT /api/v1/settings/observability`, feature-gated on `observability`, `backend/src/farna/api/routes/observability.py`), stored at `organisations.otel_config_json.agent_trace`. The organisation settings UI (`SettingsObservabilityView.vue`) exposes the block and sends vault key names as `secretref://<key>` references.
 
 | Field | Notes |
 |---|---|
@@ -105,7 +105,7 @@ Recording is fail-open: it reads merged node telemetry (`agent_stdout` plus `att
 |---|---|
 | FAR-3802 | Verified against self-hosted Langfuse 4.108.0 and opencode 1.18.35 with plugin 0.7.0. OpenCode fetched the plugin from npm, honoured `OPENCODE_CONFIG_CONTENT` and loaded it. The plugin read `LANGFUSE_BASE_URL` (fallback `LANGFUSE_BASEURL`). All observations carried the exact tags `farna:run_id`, `farna:node_id`, `farna:attempt`, and `sessionId` equalled the opencode `sessionID` observed in the stream. The generation captured the prompt and the output including the model's reasoning ("thinking") block and `usage_details` with reasoning tokens; the plugin README and source confirm tool content is sent too. Remaining item: the Farna runner sandbox's ability to resolve the plugin (not preinstalled; no npm egress allowance found) is tracked as FAR-3807 and was not covered by the host verification. |
 | FAR-3803 | Confirmation read-back and sweep not built; `confirmed`, `pending`, `stale` and `absent` are reserved; no read credential exists. Read-back API finding: Langfuse 4.108 (events-only mode) returns 404 for the legacy `GET /api/public/traces` (list and by id: "This endpoint is not available on deployments running in Langfuse v4 events_only mode"). The v4 read API is `GET /api/public/v2/observations` (requires `fromStartTime`; the `sessionId` and `tags` filters were verified to return the trace's observations). FAR-3803 must target this v2 observations API, not the legacy traces endpoint. |
-| FAR-3804 | Settings UI not built; the block is configurable only through the settings API today. |
+| FAR-3804 | Settings UI built in `SettingsObservabilityView.vue`; the block is also configurable through the settings API. |
 | FAR-3805 | `farna:attempt` semantics decision and optional `farna:instance` tag (`farna:instance` not implemented). |
 | FAR-3806 | Run-detail Agent trace block follow-ups: copy-failure styling and a RunDetailView wiring test. |
 
