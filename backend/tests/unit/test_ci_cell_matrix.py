@@ -21,6 +21,7 @@ from farna.ci_cell_matrix import (
     REFERENCE_LEVEL,
     REQUIRED_NEGATIVE_CONTROL_KINDS,
     CellMatrix,
+    LiveParityEntry,
     MatrixCell,
     MatrixDefinition,
     MatrixDefinitionError,
@@ -197,6 +198,12 @@ def _mutate_live_parity(case: str) -> Callable[[dict[str, Any]], None]:
             entries.append(copy.deepcopy(entries[0]))
         elif case == "missing_seam":
             data["live_parity"] = [entry for entry in entries if entry["seam"] != "gateway"]
+        elif case == "missing_binding":
+            entries[-1].pop("binding", None)
+        elif case == "unknown_binding":
+            entries[-1]["binding"] = "mystery-binding"
+        elif case == "duplicate_binding":
+            entries[-1]["binding"] = entries[-2]["binding"]
         else:
             raise AssertionError(case)
 
@@ -206,13 +213,16 @@ def _mutate_live_parity(case: str) -> Callable[[dict[str, Any]], None]:
 @pytest.mark.parametrize(
     ("case", "match"),
     [
-        ("empty", "must declare live parity checks"),
-        ("blank_description", "must record a description"),
-        ("unknown_seam", "is not a load-bearing seam"),
-        ("low_risk_port", "live parity is not allowed for low-risk port 'tracker'"),
-        ("mismatched_seam_port", "must use port 'agent_runtime'"),
-        ("duplicate_seam", "declared more than once"),
-        ("missing_seam", "missing: gateway"),
+        pytest.param("empty", "must declare live parity checks", id="empty"),
+        pytest.param("blank_description", "must record a description", id="blank-description"),
+        pytest.param("unknown_seam", "is not a load-bearing seam", id="unknown-seam"),
+        pytest.param("low_risk_port", "live parity is not allowed for low-risk port 'tracker'", id="low-risk-port"),
+        pytest.param("mismatched_seam_port", "must use port 'agent_runtime'", id="mismatched-seam-port"),
+        pytest.param("duplicate_seam", "declared more than once", id="duplicate-seam"),
+        pytest.param("missing_seam", "missing: gateway", id="missing-seam"),
+        pytest.param("missing_binding", "must name a binding", id="missing-binding"),
+        pytest.param("unknown_binding", "is not a load-bearing second binding", id="unknown-binding"),
+        pytest.param("duplicate_binding", "declared more than once", id="duplicate-binding"),
     ],
 )
 def test_validate_definition_rejects_bad_live_parity_claims(case: str, match: str) -> None:
@@ -553,6 +563,35 @@ def test_meta_check_rejects_bad_live_parity_cells() -> None:
     multi_port = replace(runtime_cell, ports=("agent_runtime", "tracker"), seam="runtime")
     multi_port_problems = meta_check_problems(_matrix_with(_replace_cell(matrix, runtime_cell.id, multi_port)), definition, manifest)
     assert any("must use port 'agent_runtime'" in problem for problem in multi_port_problems)
+
+    gateway_cell = next(cell for cell in matrix.of_class("live_parity") if cell.binding == "direct-provider-endpoint")
+    unknown_binding = replace(gateway_cell, binding="mystery-binding")
+    unknown_binding_problems = meta_check_problems(
+        _matrix_with(_replace_cell(matrix, gateway_cell.id, unknown_binding)),
+        definition,
+        manifest,
+    )
+    assert any("names unknown binding 'mystery-binding'" in problem for problem in unknown_binding_problems)
+
+    unnamed_binding = replace(gateway_cell, binding=None)
+    unnamed_binding_problems = meta_check_problems(
+        _matrix_with(_replace_cell(matrix, gateway_cell.id, unnamed_binding)),
+        definition,
+        manifest,
+    )
+    assert any("must name a binding" in problem for problem in unnamed_binding_problems)
+
+
+def test_meta_check_does_not_require_cells_for_unbound_or_unknown_definition_entries() -> None:
+    definition, manifest, matrix = _generated_matrix()
+    unbound_gateway = LiveParityEntry(port="model_endpoint", seam="gateway", description="gateway without a binding")
+    unknown_seam = LiveParityEntry(port="tracker", seam="mystery", description="unknown seam")
+    base_entries = [entry for entry in definition.live_parity if entry.seam != "gateway"]
+    modified = definition.model_copy(update={"live_parity": (*base_entries, unbound_gateway, unknown_seam)})
+
+    problems = meta_check_problems(matrix, modified, manifest)
+
+    assert not problems
 
 
 def test_meta_check_rejects_bad_negative_control_cells() -> None:

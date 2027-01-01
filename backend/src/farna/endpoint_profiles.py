@@ -125,9 +125,7 @@ def profile_for_binding(binding: str) -> str:
     return profile
 
 
-def _validate_endpoint_url(value: Any, field: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise EndpointProfileConfigurationError(ERROR_INVALID_ENDPOINT, f"{field} must be a non-empty string")
+def _validate_endpoint_url(value: str, field: str) -> str:
     candidate = value.strip()
     try:
         host = (urlsplit(candidate).hostname or "").strip("[]").lower()
@@ -154,11 +152,6 @@ def _schema_error(exc: ValidationError) -> EndpointProfileConfigurationError:
 
 def _normalize_direct_provider(raw: Mapping[str, Any]) -> dict[str, Any]:
     provider = str(raw["provider"]).strip().lower()
-    if provider not in DIRECT_PROVIDER_NAMES:
-        raise EndpointProfileConfigurationError(
-            ERROR_PROVIDER_NOT_SUPPORTED,
-            f"provider {provider!r} is not a supported OpenAI-compatible direct provider endpoint",
-        )
     base_url = _validate_endpoint_url(raw["base_url"] if "base_url" in raw else PROVIDER_BASE_URLS[provider], "base_url")
     normalized: dict[str, Any] = {
         "profile": DIRECT_PROVIDER_PROFILE,

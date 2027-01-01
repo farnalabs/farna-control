@@ -121,6 +121,7 @@ def test_gateway_configuration_normalizes_loopback_url_and_timeout() -> None:
         pytest.param(GATEWAY_PROFILE, {"profile": GATEWAY_PROFILE}, ERROR_INVALID_CONFIGURATION, id="missing-gateway-url"),
         pytest.param(GATEWAY_PROFILE, {"profile": GATEWAY_PROFILE, "base_url": "http://example.com"}, ERROR_INVALID_ENDPOINT, id="non-loopback-http"),
         pytest.param(GATEWAY_PROFILE, {"profile": GATEWAY_PROFILE, "base_url": "https://user:pass@example.com"}, ERROR_INVALID_ENDPOINT, id="url-credentials"),
+        pytest.param(GATEWAY_PROFILE, {"profile": GATEWAY_PROFILE, "base_url": "http://[::1"}, ERROR_INVALID_ENDPOINT, id="malformed-ipv6-url"),
         pytest.param(GATEWAY_PROFILE, {"profile": GATEWAY_PROFILE, "base_url": "http://127.0.0.1:8080", "timeout_seconds": 0}, ERROR_INVALID_CONFIGURATION, id="zero-timeout"),
         pytest.param(GATEWAY_PROFILE, {"profile": GATEWAY_PROFILE, "base_url": "http://127.0.0.1:8080", "timeout_seconds": 601}, ERROR_INVALID_CONFIGURATION, id="oversized-timeout"),
     ],
@@ -143,6 +144,10 @@ def test_endpoint_profile_helpers_reject_non_mapping_and_unknown_bindings() -> N
         profile_for_binding("mystery")
     with pytest.raises(EndpointProfileConfigurationError, match=ERROR_UNKNOWN_BINDING):
         validate_binding_configuration("mystery", {"profile": GATEWAY_PROFILE})
+    with pytest.raises(EndpointProfileConfigurationError, match=ERROR_UNKNOWN_PROFILE):
+        endpoint_profile_configuration_schema("mystery")
+    with pytest.raises(EndpointProfileConfigurationError, match=ERROR_UNKNOWN_PROFILE):
+        build_endpoint_profile_adapter("mystery", {})
 
 
 def test_resolve_upstream_base_url_uses_profile_or_direct_provider_table() -> None:
