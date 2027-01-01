@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "40587be0cb74bdaf9711ef652cb75bd39e92e6da",
-  "batch_head_sha": "40587be0cb74bdaf9711ef652cb75bd39e92e6da",
+  "batch_head_sha": "34b57602ec681a38a5d1efe7084da7d21f3a5d5f",
   "batch_id": "1798846230-f296e392",
   "branch": "batch/1798846230-f296e392",
-  "checkpointed_at": "2027-01-01T23:30:43Z",
+  "checkpointed_at": "2027-01-01T23:30:48Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2027-01-01T23:30:48Z",
+      "head_sha": "34b57602ec681a38a5d1efe7084da7d21f3a5d5f",
+      "included_count": 1,
+      "pending_count": 0,
+      "pr_number": 5089
+    }
+  ],
   "created_at": "2027-01-01T23:30:31Z",
   "dispatched_at": null,
   "excluded": [
@@ -107,12 +115,7 @@
       "title": "feat(FAR-3769): add approved justified-addition path for read-credential ratchet"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 1,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3843-stacked-ci",
       "head_sha": "60112c06badb4ad8c1754d9207dcc7ffc7831268",
@@ -126,8 +129,13 @@
       "title": "ci(FAR-3843): run PR gate workflows for stacked PRs on non-main bases"
     }
   ],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-01T23:30:43Z",
+  "updated_at": "2027-01-01T23:30:48Z",
   "version": 1
 }
