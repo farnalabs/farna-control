@@ -26,22 +26,15 @@ from farna.core.registry.crypto import generate_keypair
 from farna.core.stripe_fulfilment import (
     REASON_LICENCE_EMAIL_FAILED,
     REASON_LICENCE_GENERATION_FAILED,
-    REASON_STARTS_AT_IN_PAST,
-    REASON_STARTS_AT_MALFORMED,
-    REASON_STARTS_AT_TOO_FAR_AHEAD,
-    STARTS_AT_GRACE_DAYS,
-    STARTS_AT_MAX_AHEAD_DAYS,
     BillingPeriod,
     FulfilmentInProgressError,
     LicenceNotDeliveredError,
-    StartsAtRejectedError,
     _leases,
     _licence_email_html,
     _licence_email_text,
     _processed_event_ids,
     email_team_license,
     fulfil_team_purchase,
-    resolve_starts_at,
 )
 from farna.settings import Settings
 
@@ -326,96 +319,6 @@ class TestFulfilTeamPurchase:
         assert validation.license_data.renewal_mode == RENEWAL_MODE_MANUAL
 
 
-# ---------------------------------------------------------------------------
-# FAR-2146 — the customer-chosen licence start
-# ---------------------------------------------------------------------------
-
-_NOW = datetime(2026, 10, 25, 12, 0, 0, tzinfo=UTC)
-
-
-class TestResolveStartsAt:
-    """The boundary rules: future-only, at most 90 days out, and never clamped."""
-
-    def test_absent_metadata_means_start_now(self) -> None:
-        assert resolve_starts_at(None) is None
-        assert resolve_starts_at("") is None
-        assert resolve_starts_at("   ") is None
-
-    def test_a_bare_date_is_interpreted_at_midnight_utc(self) -> None:
-        # ``now`` is pinned so the assertion does not drift out of the 90-day
-        # horizon as the real clock moves.
-        now = datetime(2027, 1, 15, tzinfo=UTC)
-
-        assert resolve_starts_at("2027-03-12", now=now) == datetime(2027, 3, 12, tzinfo=UTC)
-
-    def test_today_is_accepted_for_the_whole_day(self) -> None:
-        """A date-only choice is a calendar day, not the instant of UTC midnight."""
-        late_today = datetime(2026, 10, 25, 23, 0, 0, tzinfo=UTC)
-
-        assert resolve_starts_at("2026-10-25", now=late_today) == datetime(2026, 10, 25, tzinfo=UTC)
-
-    def test_utc_yesterday_is_accepted_within_the_one_day_tolerance(self) -> None:
-        """FAR-2876: a buyer whose local today is still UTC yesterday is not refused."""
-        assert resolve_starts_at("2026-10-24", now=_NOW) == datetime(2026, 10, 24, tzinfo=UTC)
-
-    def test_two_days_ago_is_rejected_as_in_the_past(self) -> None:
-        with pytest.raises(StartsAtRejectedError) as raised:
-            resolve_starts_at("2026-10-23", now=_NOW)
-
-        assert raised.value.reason == REASON_STARTS_AT_IN_PAST
-        assert raised.value.value == "2026-10-23"
-        assert "already passed" in raised.value.detail
-
-    def test_a_full_datetime_two_days_ago_is_rejected(self) -> None:
-        with pytest.raises(StartsAtRejectedError) as raised:
-            resolve_starts_at("2026-10-23T11:59:59+00:00", now=_NOW)
-
-        assert raised.value.reason == REASON_STARTS_AT_IN_PAST
-
-    def test_ninety_days_ahead_is_allowed(self) -> None:
-        latest = (_NOW + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS)).date()
-
-        assert resolve_starts_at(latest.isoformat(), now=_NOW) == datetime(latest.year, latest.month, latest.day, tzinfo=UTC)
-
-    def test_ninety_one_days_ahead_is_allowed_as_the_one_day_tolerance(self) -> None:
-        latest = (_NOW + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS + STARTS_AT_GRACE_DAYS)).date()
-
-        assert resolve_starts_at(latest.isoformat(), now=_NOW) == datetime(latest.year, latest.month, latest.day, tzinfo=UTC)
-
-    def test_ninety_two_days_ahead_is_rejected(self) -> None:
-        # _NOW (UTC) plus the 90-day horizon and its one-day tolerance is 24 January.
-        with pytest.raises(StartsAtRejectedError) as raised:
-            resolve_starts_at("2027-01-25", now=_NOW)
-
-        assert raised.value.reason == REASON_STARTS_AT_TOO_FAR_AHEAD
-        assert "90 days ahead" in raised.value.detail
-
-    def test_a_full_datetime_beyond_the_horizon_is_rejected(self) -> None:
-        too_far = (_NOW + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS + STARTS_AT_GRACE_DAYS + 1)).isoformat()
-
-        with pytest.raises(StartsAtRejectedError) as raised:
-            resolve_starts_at(too_far, now=_NOW)
-
-        assert raised.value.reason == REASON_STARTS_AT_TOO_FAR_AHEAD
-
-    def test_a_full_datetime_within_the_horizon_is_allowed(self) -> None:
-        within = (_NOW + timedelta(days=10)).isoformat()
-
-        assert resolve_starts_at(within, now=_NOW) == datetime.fromisoformat(within)
-
-    @pytest.mark.parametrize("value", ["not-a-date", "2027-13-01", "next tuesday"])
-    def test_an_unparseable_value_is_rejected_as_malformed(self, value: str) -> None:
-        with pytest.raises(StartsAtRejectedError) as raised:
-            resolve_starts_at(value, now=_NOW)
-
-        assert raised.value.reason == REASON_STARTS_AT_MALFORMED
-        assert value in raised.value.detail
-
-    def test_an_unknown_on_past_mode_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="on_past"):
-            resolve_starts_at("2026-10-25", now=_NOW, on_past="bogus")  # type: ignore[arg-type]
-
-
 class TestRedeliveryAfterARedisOutage:
     async def test_a_key_delivered_during_an_outage_is_not_emailed_again_after_recovery(self) -> None:
         """FAR-2878: the only record of the delivery is this process's own."""
@@ -438,220 +341,6 @@ class TestRedeliveryAfterARedisOutage:
         assert first is not None
         assert second is None
         mock_send.assert_called_once()
-
-
-#: The owner-approved window reference: 31 December 2026, late evening UTC.
-_WINDOW_NOW = datetime(2026, 12, 31, 23, 30, tzinfo=UTC)
-_WINDOW_TODAY = _WINDOW_NOW.date()
-_WINDOW_EARLIEST = _WINDOW_TODAY - timedelta(days=STARTS_AT_GRACE_DAYS)
-_WINDOW_LATEST = _WINDOW_TODAY + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS + STARTS_AT_GRACE_DAYS)
-
-
-class TestUtcStartWindow:
-    """FAR-2876: one UTC calendar with a one-day tolerance at each end.
-
-    The window is ``[UTC_today - 1 day, UTC_today + 91 days]``. The tolerance
-    is what stops a buyer in the westernmost time zone (local today still UTC
-    yesterday) or the easternmost one (local today already UTC tomorrow) being
-    refused a date the other end accepted.
-    """
-
-    @pytest.mark.parametrize("chosen", [_WINDOW_TODAY.isoformat(), _WINDOW_EARLIEST.isoformat()])
-    def test_today_and_utc_yesterday_are_accepted(self, chosen: str) -> None:
-        assert resolve_starts_at(chosen, now=_WINDOW_NOW) == datetime.fromisoformat(f"{chosen}T00:00:00+00:00")
-
-    def test_two_days_ago_is_rejected(self) -> None:
-        with pytest.raises(StartsAtRejectedError) as raised:
-            resolve_starts_at("2026-12-29", now=_WINDOW_NOW)
-
-        assert raised.value.reason == REASON_STARTS_AT_IN_PAST
-
-    def test_the_upper_edge_is_accepted_and_the_next_day_is_rejected(self) -> None:
-        assert resolve_starts_at(_WINDOW_LATEST.isoformat(), now=_WINDOW_NOW) == datetime.fromisoformat(f"{_WINDOW_LATEST}T00:00:00+00:00")
-        day_after = (_WINDOW_LATEST + timedelta(days=1)).isoformat()
-        with pytest.raises(StartsAtRejectedError) as raised:
-            resolve_starts_at(day_after, now=_WINDOW_NOW)
-        assert raised.value.reason == REASON_STARTS_AT_TOO_FAR_AHEAD
-
-    @pytest.mark.parametrize(
-        ("value", "accepted"),
-        [
-            # Late in the chosen UTC day is still that UTC date.
-            ("2026-12-30T23:59:59+00:00", True),
-            # The grace day in a +13:00 offset still lands on 30 December in UTC.
-            ("2026-12-31T00:30:00+13:00", True),
-            # 23:59 on 29 December UTC is one day outside the tolerated window.
-            ("2026-12-29T23:59:59+00:00", False),
-            # The last day is judged by its UTC date, not its local one.
-            ("2027-04-01T23:59:59+00:00", True),
-            ("2027-04-02T00:00:00+00:00", False),
-        ],
-    )
-    def test_a_full_datetime_is_judged_by_its_utc_date(self, value: str, accepted: bool) -> None:
-        if accepted:
-            assert resolve_starts_at(value, now=_WINDOW_NOW) == _as_aware_for_test(value)
-        else:
-            with pytest.raises(StartsAtRejectedError) as raised:
-                resolve_starts_at(value, now=_WINDOW_NOW)
-            assert raised.value.reason in {REASON_STARTS_AT_IN_PAST, REASON_STARTS_AT_TOO_FAR_AHEAD}
-
-    def test_every_date_in_the_offered_window_is_accepted(self) -> None:
-        width = (_WINDOW_LATEST - _WINDOW_EARLIEST).days + 1
-
-        accepted = [_WINDOW_EARLIEST + timedelta(days=offset) for offset in range(width)]
-
-        assert len(accepted) == 93
-        for chosen in accepted:
-            assert resolve_starts_at(chosen.isoformat(), now=_WINDOW_NOW) is not None
-
-
-def _as_aware_for_test(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value)
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-
-
-#: A payment made days after the chosen start: the same class of event FAR-2876 fixes.
-_LATE_PAYMENT_NOW = datetime(2027, 1, 3, 9, 15, tzinfo=UTC)
-
-
-class TestLatePayment:
-    """FAR-2876: a payment made after the chosen start is never refused."""
-
-    def test_start_now_resolves_a_past_choice_to_the_payment_instant(self) -> None:
-        assert resolve_starts_at("2026-12-30", now=_LATE_PAYMENT_NOW, on_past="start_now") == _LATE_PAYMENT_NOW
-
-    def test_keep_returns_the_parsed_start_unchanged(self) -> None:
-        assert resolve_starts_at("2026-12-30", now=_WINDOW_NOW, on_past="keep") == datetime(2026, 12, 30, tzinfo=UTC)
-
-    def test_start_now_still_rejects_a_start_beyond_the_horizon(self) -> None:
-        too_far = (_LATE_PAYMENT_NOW.date() + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS + STARTS_AT_GRACE_DAYS + 1)).isoformat()
-
-        with pytest.raises(StartsAtRejectedError) as raised:
-            resolve_starts_at(too_far, now=_LATE_PAYMENT_NOW, on_past="start_now")
-
-        assert raised.value.reason == REASON_STARTS_AT_TOO_FAR_AHEAD
-
-
-class TestFulfilmentWithChosenStart:
-    async def test_a_chosen_start_mints_a_key_that_verifies_with_the_claim(self) -> None:
-        settings = _make_settings()
-        start = datetime.now(UTC) + timedelta(days=60)
-
-        license_key = await fulfil_team_purchase(
-            settings,
-            event_id="evt_future_start",
-            customer_email="bob@acme.com",
-            org_name="Acme",
-            send_key_email=False,
-            starts_at=start.date().isoformat(),
-        )
-
-        assert license_key is not None
-        data = parse_and_verify(license_key).license_data
-        assert data is not None
-        # A bare date resolves to midnight UTC, and the term runs from THERE
-        # (not from the mint time).
-        expected_start = datetime(start.year, start.month, start.day, tzinfo=UTC)
-        assert data.starts_at == expected_start.isoformat()
-        assert datetime.fromisoformat(data.expires_at) == _add_months(expected_start, 12)
-        assert datetime.fromisoformat(data.issued_at or "") < expected_start
-
-    async def test_a_past_start_is_rejected_and_nothing_is_minted_or_claimed(self) -> None:
-        settings = _make_settings()
-        past = (datetime.now(UTC) - timedelta(days=2)).date().isoformat()
-        with (
-            patch("farna.core.stripe_fulfilment.send_email", new=MagicMock()) as mock_send,
-            pytest.raises(StartsAtRejectedError) as raised,
-        ):
-            await fulfil_team_purchase(
-                settings,
-                event_id="evt_past_start",
-                customer_email="bob@acme.com",
-                org_name="Acme",
-                starts_at=past,
-            )
-
-        assert raised.value.reason == REASON_STARTS_AT_IN_PAST
-        mock_send.assert_not_called()
-        # Unclaimed, so a corrected event can still be fulfilled.
-        assert "evt_past_start" not in _processed_event_ids
-
-    async def test_a_start_beyond_the_horizon_is_rejected(self) -> None:
-        settings = _make_settings()
-        too_far = (datetime.now(UTC) + timedelta(days=120)).date().isoformat()
-
-        with pytest.raises(StartsAtRejectedError) as raised:
-            await fulfil_team_purchase(
-                settings,
-                event_id="evt_far_start",
-                customer_email="bob@acme.com",
-                org_name="Acme",
-                starts_at=too_far,
-            )
-
-        assert raised.value.reason == REASON_STARTS_AT_TOO_FAR_AHEAD
-        assert "evt_far_start" not in _processed_event_ids
-
-    async def test_absent_start_mints_exactly_as_before(self) -> None:
-        settings = _make_settings()
-
-        license_key = await fulfil_team_purchase(
-            settings,
-            event_id="evt_no_start",
-            customer_email="bob@acme.com",
-            org_name="Acme",
-            send_key_email=False,
-        )
-
-        assert license_key is not None
-        data = parse_and_verify(license_key).license_data
-        assert data is not None
-        assert data.starts_at is None
-
-    async def test_the_email_states_when_the_licence_becomes_active(self) -> None:
-        settings = _make_settings()
-        start = (datetime.now(UTC) + timedelta(days=45)).date().isoformat()
-
-        with patch("farna.core.stripe_fulfilment.send_email", new=MagicMock(return_value=True)) as mock_send:
-            await fulfil_team_purchase(
-                settings,
-                event_id="evt_email_start",
-                customer_email="bob@acme.com",
-                org_name="Acme",
-                starts_at=start,
-            )
-
-        html_body = mock_send.call_args.args[3]
-        text_body = mock_send.call_args.args[4]
-        assert start in html_body
-        assert "It becomes active on" in html_body
-        assert f"It becomes active on {start}" in text_body
-
-    async def test_a_late_payment_starts_now_and_the_email_says_active_now(self) -> None:
-        settings = _make_settings()
-        paid_at = datetime.now(UTC) - timedelta(days=5)
-        paid_at = paid_at.replace(microsecond=0)
-
-        with patch("farna.core.stripe_fulfilment.send_email", new=MagicMock(return_value=True)) as mock_send:
-            key = await fulfil_team_purchase(
-                settings,
-                event_id="evt_late_payment",
-                customer_email="bob@acme.com",
-                org_name="Acme",
-                starts_at=(paid_at - timedelta(days=3)).date().isoformat(),
-                purchased_at=paid_at,
-                on_past="start_now",
-            )
-
-        assert key is not None
-        data = parse_and_verify(key).license_data
-        assert data is not None
-        assert data.starts_at == paid_at.isoformat()
-        html_body = mock_send.call_args.args[3]
-        text_body = mock_send.call_args.args[4]
-        assert "active now" in html_body
-        assert "It is active now." in text_body
-        assert paid_at.date().isoformat() not in text_body
 
 
 # ---------------------------------------------------------------------------
@@ -681,7 +370,6 @@ class TestRenewalPeriod:
             key = await _fulfil(
                 "evt_period",
                 billing_period=BillingPeriod(start=start, end=end),
-                starts_at="2000-01-01",
             )
 
         assert key is not None
@@ -691,6 +379,7 @@ class TestRenewalPeriod:
         assert data.expires_at == end.isoformat()
         assert data.term == 12
         assert "It becomes active on" not in mock_send.call_args.args[4]
+        assert "It is active now." not in mock_send.call_args.args[4]
 
     def test_a_short_period_is_never_rounded_down_to_a_zero_term(self) -> None:
         start = datetime(2027, 1, 1, tzinfo=UTC)
@@ -698,13 +387,47 @@ class TestRenewalPeriod:
         assert BillingPeriod(start=start, end=start + timedelta(days=3)).months == 1
 
 
-class TestRedeliveryAndConcurrency:
-    async def test_a_start_valid_when_paid_is_still_valid_on_a_later_retry(self) -> None:
-        paid_at = datetime.now(UTC) - timedelta(days=2)
+class TestFirstPurchaseStartsAtPaymentInstant:
+    async def test_a_first_purchase_mints_from_the_payment_instant(self) -> None:
+        paid_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
 
-        key = await _fulfil("evt_late", starts_at=paid_at.date().isoformat(), purchased_at=paid_at, send_key_email=False)
+        with patch(_SEND, new=MagicMock(return_value=True)) as mock_send:
+            key = await _fulfil("evt_paid_now", purchased_at=paid_at)
 
         assert key is not None
+        data = parse_and_verify(key).license_data
+        assert data is not None
+        assert data.starts_at == paid_at.isoformat()
+        assert datetime.fromisoformat(data.expires_at) == _add_months(paid_at, 12)
+        html_body = mock_send.call_args.args[3]
+        text_body = mock_send.call_args.args[4]
+        assert "active now" in html_body
+        assert "It is active now." in text_body
+
+    async def test_a_first_purchase_without_a_payment_time_starts_now(self) -> None:
+        before = datetime.now(UTC)
+        key = await _fulfil("evt_start_now", send_key_email=False)
+        after = datetime.now(UTC)
+
+        assert key is not None
+        data = parse_and_verify(key).license_data
+        assert data is not None
+        assert data.starts_at is not None
+        started = datetime.fromisoformat(data.starts_at)
+        assert before <= started <= after
+        assert datetime.fromisoformat(data.expires_at) == _add_months(started, 12)
+
+
+class TestRedeliveryAndConcurrency:
+    async def test_a_paid_purchase_still_fulfils_on_a_later_retry(self) -> None:
+        paid_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
+
+        key = await _fulfil("evt_late", purchased_at=paid_at, send_key_email=False)
+
+        assert key is not None
+        data = parse_and_verify(key).license_data
+        assert data is not None
+        assert data.starts_at == paid_at.isoformat()
 
     async def test_repeat_mints_for_one_event_share_a_licence_id(self) -> None:
         """An at-least-once repeat is recognisably the same licence."""
