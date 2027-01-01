@@ -108,6 +108,7 @@ def test_runner_image_preinstalls_the_pinned_langfuse_trace_plugin():
     assert "mkdir -p /opt/farna-opencode-plugins" in dockerfile
     assert "npm install --prefix /opt/farna-opencode-plugins --ignore-scripts --no-audit --no-fund --no-save" in dockerfile
     assert '"@langfuse/opencode-observability-plugin@${LANGFUSE_OPENCODE_PLUGIN_VERSION}"' in dockerfile
-    assert "/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin/dist/index.js" in dockerfile
-    assert ("node -p 'require(\"/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin/package.json\").version'") in dockerfile
+    assert "PLUGIN_DIR=/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin" in dockerfile
+    assert 'test -f "${PLUGIN_DIR}/dist/index.js"' in dockerfile
+    assert ("node -p \"require('${PLUGIN_DIR}/package.json').version\"") in dockerfile
     assert '= "${LANGFUSE_OPENCODE_PLUGIN_VERSION}"' in dockerfile
