@@ -20,7 +20,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .acceptances import blocking_index_acceptance_rationale
+from .acceptances import blocking_index_acceptance_rationale, check_replacement_acceptance_rationale
 from .model import RecordedOp, Violation
 
 _ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql)\b")
@@ -798,12 +798,42 @@ def _classify_drop_index(op: RecordedOp, recreated_index_names: set[str]) -> Vio
     )
 
 
+def _constraint_key(op: RecordedOp) -> tuple[str, str] | None:
+    """Return ``(constraint_name, normalised_table)`` for a constraint op, or ``None``."""
+    name = op.args[0] if op.args and isinstance(op.args[0], str) else op.kwargs.get("constraint_name")
+    table = op.args[1] if len(op.args) > 1 and isinstance(op.args[1], str) else op.kwargs.get("table_name")
+    if not isinstance(name, str) or not isinstance(table, str):
+        return None
+    return name, _normalize_table_name(table)
+
+
+def _not_valid_check_replacements(ops: Sequence[RecordedOp]) -> set[tuple[str, str]]:
+    """CHECK constraints recreated ``NOT VALID`` in the same migration."""
+    keys: set[tuple[str, str]] = set()
+    for op in ops:
+        if op.name != "create_check_constraint" or op.kwargs.get("postgresql_not_valid") is not True:
+            continue
+        key = _constraint_key(op)
+        if key is not None:
+            keys.add(key)
+    return keys
+
+
+def _is_accepted_check_replacement(op: RecordedOp, replacements: set[tuple[str, str]], revision: str) -> bool:
+    """A listed revision may drop a CHECK constraint it recreates ``NOT VALID``."""
+    if check_replacement_acceptance_rationale(revision) is None:
+        return False
+    key = _constraint_key(op)
+    return key is not None and key in replacements
+
+
 def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     """Classify recorded operations against the expand-only rule."""
     created_tables = _created_tables_for_ops(ops)
     recreated_index_names = _recreated_index_names(ops)
     dropped_index_names = {name for op in ops if (name := _dropped_index_name(op)) is not None}
     replaced_index_names = dropped_index_names & recreated_index_names
+    not_valid_check_replacements = _not_valid_check_replacements(ops)
     annotation_cache: dict[str, list[str]] = {}
     violations: list[Violation] = []
 
@@ -823,6 +853,8 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
             result = _classify_drop_index(op, recreated_index_names)
         elif op.name in {"execute", _BIND_EXECUTE}:
             result = _classify_execute(op, created_tables, annotation_cache, revision, recreated_index_names, replaced_index_names)
+        elif op.name == "drop_constraint" and _is_accepted_check_replacement(op, not_valid_check_replacements, revision):
+            result = None
         elif op.name in {"drop_column", "drop_table", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
             result = Violation(
                 path=Path(op.filename).name,

@@ -1,12 +1,19 @@
-"""Declared acceptance record for justified non-concurrent raw-SQL index builds.
+"""Declared acceptance record for justified non-expand-only-looking migrations.
 
-The classifier rejects a non-concurrent ``CREATE INDEX`` / ``CREATE UNIQUE
-INDEX`` on a table the migration does not create, both as ``op.create_index``
-and as raw SQL in ``op.execute``. A migration whose plain build is justified is
-accepted by listing its Alembic revision id here with a rationale of at least
-``MIN_ACCEPTANCE_RATIONALE`` characters. The rationale is the declared
-acceptance: without an entry the gate rejects the build, and an entry with a
-missing or too-short rationale is not accepted.
+Two narrow classes are accepted by listing the Alembic revision id here with a
+rationale of at least ``MIN_ACCEPTANCE_RATIONALE`` characters:
+
+* ``BLOCKING_INDEX_ACCEPTANCES`` - a justified non-concurrent ``CREATE INDEX``
+  / ``CREATE UNIQUE INDEX`` on a table the migration does not create, both as
+  ``op.create_index`` and as raw SQL in ``op.execute``. Without an entry the
+  gate rejects the build; an entry with a missing or too-short rationale is not
+  accepted.
+* ``CHECK_REPLACEMENT_ACCEPTANCES`` - a CHECK constraint widened by a same-name
+  drop-and-recreate in one migration, where the replacement is added ``NOT
+  VALID`` (and validated separately) so it never scans the table under a lock.
+  The classifier cannot prove the new predicate is a superset of the old one,
+  so the declared rationale is the reviewable decision. Without an entry the
+  drop stays a contraction.
 """
 
 from __future__ import annotations
@@ -27,10 +34,22 @@ BLOCKING_INDEX_ACCEPTANCES: dict[str, str] = {
     "0416_run_budget_reservations_terminal_prune_index": "the single-transaction migration cannot build concurrently; the partial terminal-state prune index is bounded by the 90-day retention window and the single-transaction build matches the house pattern",
 }
 
+CHECK_REPLACEMENT_ACCEPTANCES: dict[str, str] = {
+    "0418_pipeline_edge_loop_fields": "pipeline_edges is small and the widened predicate accepts every value the previous release can insert, adding edge_type='loop' to the vocabulary",
+}
+
 
 def blocking_index_acceptance_rationale(revision: str) -> str | None:
     """Return the declared rationale for *revision*, or ``None`` when unaccepted."""
     rationale = BLOCKING_INDEX_ACCEPTANCES.get(revision, "").strip()
+    if len(rationale) < MIN_ACCEPTANCE_RATIONALE:
+        return None
+    return rationale
+
+
+def check_replacement_acceptance_rationale(revision: str) -> str | None:
+    """Return the declared rationale for a CHECK replacement in *revision*, or ``None``."""
+    rationale = CHECK_REPLACEMENT_ACCEPTANCES.get(revision, "").strip()
     if len(rationale) < MIN_ACCEPTANCE_RATIONALE:
         return None
     return rationale

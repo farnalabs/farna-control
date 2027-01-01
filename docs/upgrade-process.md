@@ -614,7 +614,13 @@ characters in `backend/src/farna/migration_gate/acceptances.py`; an unlisted
 revision is rejected, and the declaration does not waive contraction checks. The
 accepted plain build passes the pre-deploy gate and is treated as additive for
 the upgrade-stop record. Migrations 0378, 0380, 0384, 0386, 0393, 0399 and 0408
-carry a declared acceptance entry.
+carry a declared acceptance entry. A CHECK constraint widened by a same-name
+drop-and-recreate in one migration is accepted the same way when the
+replacement is created `NOT VALID` and validated separately: declare the
+revision in `CHECK_REPLACEMENT_ACCEPTANCES` in the same module with a rationale
+of at least 10 characters. An unlisted revision keeps the drop rejected as
+contraction, and the accepted replacement is treated as additive for the
+upgrade-stop record.
 
 **Which signal the gate reads.** It imports each added migration and runs
 `upgrade()` against a recording stand-in for `alembic.op`, so it reads the

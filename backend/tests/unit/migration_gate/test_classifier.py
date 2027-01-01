@@ -738,6 +738,63 @@ def test_drop_constraint_is_still_a_contraction() -> None:
     assert violations[0].operation == "drop_constraint"
 
 
+def test_accepted_check_replacement_passes_when_recreated_not_valid() -> None:
+    ops = [
+        _op("drop_constraint", "ck_t", "t", type_="check"),
+        _op("create_check_constraint", "ck_t", "t", "c IN ('a', 'b')", postgresql_not_valid=True),
+    ]
+    assert not gate.classify_ops(ops, "0418_pipeline_edge_loop_fields")
+
+
+def test_check_replacement_matches_kwargs_constraint_and_table() -> None:
+    ops = [
+        _op("drop_constraint", constraint_name="ck_t", table_name="public.t"),
+        _op("create_check_constraint", constraint_name="ck_t", table_name="t", postgresql_not_valid=True),
+    ]
+    assert not gate.classify_ops(ops, "0418_pipeline_edge_loop_fields")
+
+
+def test_unaccepted_check_replacement_stays_contraction() -> None:
+    ops = [
+        _op("drop_constraint", "ck_t", "t", type_="check"),
+        _op("create_check_constraint", "ck_t", "t", "c IN ('a', 'b')", postgresql_not_valid=True),
+    ]
+    violations = gate.classify_ops(ops, "r")
+    assert [violation.operation for violation in violations] == ["drop_constraint"]
+
+
+def test_accepted_check_replacement_still_rejects_immediately_valid() -> None:
+    ops = [
+        _op("drop_constraint", "ck_t", "t", type_="check"),
+        _op("create_check_constraint", "ck_t", "t", "c IN ('a', 'b')"),
+    ]
+    violations = gate.classify_ops(ops, "0418_pipeline_edge_loop_fields")
+    assert {violation.operation for violation in violations} == {"drop_constraint", "create_check_constraint"}
+
+
+def test_accepted_check_replacement_requires_matching_constraint_key() -> None:
+    ops = [
+        _op("drop_constraint", "ck_other", "t", type_="check"),
+        _op("create_check_constraint", "ck_t", "t", "c IN ('a', 'b')", postgresql_not_valid=True),
+    ]
+    violations = gate.classify_ops(ops, "0418_pipeline_edge_loop_fields")
+    assert [violation.operation for violation in violations] == ["drop_constraint"]
+
+
+def test_unresolvable_constraint_key_is_not_accepted() -> None:
+    ops = [
+        _op("drop_constraint", 123, object()),
+        _op("create_check_constraint", 456, object(), postgresql_not_valid=True),
+    ]
+    violations = gate.classify_ops(ops, "0418_pipeline_edge_loop_fields")
+    assert [violation.operation for violation in violations] == ["drop_constraint"]
+
+
+def test_check_replacement_acceptance_rationale_threshold() -> None:
+    assert acceptances.check_replacement_acceptance_rationale("missing") is None
+    assert acceptances.check_replacement_acceptance_rationale("0418_pipeline_edge_loop_fields") is not None
+
+
 @pytest.mark.parametrize("default", [sa.text("NULL"), sa.text("NULL::text")])
 def test_add_not_null_column_with_null_default_on_existing_table_is_rejected(default: sa.TextClause) -> None:
     column = SimpleNamespace(nullable=False, server_default=default)
