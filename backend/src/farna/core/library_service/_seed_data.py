@@ -2981,6 +2981,7 @@ _BUILTIN_PRIMITIVES.extend(
     ]
 )
 
+_STARTER_REVIEW_LABEL = "Review Change"
 _REVIEWER_STARTER_COLLECTION_SLUG = "reviewer-starter"
 _REVIEWER_STARTER_TAG = _REVIEWER_STARTER_COLLECTION_SLUG
 _REVIEWER_STARTER_TEMPLATE_SLUG = "reviewer-starter-review-pipeline"
@@ -3035,7 +3036,7 @@ def _reviewer_starter_pipeline() -> dict[str, Any]:
                 "id": "review-change",
                 "node_type": "sandbox_agent",
                 "agent_index": 0,
-                "label": "Review Change",
+                "label": _STARTER_REVIEW_LABEL,
                 "position": {"x": 50, "y": 100},
                 "agent_prompt": ("Review the change under review and return the structured verdict defined by the reviewer verdict contract.\n\nChange under review:\n{{ input }}"),
                 "agent_commands": [_SEED_HARNESS_LAUNCH_COMMAND],
@@ -3281,7 +3282,7 @@ def _starter_issue_to_pr_pipeline() -> dict[str, Any]:
             ),
             _starter_sandbox_node(
                 _STARTER_NODE_REVIEW,
-                label="Review Change",
+                label=_STARTER_REVIEW_LABEL,
                 agent_slug=_SEED_REVIEWER,
                 position={"x": 350, "y": 100},
                 prompt=("Review the implemented change and return the structured verdict from the reviewer verdict contract: decision APPROVE or REQUEST_CHANGES, summary, and findings with file, line and comment. Read-only: do not edit the code.\n\nChange under review:\n{{ input }}"),
@@ -3335,7 +3336,7 @@ def _starter_pr_review_pipeline() -> dict[str, Any]:
         "graph_nodes": [
             _starter_sandbox_node(
                 _STARTER_NODE_REVIEW,
-                label="Review Change",
+                label=_STARTER_REVIEW_LABEL,
                 agent_slug=_SEED_REVIEWER,
                 position={"x": 50, "y": 100},
                 prompt=("Review the supplied pull request change and return the structured verdict from the reviewer verdict contract: decision APPROVE or REQUEST_CHANGES, summary, and findings with file, line and comment. Read-only: do not edit the code.\n\nChange under review:\n{{ input }}"),
