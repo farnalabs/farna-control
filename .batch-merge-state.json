@@ -222,8 +222,8 @@
       "title": "fix(FAR-3825): scope conflict dispatch to what the merge queue can own, add per-PR cooldown"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T14:26:56Z",
+  "updated_at": "2027-01-01T14:26:59Z",
   "version": 1
 }
