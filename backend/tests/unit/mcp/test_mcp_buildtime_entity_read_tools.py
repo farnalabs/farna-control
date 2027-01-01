@@ -955,6 +955,9 @@ class TestListParameterSchemas(AuthContext):
         schema.version = 3
         schema.parameters = [{"name": "region", "type": "string", "required": True}]
         schema.created_at = NOW
+        schema.visibility = "org"
+        schema.owner_team_id = None
+        schema.workspace_id = uuid.uuid4()
         mock_list.return_value = _page([schema], next_cursor="ps-cursor")
         mock_session.return_value = make_session_context(make_session_scope())
 
@@ -965,6 +968,9 @@ class TestListParameterSchemas(AuthContext):
         assert item["id"] == str(schema.id)
         assert item["version"] == 3
         assert item["parameters"] == [{"name": "region", "type": "string", "required": True}]
+        assert item["visibility"] == "org"
+        assert item["owner_team_id"] is None
+        assert item["workspace_id"] == str(schema.workspace_id)
         call_kwargs = mock_list.call_args.kwargs
         assert call_kwargs["org_id"] == ORG_ID
         assert call_kwargs["cursor"] == "ps-prev"

@@ -42,7 +42,8 @@ def _check_constraint(table: Any, name: str) -> CheckConstraint:
 def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
     migration = _load_migration()
     head = assert_single_linear_head(script_directory())
-    assert head == "0421_scim_managed_marker"
+    assert head == "0422_scim_managed_marker"
+    assert head != migration.revision
     assert migration.revision == "0420_unattributed_preauth_errors"
     assert migration.down_revision == "0419_tool_event_ingest"
     assert script_directory().get_revision(migration.down_revision) is not None

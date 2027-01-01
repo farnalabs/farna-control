@@ -45,6 +45,15 @@ class WorkspaceHasPipelinesError(Exception):
         super().__init__(f"{pipeline_count} pipeline(s) still reference this workspace")
 
 
+def require_workspace_id(workspace_id: uuid.UUID | None) -> uuid.UUID:
+    if workspace_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": WORKSPACE_REQUIRED_CODE, "detail": "workspace_id is required"},
+        )
+    return workspace_id
+
+
 def _workspace_not_found() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
