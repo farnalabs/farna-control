@@ -1,25 +1,3 @@
-"""FAR-1501 (iteration 2) — per-org ERROR attribution for the remaining bound sweeps.
-
-``ErrorTrackingLogHandler`` persists an ERROR record only when ``org_id_var``
-is bound at log time; system crons bind ``None`` at the job level, so every
-per-org loop inside them must bind its own org for the duration of the tick.
-These tests drive the REAL entry points (real ``_bound_org`` loop binds, real
-``ErrorTrackingLogHandler``) and never set ``org_id_var`` themselves — the org
-on each forwarded record comes solely from the production bind:
-
-1. ``hitl_overdue`` (``dispatch_overdue_notifications``) — a per-entry
-   notification failure is attributed to the org of its tick;
-2. ``hitl_deadline_warning`` (``dispatch_deadline_notifications``) — a
-   per-org webhook-subscriber check failure is attributed likewise;
-3. a parametrised set proving three MORE wrapped sites self-attribute:
-   the claim-expiry audit-write failure, ``cost_probe.org_failed``, and a
-   failure inside a ``_run_sweep_orgs`` tick.
-
-Session I/O is doubled at the statement boundary (content-dispatched doubles);
-the org collection, the loop binds, the contextvar flow and the handler are
-real. Each test also asserts the caller context is clean afterwards.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -349,18 +327,11 @@ async def test_additional_bound_sites_attribute_their_per_org_errors(
     assert org_id_var.get() is None
 
 
-async def test_api_key_sweep_job_level_failure_keeps_the_announced_drop(
+async def test_api_key_sweep_job_level_failure_retains_unattributed(
     capture: None,
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The job-level sweep failure runs BEFORE any org tick — no org exists.
-
-    ``api_key.revoke_run_api_key_sweep_failed`` (the org-collection failure)
-    must stay the announced drop: never attributed to a fabricated org, never
-    silently forwarded — pinning that the FAR-1501 bind covers only the
-    per-org loop body.
-    """
     from farna.auth.api_key import revoke_run_api_key_sweep
 
     assert org_id_var.get() is None
@@ -371,6 +342,7 @@ async def test_api_key_sweep_job_level_failure_keeps_the_announced_drop(
     await _drain()
 
     assert result == {"scanned": 0, "revoked": 0, "errors": 1}
-    assert not sink.messages
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert sink.messages
+    assert sink.orgs == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None

@@ -82,7 +82,9 @@ def test_loop_edge_negative_max_iterations_is_error():
         {"a", "b"},
         result,
     )
-    assert "LOOP_INVALID_MAX_ITERATIONS" in _codes(result)
+    issue = next(i for i in result.issues if i.code == "LOOP_INVALID_MAX_ITERATIONS")
+    assert issue.node_id == "a"
+    assert issue.message == "Loop edge from 'a' max_iterations must be a non-negative integer (got -1)"
 
 
 def test_loop_edge_boolean_max_iterations_is_error():

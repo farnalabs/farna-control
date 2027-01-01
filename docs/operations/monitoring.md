@@ -16,6 +16,31 @@ Four monitor backends are shipped with the app. At least one is always active.
 | `datadog-rum` | Community | `@datadog/browser-rum` | Optional | Datadog RUM + Logs |
 | `grafana-faro` | Community | `@grafana/faro-web-sdk` | Optional | Grafana Faro / OpenTelemetry |
 
+## Built-in error capture
+
+The built-in tracker records authenticated failures against the caller's
+organisation and records pre-auth or otherwise organisation-less failures as
+unattributed records (never a borrowed organisation, and no `error_events` row
+is written). The aggregate is the record of truth: normalised route
+(UUID and long hex segments, trailing numeric identifiers and slug-shaped final
+segments collapse to `{id}`), method, status, error class, level, source,
+environment, version, a UTF-8 message sample capped at 2048 bytes, a stack
+sample capped at 8192 bytes and a context sample capped at 4096 bytes.
+Occurrence count is cumulative, first seen stays fixed and last seen is
+monotonic; window start is stored for the aggregate window but does not gate writes. The table has a hard
+1000-row cap: when an insert exceeds it the oldest aggregates are evicted.
+Identical failures within 5 seconds are suppressed in process; distinct-key
+admissions are capped at 120 per 60 seconds per process. Database writes lock
+per dedupe key. Unattributed records are excluded from organisation error
+lists and exposed only to system administrators through `scope=unattributed`
+on `GET /api/v1/errors/instance` and
+`GET /api/v1/errors/instance/{error_id}`, with filters for numeric HTTP
+status, exact level/source/environment and message search. The
+`farna_unattributed_error_events_total` counter separates persisted,
+discarded, suppressed and rate-limited outcomes. The error dashboard UI does not yet render
+the unattributed scope, so during an incident check these system-admin
+endpoints or the persisted `unattributed_error_aggregates` rows directly.
+
 ## Configuration
 
 Backend selection uses two layers:

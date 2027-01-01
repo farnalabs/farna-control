@@ -506,8 +506,8 @@ def _bind_org_context(
     handlers, but ``ErrorTrackingLogHandler`` reads a DIFFERENT contextvar
     (``org_id_var``) synchronously on every log record — left unwired, every
     ``_log.exception`` on this surface (auth DB failures, the tool-shell error
-    mapping, the HITL decision-budget check) was dropped before it could reach
-    ``error_events``.
+    mapping, the HITL decision-budget check) was unbound and could not be
+    attributed to an organisation.
 
     Same two carriers as ``auth.dependencies.bind_principal_context``:
 
@@ -523,8 +523,8 @@ def _bind_org_context(
     (b) BEFORE any database operation whose org was already resolved by an
     earlier step — that is what makes the ``mcp.auth.db_unavailable`` failure
     arms attributable. Never bind earlier than the resolution itself: when the
-    failing operation IS the org lookup, the record stays an announced drop
-    rather than being attributed to a guessed organisation.
+    failing operation IS the org lookup, the record is retained with absent
+    attribution rather than attributed to a guessed organisation.
 
     ``request`` is ``None`` only where the caller frame has no request object
     (``_verify_oauth_token_family``) — the contextvar carrier still applies.
@@ -1707,7 +1707,7 @@ async def _authenticate_api_key(
         # then reaches `_log.exception(_MSG_MCP_AUTH_DB_UNAVAILABLE)` with the
         # org in scope. A failure INSIDE the lookup itself stays unbound on
         # purpose: that operation is what determines the org, so there is
-        # nothing real to attribute it to (announced drop, never a guess).
+        # nothing real to attribute it to (retained unattributed, never a guess).
         _bind_org_context(request, org_id)
 
         # Now re-validate within the correct RLS context.

@@ -1572,8 +1572,9 @@ async def _sweep_org(
 
     org_scanned_slot: list[int] = [0]
     # FAR-1501: bind this org so per-org failures logged below
-    # (marker_sweep_org_failed, capacity violations) are attributed
-    # by ErrorTrackingLogHandler instead of dropped as no_org_context.
+    # (marker_sweep_org_failed, capacity violations) are attributed to that org
+    # by ErrorTrackingLogHandler when bound; unbound ERROR records are retained
+    # with absent attribution.
     async with _bound_org(org_id):
         try:
             org_scanned, org_breach, committed_outcomes = await _scan_org_markers(

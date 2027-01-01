@@ -42,8 +42,8 @@ Drops the two columns and restores the three-value predicate (NOT VALID, then
 VALIDATE). **REFUSES** (as any CHECK re-validation does) if a ``loop`` edge row
 was written after this migration - delete those rows before downgrading.
 
-Revision ID: 0420_pipeline_edge_loop_fields
-Revises: 0419_tool_event_ingest
+Revision ID: 0421_pipeline_edge_loop_fields
+Revises: 0420_unattributed_preauth_errors
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0420_pipeline_edge_loop_fields"
-down_revision: str | None = "0419_tool_event_ingest"
+revision: str = "0421_pipeline_edge_loop_fields"
+down_revision: str | None = "0420_unattributed_preauth_errors"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
