@@ -827,6 +827,57 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-tomb"]').exists()).toBe(true)
   })
 
+  it('marks SCIM-managed members and disables remove and restore', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              account_id: 'acct-scim',
+              email: 'scim@acme.test',
+              display_name: 'Scim Member',
+              role: 'runner',
+              is_active: true,
+              deactivated_at: null,
+              scim_managed: true,
+            },
+            {
+              account_id: 'acct-scim-tomb',
+              email: 'scim-tomb@acme.test',
+              display_name: 'Scim Tomb',
+              role: 'runner',
+              is_active: false,
+              deactivated_at: '2026-02-01T00:00:00Z',
+              scim_managed: true,
+            },
+            {
+              account_id: 'acct-plain',
+              email: 'plain@acme.test',
+              display_name: 'Plain Member',
+              role: 'runner',
+              is_active: true,
+              deactivated_at: null,
+              scim_managed: false,
+            },
+          ],
+          total: 3,
+          page: 1,
+          page_size: 20,
+        },
+      })
+    })
+
+    const wrapper = await openMembersPanel()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-scim-managed-acct-scim"]').text()).toBe('Managed by SCIM')
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-scim-managed-acct-scim-tomb"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-scim-managed-acct-plain"]').exists()).toBe(false)
+    expect((wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-scim"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-scim-tomb"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-plain"]').element as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('shows the members empty state and members load error retry', async () => {
     mockGet.mockImplementation((url: string, options?: { params?: { path?: { org_id?: string } } }) => {
       if (url === '/api/v1/admin/orgs') return Promise.resolve(orgsPage(cloneOrgs()))

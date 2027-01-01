@@ -1058,3 +1058,196 @@ describe('AdminUsersView — system admin management (FAR-3577)', () => {
     expect(wrapper.text()).toContain('Failed to update system admin')
   })
 })
+
+describe('AdminUsersView — SCIM-managed users', () => {
+  const SCIM_USERS_RESPONSE = {
+    items: [
+      { ...USERS_RESPONSE.items[0], id: 'u-scim', email: 'scim@example.com', display_name: 'Scim Active', is_active: true, scim_managed: true },
+      { ...USERS_RESPONSE.items[1], id: 'u-scim-off', email: 'scim-off@example.com', display_name: 'Scim Inactive', is_active: false, scim_managed: true },
+      { ...USERS_RESPONSE.items[1], id: 'u-plain', email: 'plain@example.com', display_name: 'Plain User', is_active: true, scim_managed: false },
+      { ...USERS_RESPONSE.items[0], id: 'u-anywhere', email: 'anywhere@example.com', display_name: 'Managed Elsewhere', is_active: true, scim_managed: false, scim_managed_anywhere: true },
+    ],
+    total: 4,
+    page: 1,
+    page_size: 50,
+  }
+
+  // A one-user list so the visible hint depends only on the mutated row: if
+  // the replacement row lost its SCIM flags the hint would disappear too.
+  const SINGLE_SCIM_RESPONSE = {
+    items: [
+      { ...USERS_RESPONSE.items[0], id: 'u-scim', email: 'scim@example.com', display_name: 'Scim Active', is_active: true, scim_managed: true },
+    ],
+    total: 1,
+    page: 1,
+    page_size: 50,
+  }
+
+  function mockUsersResponse(response: unknown) {
+    const base = mockGet.getMockImplementation()!
+    mockGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/v1/admin/users?')) return Promise.resolve(response)
+      return base(path)
+    })
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    baseMocks()
+  })
+
+  it('marks SCIM-managed users and disables deactivate and reactivate', async () => {
+    mockUsersResponse(SCIM_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const rows = wrapper.findAll('table tbody tr')
+    expect(rows[0].find('[data-testid="admin-users-scim-managed-badge"]').text()).toBe('Managed by SCIM')
+    expect(rows[0].find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeDefined()
+    expect(rows[1].find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(true)
+    expect(rows[1].find('[data-testid="table-action-reactivate"]').attributes('disabled')).toBeDefined()
+
+    // The visible hint paragraph shows exactly once above the table.
+    const hints = wrapper.findAll('[data-testid="admin-users-scim-managed-hint"]')
+    expect(hints).toHaveLength(1)
+    expect(hints[0].text()).toContain('Some users are managed by SCIM')
+    expect(hints[0].attributes('role')).toBeUndefined()
+  })
+
+  it('disables the reset-password action for a SCIM-managed user', async () => {
+    mockUsersResponse(SCIM_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const scimRow = wrapper.findAll('table tbody tr')[0]
+    const resetAction = scimRow.find('[data-testid="table-action-reset-password"]')
+    expect(resetAction.attributes('disabled')).toBeDefined()
+
+    await resetAction.trigger('click')
+    await flushPromises()
+    expect(mockPost).not.toHaveBeenCalledWith('/api/v1/admin/users/u-scim/reset-password')
+
+    const plainRow = wrapper.findAll('table tbody tr')[2]
+    const plainReset = plainRow.find('[data-testid="table-action-reset-password"]')
+    expect(plainReset.attributes('disabled')).toBeUndefined()
+  })
+
+  it('leaves an unmanaged user unmarked with deactivate enabled', async () => {
+    mockUsersResponse(SCIM_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const plain = wrapper.findAll('table tbody tr')[2]
+    expect(plain.find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(false)
+    expect(plain.find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('shows the badge and disables reset-password for a user SCIM-managed only in another org', async () => {
+    mockUsersResponse(SCIM_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const anywhereRow = wrapper.findAll('table tbody tr')[3]
+    expect(anywhereRow.find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(true)
+
+    const resetAction = anywhereRow.find('[data-testid="table-action-reset-password"]')
+    expect(resetAction.attributes('disabled')).toBeDefined()
+    await resetAction.trigger('click')
+    await flushPromises()
+    expect(mockPost).not.toHaveBeenCalledWith('/api/v1/admin/users/u-anywhere/reset-password')
+
+    // Deactivate stays governed by current-org rules only, so it remains enabled.
+    expect(anywhereRow.find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeUndefined()
+
+    // The visible hint renders once for the anywhere-only managed user.
+    expect(wrapper.findAll('[data-testid="admin-users-scim-managed-hint"]')).toHaveLength(1)
+  })
+
+  // PR #5004 review: mutation responses now populate scim_managed and
+  // scim_managed_anywhere. updateUserInList replaces the row with that
+  // response, so a role update must keep the SCIM badge, the visible hint and
+  // the disabled reset-password action the list reported before the mutation.
+  it('keeps the SCIM badge and reset-password lock after a role update response with both SCIM flags', async () => {
+    mockUsersResponse(SINGLE_SCIM_RESPONSE)
+    mockPut.mockResolvedValue({
+      ...SINGLE_SCIM_RESPONSE.items[0],
+      org_role: 'operator',
+      scim_managed: true,
+      scim_managed_anywhere: true,
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as {
+      updateRole: (u: unknown, r: unknown) => Promise<void>
+      users: Array<{ id: string; org_role: string }>
+    }
+    await vm.updateRole({ ...SINGLE_SCIM_RESPONSE.items[0] }, 'operator')
+    await flushPromises()
+    await nextTick()
+
+    expect(mockPut).toHaveBeenCalledWith('/api/v1/admin/users/u-scim', { org_role: 'operator' })
+    // The response replaced the row: the role change is visible and the row
+    // carries the SCIM flags from the mutation response.
+    expect(vm.users[0].org_role).toBe('operator')
+
+    const row = wrapper.findAll('table tbody tr')[0]
+    expect(row.find('[data-testid="admin-users-scim-managed-badge"]').text()).toBe('Managed by SCIM')
+    const resetAction = row.find('[data-testid="table-action-reset-password"]')
+    expect(resetAction.attributes('disabled')).toBeDefined()
+    await resetAction.trigger('click')
+    await flushPromises()
+    expect(mockPost).not.toHaveBeenCalledWith('/api/v1/admin/users/u-scim/reset-password')
+    expect(wrapper.findAll('[data-testid="admin-users-scim-managed-hint"]')).toHaveLength(1)
+  })
+
+  it('keeps the SCIM badge and reset-password lock when the mutation response reports anywhere-only management', async () => {
+    mockUsersResponse(SINGLE_SCIM_RESPONSE)
+    mockPut.mockResolvedValue({
+      ...SINGLE_SCIM_RESPONSE.items[0],
+      org_role: 'operator',
+      scim_managed: false,
+      scim_managed_anywhere: true,
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as {
+      updateRole: (u: unknown, r: unknown) => Promise<void>
+      users: Array<{ id: string; org_role: string }>
+    }
+    await vm.updateRole({ ...SINGLE_SCIM_RESPONSE.items[0] }, 'operator')
+    await flushPromises()
+    await nextTick()
+
+    expect(mockPut).toHaveBeenCalledWith('/api/v1/admin/users/u-scim', { org_role: 'operator' })
+    expect(vm.users[0].org_role).toBe('operator')
+
+    const row = wrapper.findAll('table tbody tr')[0]
+    expect(row.find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(true)
+    const resetAction = row.find('[data-testid="table-action-reset-password"]')
+    expect(resetAction.attributes('disabled')).toBeDefined()
+    await resetAction.trigger('click')
+    await flushPromises()
+    expect(mockPost).not.toHaveBeenCalledWith('/api/v1/admin/users/u-scim/reset-password')
+    // Deactivate stays governed by the current-org flag only.
+    expect(row.find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.findAll('[data-testid="admin-users-scim-managed-hint"]')).toHaveLength(1)
+  })
+
+  it('renders no SCIM-managed hint when the list has no managed users', async () => {
+    mockUsersResponse(USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-users-scim-managed-hint"]').exists()).toBe(false)
+  })
+})

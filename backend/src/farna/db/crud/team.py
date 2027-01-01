@@ -59,6 +59,13 @@ async def get_team(
     return result.scalar_one_or_none()
 
 
+async def get_team_for_update(session: AsyncSession, team_id: uuid.UUID) -> Team | None:
+    """Load a live team while holding its row lock for the current transaction."""
+    statement = select(Team).where(Team.id == team_id, Team.deleted_at.is_(None)).with_for_update().execution_options(populate_existing=True)
+    result = await session.execute(statement)
+    return result.scalar_one_or_none()
+
+
 async def get_team_by_name(session: AsyncSession, org_id: uuid.UUID, name: str) -> Team | None:
     result = await session.execute(
         select(Team).where(

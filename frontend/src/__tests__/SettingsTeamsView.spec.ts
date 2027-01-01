@@ -629,4 +629,44 @@ describe('SettingsTeamsView', () => {
     expect(teamCard(wrapper).text()).toContain('2 members')
     wrapper.unmount()
   })
+
+  it('marks a SCIM-managed team and disables rename delete and member changes', async () => {
+    mockTeams = [team({ scim_managed: true })]
+    mockMembersByTeam = { t1: [member()] }
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-testid="settings-teams-scim-managed-badge-t1"]').text()).toBe('Managed by SCIM')
+    await wrapper.find('[data-testid="settings-teams-toggle-t1"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    const panel = wrapper.find('#settings-teams-panel-t1')
+    expect(panel.find('[data-testid="settings-teams-scim-managed-hint"]').exists()).toBe(true)
+    expect(teamCard(wrapper).find('[data-testid="table-action-rename"]').attributes('disabled')).toBeDefined()
+    expect(teamCard(wrapper).find('[data-testid="table-action-delete"]').attributes('disabled')).toBeDefined()
+    expect(panel.find('[data-testid="settings-teams-add-member"]').attributes('disabled')).toBeDefined()
+    const removeBtn = panel.findAll('button').find((b) => b.text().trim() === 'Remove')
+    expect(removeBtn!.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('leaves an unmanaged team unmarked with its controls enabled', async () => {
+    mockTeams = [team()]
+    mockMembersByTeam = { t1: [member()] }
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-testid="settings-teams-scim-managed-badge-t1"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="settings-teams-toggle-t1"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    const panel = wrapper.find('#settings-teams-panel-t1')
+    expect(panel.find('[data-testid="settings-teams-scim-managed-hint"]').exists()).toBe(false)
+    expect(teamCard(wrapper).find('[data-testid="table-action-rename"]').attributes('disabled')).toBeUndefined()
+    expect(teamCard(wrapper).find('[data-testid="table-action-delete"]').attributes('disabled')).toBeUndefined()
+    expect(panel.find('[data-testid="settings-teams-add-member"]').attributes('disabled')).toBeUndefined()
+    const removeBtn = panel.findAll('button').find((b) => b.text().trim() === 'Remove')
+    expect(removeBtn!.attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
 })

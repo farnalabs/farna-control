@@ -276,8 +276,10 @@ class TestUserDeactivateAuthorization:
     def test_deactivate_removes_all_team_memberships(self, admin_rls_client: TestClient) -> None:
         membership_one = MagicMock()
         membership_one.id = uuid.uuid4()
+        membership_one.team_id = uuid.uuid4()
         membership_two = MagicMock()
         membership_two.id = uuid.uuid4()
+        membership_two.team_id = uuid.uuid4()
         fake_membership = MagicMock()
         fake_membership.role = "admin"
 
@@ -290,10 +292,18 @@ class TestUserDeactivateAuthorization:
                 "farna.api.routes.admin.get_membership_by_account_and_org",
                 AsyncMock(return_value=fake_membership),
             ),
+            patch(
+                "farna.api.routes.admin.get_membership_for_update",
+                AsyncMock(return_value=fake_membership),
+            ),
             patch("farna.api.routes.admin.assert_not_last_admin", AsyncMock()),
             patch(
                 "farna.api.routes.admin.list_team_memberships_for_account",
                 AsyncMock(return_value=[membership_one, membership_two]),
+            ),
+            patch(
+                "farna.api.routes.admin.scim_team_locks_for_account",
+                AsyncMock(return_value=({membership_one.team_id, membership_two.team_id}, set())),
             ),
             patch(
                 "farna.api.routes.admin.remove_team_member",
@@ -324,6 +334,10 @@ class TestUserDeactivateAuthorization:
                 "farna.api.routes.admin.get_membership_by_account_and_org",
                 AsyncMock(return_value=fake_membership),
             ),
+            patch(
+                "farna.api.routes.admin.get_membership_for_update",
+                AsyncMock(return_value=fake_membership),
+            ),
             patch("farna.api.routes.admin.assert_not_last_admin", AsyncMock()),
             patch("farna.api.routes.admin.list_team_memberships_for_account", AsyncMock(return_value=[])),
             patch("farna.api.routes.admin.remove_team_member", AsyncMock()),
@@ -348,7 +362,7 @@ class TestUserDeactivateAuthorization:
                 AsyncMock(return_value=_fake_offboarding_account(active=True)),
             ),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=fake_membership),
             ),
             patch("farna.core.audit_logger.append_audit_event", AsyncMock()),
@@ -393,7 +407,7 @@ class TestServiceAccountTargetRejectedOnUserAdminSurface:
                 AsyncMock(return_value=self._service_target()),
             ),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=membership),
             ),
             patch("farna.api.routes.admin.assert_not_last_admin", AsyncMock()),
@@ -413,6 +427,10 @@ class TestServiceAccountTargetRejectedOnUserAdminSurface:
                 "farna.api.routes.admin.get_membership_by_account_and_org",
                 AsyncMock(return_value=MagicMock()),
             ),
+            patch(
+                "farna.api.routes.admin.get_membership_for_update",
+                AsyncMock(return_value=MagicMock()),
+            ),
         ):
             resp = admin_rls_client.post(f"{self.URL}/{_OTHER_USER_ID}/deactivate")
 
@@ -426,7 +444,7 @@ class TestServiceAccountTargetRejectedOnUserAdminSurface:
                 AsyncMock(return_value=self._service_target()),
             ),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=MagicMock()),
             ),
         ):
@@ -443,6 +461,10 @@ class TestServiceAccountTargetRejectedOnUserAdminSurface:
             ),
             patch(
                 "farna.api.routes.admin.get_membership_by_account_and_org",
+                AsyncMock(return_value=MagicMock()),
+            ),
+            patch(
+                "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=MagicMock()),
             ),
         ):
@@ -480,6 +502,7 @@ class TestServiceAccountCrossOrgTargetIsNotFound:
         stack = ExitStack()
         stack.enter_context(patch("farna.api.routes.admin.get_account_by_id", AsyncMock(return_value=account)))
         stack.enter_context(patch("farna.api.routes.admin.get_membership_by_account_and_org", AsyncMock(return_value=None)))
+        stack.enter_context(patch("farna.api.routes.admin.get_membership_for_update", AsyncMock(return_value=None)))
         return stack
 
     def _assert_not_found_without_disclosure(self, resp: Any) -> None:
@@ -527,7 +550,7 @@ class TestUpdateUserDeactivationRevocation:
         stack = ExitStack()
         for ctx in (
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=_fake_membership(deactivated=deactivated)),
             ),
             patch("farna.api.routes.admin.assert_not_last_admin", AsyncMock()),
@@ -1400,6 +1423,10 @@ class TestAdminResetPasswordLifecycle:
                 "farna.api.routes.admin.get_membership_by_account_and_org",
                 new=AsyncMock(return_value=MagicMock()),
             ),
+            patch(
+                "farna.api.routes.admin.get_membership_for_update",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
             patch("farna.api.routes.admin.list_families_for_account", new=AsyncMock(return_value=[])),
             patch("farna.api.routes.admin.blacklist_family", new=AsyncMock()),
             patch("farna.api.routes.admin.append_audit_event", new=mock_audit),
@@ -1429,6 +1456,10 @@ class TestAdminResetPasswordLifecycle:
                 "farna.api.routes.admin.get_membership_by_account_and_org",
                 new=AsyncMock(return_value=MagicMock()),
             ),
+            patch(
+                "farna.api.routes.admin.get_membership_for_update",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
             patch("farna.api.routes.admin.list_families_for_account", new=AsyncMock(return_value=[])),
             patch("farna.api.routes.admin.blacklist_family", new=AsyncMock()),
             patch("farna.api.routes.admin.append_audit_event", side_effect=_boom),
@@ -1446,6 +1477,10 @@ class TestAdminResetPasswordLifecycle:
             patch("farna.api.routes.admin.get_account_by_id", new=AsyncMock(return_value=account)),
             patch(
                 "farna.api.routes.admin.get_membership_by_account_and_org",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
+            patch(
+                "farna.api.routes.admin.get_membership_for_update",
                 new=AsyncMock(return_value=MagicMock()),
             ),
             patch("farna.api.routes.admin.list_families_for_account", new=AsyncMock(return_value=[])),

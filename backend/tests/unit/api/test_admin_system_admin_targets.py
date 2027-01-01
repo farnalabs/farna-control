@@ -82,6 +82,7 @@ def test_org_admin_cannot_modify_system_admin(client: TestClient, method: str, p
         patch(f"{_MODULE}.assert_not_last_admin", new=AsyncMock()),
         patch(f"{_MODULE}.get_account_by_id", new=AsyncMock(return_value=account)),
         patch(f"{_MODULE}.get_membership_by_account_and_org", new=AsyncMock(return_value=MagicMock())),
+        patch(f"{_MODULE}.get_membership_for_update", new=AsyncMock(return_value=MagicMock())),
         patch(f"{_MODULE}._tombstone_org_membership", new=AsyncMock()) as tombstone,
         patch(f"{_MODULE}._set_org_membership_role", new=AsyncMock()) as set_role,
         patch(f"{_MODULE}._deactivate_target_membership", new=AsyncMock()) as deactivate,
@@ -111,6 +112,7 @@ def test_system_admin_route_call_may_modify_system_admin(client: TestClient) -> 
         patch(f"{_MODULE}.set_rls_org"),
         patch(f"{_MODULE}.get_account_by_id", new=AsyncMock(return_value=account)),
         patch(f"{_MODULE}.get_membership_by_account_and_org", new=AsyncMock(return_value=MagicMock())),
+        patch(f"{_MODULE}.get_membership_for_update", new=AsyncMock(return_value=MagicMock())),
         patch(f"{_MODULE}.list_families_for_account", new=AsyncMock(return_value=[])),
         patch(f"{_MODULE}.append_audit_event", new=AsyncMock()),
     ):
@@ -196,6 +198,7 @@ def test_reset_password_of_an_account_shared_with_another_org(client: TestClient
         patch(f"{_MODULE}.has_membership_outside_org", new=AsyncMock(return_value=True)),
         patch(f"{_MODULE}.get_account_by_id", new=AsyncMock(return_value=account)),
         patch(f"{_MODULE}.get_membership_by_account_and_org", new=AsyncMock(return_value=MagicMock())),
+        patch(f"{_MODULE}.get_membership_for_update", new=AsyncMock(return_value=MagicMock())),
         patch(f"{_MODULE}.list_families_for_account", new=AsyncMock(return_value=[])),
         patch(f"{_MODULE}.append_audit_event", new=AsyncMock()),
     ):

@@ -146,6 +146,7 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
         "db/crud/node_composite.py",
         "db/crud/node_observation.py",
         "db/crud/org_deletion.py",
+        "db/crud/org_membership.py",
         "db/crud/organisation.py",
         "db/crud/parameter_schema.py",
         "db/crud/parameter_set.py",
@@ -157,6 +158,7 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
         "db/crud/scim_oauth.py",
         "db/crud/snippet.py",
         "db/crud/sso_provider.py",
+        "db/crud/team.py",
         "db/crud/token_family.py",
         "db/crud/variant_group.py",
     }

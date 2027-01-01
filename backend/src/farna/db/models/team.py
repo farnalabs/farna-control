@@ -2,7 +2,7 @@ import uuid
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ForeignKey, Index, Numeric, String, Uuid, text
+from sqlalchemy import Boolean, ForeignKey, Index, Numeric, String, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
@@ -36,4 +36,6 @@ class Team(SoftDeleteMixin, OrgScoped):  # SoftDeleteMixin FIRST (house pattern)
     notification_endpoints: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False, default=list)
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB_COL, nullable=False, default=dict)
     daily_spend_limit: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    # SCIM has written this team (see farna.core.scim_managed).
+    scim_managed: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False, server_default=text("false"))
     scim_external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)

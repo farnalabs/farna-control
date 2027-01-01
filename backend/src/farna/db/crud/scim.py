@@ -76,8 +76,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.api_key import revoke_keys_for_deprovisioned_identity
 from farna.db.crud.base import apply_updates
-from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org, reactivate_membership
-from farna.db.crud.team import create_team, delete_team, get_team, update_team
+from farna.db.crud.org_membership import (
+    create_membership,
+    get_membership_by_account_and_org,
+    get_membership_for_update,
+    lock_memberships_for_account,
+    reactivate_membership,
+)
+from farna.db.crud.team import create_team, delete_team, get_team, get_team_for_update, update_team
 from farna.db.crud.team_membership import (
     add_team_member,
     get_membership_by_team_and_account,
@@ -87,6 +93,7 @@ from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
+from farna.db.rls import bootstrap_read
 from farna.scim.schema import UNASSIGNED_DISPLAY_NAME, attribute_is_unassigned, normalize_unassigned_markers
 
 _log = logging.getLogger(__name__)
@@ -281,6 +288,7 @@ async def scim_set_user_attributes(
         if field == "unassigned":
             value = normalize_unassigned_markers(value) or None
         setattr(membership, column, value)
+    membership.scim_managed = True
     await session.flush()
     # Populate the server-generated updated_at (onupdate) while the request
     # transaction is open so the response meta build never lazy-loads on an
@@ -471,7 +479,7 @@ async def scim_create_user(
         # reset its password.
         _refuse_if_break_glass(existing, "create")
         _refuse_if_system_admin(existing, "create")
-        membership = await get_membership_by_account_and_org(session, existing.id, org_id)
+        membership = await get_membership_for_update(session, existing.id, org_id)
         if membership is None:
             if scim_has_local_password(existing):
                 _refuse_protected(existing, "create")
@@ -491,6 +499,7 @@ async def scim_create_user(
         if not active:
             membership.deactivated_at = datetime.now(UTC)
         membership.scim_external_id = external_id
+        membership.scim_managed = True
         await session.flush()
         return existing
 
@@ -513,6 +522,7 @@ async def scim_create_user(
         role=org_role,
     )
     membership.scim_external_id = external_id
+    membership.scim_managed = True
     if not active:
         membership.deactivated_at = datetime.now(UTC)
     await session.flush()
@@ -543,7 +553,7 @@ async def scim_revive_user(
     """
     _refuse_if_break_glass(account, "create")
     _refuse_if_system_admin(account, "create")
-    membership = await get_membership_by_account_and_org(session, account.id, org_id)
+    membership = await get_membership_for_update(session, account.id, org_id)
     if membership is None:
         raise ValueError(f"SCIM revive for account {account.id} has no membership in organisation {org_id}")
     apply_updates(account, {"email": email, "display_name": display_name})
@@ -551,6 +561,7 @@ async def scim_revive_user(
     membership.deactivated_at = None if active else datetime.now(UTC)
     membership.scim_deleted_at = None
     membership.scim_external_id = external_id
+    membership.scim_managed = True
     await session.flush()
     await session.refresh(account)
     return account
@@ -588,14 +599,23 @@ async def scim_set_user_external_id(
     external_id: str | None,
 ) -> None:
     """Persist the membership-scoped SCIM externalId for a User resource."""
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == account_id,
-            OrgMembership.organisation_id == org_id,
-        )
-        .values(scim_external_id=external_id)
-    )
+    membership = await get_membership_for_update(session, account_id, org_id)
+    if membership is None:
+        return
+    membership.scim_external_id = external_id
+    membership.scim_managed = True
+    await session.flush()
+
+
+async def scim_mark_user_managed(session: AsyncSession, *, org_id: uuid.UUID, account_id: uuid.UUID) -> None:
+    """Record that SCIM manages this membership.
+
+    For writes that touch only the account row (a userName or displayName PATCH).
+    """
+    membership = await get_membership_for_update(session, account_id, org_id)
+    if membership is None:
+        return
+    membership.scim_managed = True
     await session.flush()
 
 
@@ -733,6 +753,9 @@ async def scim_update_user(
     _refuse_if_system_admin(account, "update")
     if active is False:
         raise ValueError("scim_update_user cannot deactivate a membership: deactivation must run through scim_deactivate_user (last-admin guard and credential revocation live there)")
+    membership = None
+    if org_role is not None or active is True:
+        membership = await get_membership_for_update(session, account.id, org_id)
     updates: dict[str, object] = {}
     if email is not None:
         updates["email"] = email
@@ -749,7 +772,6 @@ async def scim_update_user(
             .values(role=org_role)
         )
     if active is True:
-        membership = await get_membership_by_account_and_org(session, account.id, org_id)
         if membership is None:
             # Unreachable through the routes (scim_get_user guarantees a
             # membership) — fail loud rather than echo a false re-enable.
@@ -757,6 +779,7 @@ async def scim_update_user(
         if membership.deactivated_at is not None:
             await reactivate_membership(session, membership, membership.role)
         membership.scim_deleted_at = None
+        membership.scim_managed = True
     await session.flush()
     # Populate the server-generated columns (``updated_at`` is ``onupdate``)
     # while the transaction is open. Without this a backend that does not
@@ -765,6 +788,31 @@ async def scim_update_user(
     # AsyncSession (autobegin disabled) cannot service.
     await session.refresh(account)
     return account
+
+
+async def lock_scim_target_memberships(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+) -> list[OrgMembership]:
+    """Lock every target membership in ascending organisation-id order.
+
+    Routes call this before the last-admin advisory lock so the canonical lock
+    order is membership rows, then team rows, then advisory locks.
+    """
+    async with bootstrap_read(session):
+        return await lock_memberships_for_account(session, user_id)
+
+
+async def _lock_scim_target_memberships(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    org_id: uuid.UUID,
+) -> bool:
+    """Lock every target membership in organisation-id order and check *org_id*."""
+    memberships = await lock_scim_target_memberships(session, user_id=user_id)
+    return any(membership.organisation_id == org_id for membership in memberships)
 
 
 async def scim_deactivate_user(
@@ -798,6 +846,8 @@ async def scim_deactivate_user(
         return None
     _refuse_if_break_glass(account, "deactivate")
     _refuse_if_system_admin(account, "deactivate")
+    if not await _lock_scim_target_memberships(session, user_id=user_id, org_id=org_id):
+        return None
     await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
@@ -809,7 +859,7 @@ async def scim_deactivate_user(
             OrgMembership.account_id == user_id,
             OrgMembership.organisation_id == org_id,
         )
-        .values(scim_deleted_at=None)
+        .values(scim_deleted_at=None, scim_managed=True)
     )
     await session.refresh(account)
     return account
@@ -835,6 +885,8 @@ async def scim_delete_user_by_id(
         return False
     _refuse_if_break_glass(account, "delete")
     _refuse_if_system_admin(account, "delete")
+    if not await _lock_scim_target_memberships(session, user_id=user_id, org_id=org_id):
+        return False
     # KEYS-05: IdP DELETE is a deprovisioning event too; revoke keys explicitly
     # with the deprovisioning reason before the definer tombstones the account.
     await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)
@@ -848,7 +900,7 @@ async def scim_delete_user_by_id(
             OrgMembership.account_id == user_id,
             OrgMembership.organisation_id == org_id,
         )
-        .values(scim_deleted_at=func.current_timestamp())
+        .values(scim_deleted_at=func.current_timestamp(), scim_managed=True)
     )
     return True
 
@@ -930,10 +982,11 @@ async def scim_create_group(
     )
     if external_id is not None:
         team.scim_external_id = external_id
-        await session.flush()
-        # Populate the onupdate ``updated_at`` while the request transaction is
-        # open (the response build runs on an autobegin-disabled session).
-        await session.refresh(team)
+    team.scim_managed = True
+    await session.flush()
+    # Populate the onupdate ``updated_at`` while the request transaction is
+    # open (the response build runs on an autobegin-disabled session).
+    await session.refresh(team)
     return team
 
 
@@ -965,6 +1018,10 @@ async def scim_update_group(
         updates["scim_external_id"] = external_id
     if not updates:
         return team
+    locked = await get_team_for_update(session, team.id)
+    if locked is None:
+        return None
+    updates["scim_managed"] = True
     updated = await update_team(session, team.id, updates)
     if updated is not None:
         # Populate server-generated onupdate columns (e.g. updated_at) while the
@@ -974,7 +1031,20 @@ async def scim_update_group(
     return updated
 
 
+async def scim_mark_group_managed(session: AsyncSession, team: Team) -> None:
+    """Record that SCIM manages this team, e.g. after a members-only PATCH."""
+    locked = await get_team_for_update(session, team.id)
+    if locked is None:
+        return
+    locked.scim_managed = True
+    await session.flush()
+    await session.refresh(locked)
+
+
 async def scim_delete_group_by_id(session: AsyncSession, team_id: uuid.UUID) -> bool:
+    locked = await get_team_for_update(session, team_id)
+    if locked is None:
+        return False
     return await delete_team(session, team_id)
 
 
@@ -1042,6 +1112,7 @@ async def scim_add_group_member(
     and matches ``add_team_member``'s own default; no SCIM caller supplies a
     role (it is never taken from the IdP payload).
     """
+    await get_team_for_update(session, team_id)
     existing = await get_membership_by_team_and_account(session, team_id, user_id)
     if existing is not None:
         return existing
@@ -1051,6 +1122,7 @@ async def scim_add_group_member(
 
 
 async def scim_remove_group_member(session: AsyncSession, team_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    await get_team_for_update(session, team_id)
     membership = await get_membership_by_team_and_account(session, team_id, user_id)
     if membership is None:
         return False

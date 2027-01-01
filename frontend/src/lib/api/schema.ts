@@ -3102,8 +3102,10 @@ export interface paths {
          *     death): the timestamp is durable, the membership tombstone makes every
          *     live-role read return None (so any surviving credential dies immediately),
          *     and every live ``mk_`` key owned by the principal is bulk-revoked in the
-         *     same transaction. The human user surface refuses service targets, so the
-         *     membership tombstone can never be cleared behind this endpoint's back.
+         *     same transaction. Team memberships are removed except on teams whose
+         *     membership SCIM owns (preserved and counted in the audit payload). The human
+         *     user surface refuses service targets, so the membership tombstone can never
+         *     be cleared behind this endpoint's back.
          */
         post: operations["decommission_service_account_endpoint_api_v1_service_accounts__service_account_id__decommission_post"];
         delete?: never;
@@ -13467,6 +13469,11 @@ export interface components {
              * @default
              */
             updated_at: string;
+            /**
+             * Scim Managed
+             * @default false
+             */
+            scim_managed: boolean;
         };
         /** AdminTeamListResponse */
         AdminTeamListResponse: {
@@ -22286,6 +22293,11 @@ export interface components {
             is_active: boolean;
             /** Deactivated At */
             deactivated_at?: string | null;
+            /**
+             * Scim Managed
+             * @default false
+             */
+            scim_managed: boolean;
         };
         /** OrgMemberListResponse */
         OrgMemberListResponse: {
@@ -28707,6 +28719,11 @@ export interface components {
             account_id: string;
             /** Created At */
             created_at: string;
+            /**
+             * Scim Managed
+             * @default false
+             */
+            scim_managed: boolean;
         };
         /** TelemetryStatusResponse */
         TelemetryStatusResponse: {
@@ -29454,6 +29471,16 @@ export interface components {
             is_active: boolean;
             /** Is System Admin */
             is_system_admin: boolean;
+            /**
+             * Scim Managed
+             * @default false
+             */
+            scim_managed: boolean;
+            /**
+             * Scim Managed Anywhere
+             * @default false
+             */
+            scim_managed_anywhere: boolean;
             /** Auth Provider */
             auth_provider: string;
             /** Created At */

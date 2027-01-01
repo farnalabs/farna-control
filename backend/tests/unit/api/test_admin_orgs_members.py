@@ -24,6 +24,7 @@ from farna.db.models.api_key import OrgApiKey
 from farna.db.models.base import Base
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
+from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.models.token_family import TokenFamily
 
@@ -53,6 +54,7 @@ async def sqlite_session() -> AsyncGenerator[AsyncSession, None]:
         Organisation.__table__,
         Account.__table__,
         OrgMembership.__table__,
+        Team.__table__,
         TeamMembership.__table__,
         TokenFamily.__table__,
         OrgApiKey.__table__,

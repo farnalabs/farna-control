@@ -127,12 +127,14 @@ from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
     LastAdminLockoutUnavailableError,
+    acquire_last_admin_org_locks,
     assert_not_last_admin,
 )
 from farna.db.crud.org_membership import get_membership_by_account_and_org, list_memberships_for_org
 from farna.db.crud.scim import (
     ScimGroupRef,
     ScimUserAttributes,
+    lock_scim_target_memberships,
     scim_add_group_member,
     scim_create_group,
     scim_create_user,
@@ -149,6 +151,8 @@ from farna.db.crud.scim import (
     scim_list_groups,
     scim_list_users,
     scim_load_user_profile,
+    scim_mark_group_managed,
+    scim_mark_user_managed,
     scim_membership_is_deleted,
     scim_refresh_user_timestamps,
     scim_remove_group_member,
@@ -564,6 +568,11 @@ async def _deactivate_scim_user(
             status.HTTP_409_CONFLICT,
             _MSG_NO_ACTIVE_ADMIN_EXISTS,
         )
+    memberships = await lock_scim_target_memberships(session, user_id=user_id)
+    await acquire_last_admin_org_locks(
+        session,
+        [membership.organisation_id for membership in memberships if membership.deactivated_at is None],
+    )
     await assert_not_last_admin(
         session,
         org_id=org_id,
@@ -2240,6 +2249,7 @@ async def patch_user(
                 )
             else:
                 await session.flush()
+            await scim_mark_user_managed(session, org_id=principal.organisation_id, account_id=account.id)
             if outcome.external_id_changed:
                 await scim_set_user_external_id(
                     session,
@@ -2379,6 +2389,11 @@ async def delete_user(
                 deleted = True
             else:
                 _refuse_system_admin_mutation(request, account)
+                memberships = await lock_scim_target_memberships(session, user_id=user_id)
+                await acquire_last_admin_org_locks(
+                    session,
+                    [membership.organisation_id for membership in memberships if membership.deactivated_at is None],
+                )
                 await assert_not_last_admin(
                     session,
                     org_id=principal.organisation_id,
@@ -2955,7 +2970,9 @@ async def patch_group(
             )
             # A membership change advances the group's updated_at directly (the
             # membership rows are a separate table), so refresh the identity map
-            # before rendering meta.lastModified.
+            # before rendering meta.lastModified. Marking the group SCIM-managed
+            # flushes and refreshes before this explicit refresh as well.
+            await scim_mark_group_managed(session, group)
             await session.refresh(group)
             base_url = _get_base_url(settings)
             members = await _build_group_member_refs(session, group, base_url)

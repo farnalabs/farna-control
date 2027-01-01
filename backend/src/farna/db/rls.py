@@ -323,6 +323,30 @@ async def set_rls_org(session: AsyncSession | AsyncConnection, org_id: uuid.UUID
         session.info[_TENANT_KEY] = org_id
 
 
+async def clear_rls_org(session: AsyncSession) -> None:
+    """Clear the RLS / tenant scoping bound to *session* for this transaction.
+
+    Requires an active transaction — raises ``RuntimeError`` otherwise, exactly
+    like :func:`set_rls_org`, so callers cannot believe the scope was cleared
+    outside a BEGIN block.
+
+    Postgres: writes the empty string to ``app.organisation_id`` through the
+    same canonical :func:`_set_org_scope` statement ``set_rls_org`` issues, so
+    the org scope keeps exactly one definition and :func:`read_rls_org`
+    normalises the cleared GUC to ``None``.
+
+    Generic backend (SQLite, test-only): removes the tenant key from
+    ``session.info`` so the ``do_orm_execute`` tenant-filter listener stops
+    scoping queries.
+    """
+    dialect = await _ensure_active_transaction(session)
+
+    if dialect == "postgresql":
+        await _set_org_scope(session, "")
+    else:
+        session.info.pop(_TENANT_KEY, None)
+
+
 def _record_context_marker(session: AsyncSession, key: str, value: object) -> None:
     """Record an in-process RLS-context marker on ``session.info``, best-effort.
 

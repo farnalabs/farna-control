@@ -37,7 +37,7 @@ def _load_migration() -> ModuleType:
 
 
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0422_pipeline_edge_loop_fields"
+    assert assert_single_linear_head(script_directory()) == "0423_scim_managed_marker"
     assert not classify_file(_MIGRATION_PATH)
 
 

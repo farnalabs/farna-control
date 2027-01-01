@@ -13,8 +13,10 @@ import pytest
 from fastapi import HTTPException
 
 from farna.api.routes.admin import _extract_bg_pgcode, _raise_bg_pgcode
+from farna.db.crud import last_admin_guard
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
+    acquire_last_admin_org_locks,
     assert_not_last_admin,
 )
 from farna.db.repositories.locks import _str_to_lock_keys
@@ -145,6 +147,59 @@ class TestAssertNotLastAdminCounting:
         assert "is_break_glass" in count_sql
         assert "active" in count_sql
         assert "deactivated_at" in count_sql
+
+
+class TestAcquireLastAdminOrgLocks:
+    @pytest.mark.asyncio
+    async def test_acquires_unique_org_locks_in_ascending_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = type("PostgresSession", (), {})()
+        bind = type("Bind", (), {"dialect": type("Dialect", (), {"name": "postgresql"})()})()
+        session.get_bind = lambda: bind
+        acquired: list[uuid.UUID] = []
+
+        async def _acquire(_session: Any, org_id: uuid.UUID, *, deadline: float | None = None) -> None:
+            acquired.append(org_id)
+
+        monkeypatch.setattr(last_admin_guard, "_acquire_org_lock", _acquire)
+        high = uuid.UUID("00000000-0000-0000-0000-0000000000ff")
+        low = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+        await acquire_last_admin_org_locks(session, [high, low, high])
+
+        assert acquired == [low, high]
+
+    @pytest.mark.asyncio
+    async def test_passes_one_shared_deadline_to_every_org_lock(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = type("PostgresSession", (), {})()
+        bind = type("Bind", (), {"dialect": type("Dialect", (), {"name": "postgresql"})()})()
+        session.get_bind = lambda: bind
+        deadlines: list[float | None] = []
+
+        async def _acquire(_session: Any, org_id: uuid.UUID, *, deadline: float | None = None) -> None:
+            deadlines.append(deadline)
+
+        monkeypatch.setattr(last_admin_guard, "_acquire_org_lock", _acquire)
+        high = uuid.UUID("00000000-0000-0000-0000-0000000000ff")
+        low = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+        await acquire_last_admin_org_locks(session, [high, low])
+
+        assert len(deadlines) == 2
+        assert deadlines[0] == deadlines[1]
+        assert deadlines[0] is not None
+
+    @pytest.mark.asyncio
+    async def test_skips_advisory_locks_on_non_postgres(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = _FakeSession()
+        acquired: list[uuid.UUID] = []
+
+        async def _acquire(_session: Any, org_id: uuid.UUID, *, deadline: float | None = None) -> None:
+            acquired.append(org_id)
+
+        monkeypatch.setattr(last_admin_guard, "_acquire_org_lock", _acquire)
+        await acquire_last_admin_org_locks(session, [_ORG_ID])
+
+        assert not acquired
 
 
 class TestLockKeyParity:

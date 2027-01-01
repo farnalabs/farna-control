@@ -1552,6 +1552,7 @@ export default {
       "handler_ai_correction_with_human_review": "AI Correction + Review"
     },
     "AdminSystemOrgsView": {
+      "member_scim_managed": "Managed by SCIM",
       "system_admin_organisations": "System Admin — Organizations",
       "subtitle": "Create, rename and delete organizations, and manage who belongs to each one.",
       "create_organisation": "Create Organization",
@@ -5167,6 +5168,9 @@ export default {
       "user_reactivated": "User {email} reactivated",
       "role_changed_to": "Role changed to {role} for {email}",
       "system_admin_badge": "System admin",
+      "scim_managed_badge": "Managed by SCIM",
+      "scim_managed_hint": "Status, name, email and membership are changed in your identity provider. The role can be changed here.",
+      "scim_managed_banner": "Some users are managed by SCIM: their status, name, email and membership are changed in your identity provider. Password reset is unavailable for SCIM-managed accounts. The role can still be changed here.",
       "grant_system_admin": "Grant system admin",
       "revoke_system_admin": "Revoke system admin",
       "grant_system_admin_title": "Grant system admin?",
@@ -5226,6 +5230,8 @@ export default {
       "not_found": "This invitation link is not valid. Ask your administrator for a fresh link."
     },
     "SettingsTeamsView": {
+      "scim_managed_badge": "Managed by SCIM",
+      "scim_managed_hint": "Rename, delete and change members in your identity provider. Team roles can be changed here.",
       "page_title": "Teams",
       "page_subtitle": "Group people into teams so pipelines and connectors are shared with the right people.",
       "create_team": "Create Team",

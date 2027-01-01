@@ -4658,6 +4658,14 @@ elements:
       - testid: admin-users-add-user
         type: button
         dynamic_testid: false
+      - testid: admin-users-scim-managed-badge
+        type: element
+        dynamic_testid: false
+        description: Badge on a user whose status and identity are managed by SCIM
+      - testid: admin-users-scim-managed-hint
+        type: element
+        dynamic_testid: false
+        description: Visible hint above the users table explaining SCIM-managed accounts
       - testid: admin-users-system-admin-badge
         type: element
         dynamic_testid: false
@@ -9561,6 +9569,10 @@ elements:
       - testid: settings-teams-add-member-cancel
         type: button
         dynamic_testid: false
+      - testid: settings-teams-scim-managed-hint
+        type: element
+        dynamic_testid: false
+        description: Note explaining which changes to a SCIM-managed team are made in the identity provider
       - testid: settings-teams-add-member
         type: button
         dynamic_testid: false
@@ -11666,6 +11678,7 @@ features:
             - "[x] Conformance is tracked against docs/scim/conformance-matrix.yaml: the implemented RFC 7643 schema/discovery/meta and RFC 7644 auth/pagination/create/read/replace/patch/delete/errors/media-type rows, plus front-door routing and the native single-port behaviour, are exercised by named tests"
             - "[x] Supported-subset gaps closed (FAR-3554): emails.value filters every stored SCIM email value (falling back to the account userName only when no list is stored and matching nothing when unassigned); manager.$ref is echoed as the manager User resource URI and accepted on write; mixed-case write attribute keys are persisted and rendered in canonical attribute-name case while values keep their case; and the native single-port SPA fallback excludes the /scim path space so an unmatched /scim path is a 404 rather than index.html whether SCIM is enabled or disabled"
             - "[x] Rejected writes are visible (FAR-3656): an authenticated POST/PUT/PATCH/DELETE on a SCIM User or Group answered with an error is recorded outside the rolled-back request (identifiers, status, scimType and truncated detail only; coalesced per target and method and capped per organisation), raises one admin notification while any warning is open, and is listed on /admin/users until an org admin acknowledges it (one at a time or all shown, with checked warnings viewable); throttling and unavailability become one organisation-wide warning; an empty list is not proof of sync; a later successful request never clears it (backend/src/farna/api/scim/rejected_writes.py, backend/src/farna/api/routes/admin_scim_sync.py, backend/tests/unit/scim/test_scim_rejected_writes.py, frontend/src/components/ScimRejectedWritesPanel.vue)"
+            - "[x] SCIM-managed records are locked against hand edits (FAR-3646): SCIM marks an organisation membership or team when it writes it, and while SCIM operates for the organisation (enabled, token configured, the configured target organisation and a plan that includes scim) a SCIM-managed membership cannot be deactivated or reactivated by hand (a changed is_active, deactivate, reactivate, re-invite, and the system-admin member remove and restore routes are refused 409 with a scim_managed detail), SSO sign-in and invitation acceptance cannot reactivate a deactivated SCIM-managed membership, and a SCIM-managed team cannot be renamed, deleted or have members added or removed by hand (409 scim_managed) nor receive SSO group-mapped members; the organisation role, a team description and its members' team roles stay editable; the lock lifts when SCIM is not operating (disabled, token removed, another target organisation or a plan without scim) while the stored marker is kept, and system-admin and break-glass accounts are never locked; reads report scim_managed only while the lock applies and the admin UI badges SCIM-managed users, teams and system-admin org members and disables those hand-edit controls (backend/src/farna/core/scim_managed.py, backend/tests/unit/scim/test_scim_managed_lock.py, frontend/src/views/AdminUsersView.vue, frontend/src/views/SettingsTeamsView.vue, frontend/src/components/admin/orgs/OrgMembersPanel.vue, frontend/src/__tests__/AdminUsersView.spec.ts, frontend/src/__tests__/SettingsTeamsView.spec.ts, frontend/src/__tests__/AdminSystemOrgsView.spec.ts)"
             - "[ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239); the record/replay fixture harness exists but no live IdP conformance run has been executed, and passing those runs is required before SCIM is offered"
             - "[x] Report-only directory membership check (FAR-3735): an admin connects a read-only Okta or Entra directory credential which is write-only and stored encrypted, links teams explicitly to directory groups (no name matching), and runs an on-demand check that compares linked team membership with directory group members and lists findings without changing any team, membership or account; the panel hides itself when not entitled, and the check is not verified against real tenants (backend/src/farna/api/routes/admin_directory_check.py, backend/src/farna/core/directory_check/compare.py, frontend/src/components/DirectoryCheckPanel.vue, frontend/src/__tests__/DirectoryCheckPanel.spec.ts)"
         deferrals:

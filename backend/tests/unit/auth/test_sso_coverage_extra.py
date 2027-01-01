@@ -523,6 +523,7 @@ async def test_callback_applies_group_mappings() -> None:
             code_verifier="test-verifier",
         )
         mock_apply.assert_awaited_once()
+        assert mock_apply.await_args.kwargs["settings"] is settings
 
 
 # ---------------------------------------------------------------------------
@@ -767,6 +768,7 @@ async def test_saml_process_response_applies_group_mappings() -> None:
     ):
         await saml_process_response("<resp>", settings, None, session)
         mock_apply.assert_awaited_once()
+        assert mock_apply.await_args.kwargs["settings"] is settings
 
 
 # ---------------------------------------------------------------------------

@@ -13,6 +13,14 @@
       </template>
     </PageHeader>
 
+    <p
+      v-if="hasScimManagedUsers"
+      class="mb-4 text-sm text-muted-foreground"
+      data-testid="admin-users-scim-managed-hint"
+    >
+      {{ $t('views.AdminUsersView.scim_managed_banner') }}
+    </p>
+
     <div class="mb-4 flex items-center">
       <Checkbox
         :model-value="showDeactivated"
@@ -77,6 +85,14 @@
                       data-testid="admin-users-system-admin-badge"
                     >
                       {{ $t('views.AdminUsersView.system_admin_badge') }}
+                    </span>
+                    <span
+                      v-if="u.scim_managed || u.scim_managed_anywhere"
+                      class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                      :title="$t('views.AdminUsersView.scim_managed_hint')"
+                      data-testid="admin-users-scim-managed-badge"
+                    >
+                      {{ $t('views.AdminUsersView.scim_managed_badge') }}
                     </span>
                   </div>
                   <span class="block text-xs text-muted-foreground">{{ u.email }}</span>
@@ -453,6 +469,8 @@ interface UserItem {
   org_role: string
   is_active: boolean
   is_system_admin: boolean
+  scim_managed?: boolean
+  scim_managed_anywhere?: boolean
   auth_provider: string
   created_at: string
   last_login: string | null
@@ -489,6 +507,12 @@ function onToggleShowDeactivated(checked: boolean) {
 
 const users = computed(() => usersResp.value?.items ?? [])
 const total = computed(() => usersResp.value?.total ?? 0)
+// The list endpoint reports scim_managed_anywhere when the account is
+// SCIM-managed in the enforced target org, even if not managed in the
+// caller's org. Either flag earns the badge and the visible hint.
+const hasScimManagedUsers = computed(() =>
+  users.value.some(u => u.scim_managed || u.scim_managed_anywhere)
+)
 
 // ── Pending invitations ──────────────────────────────────────
 
@@ -772,14 +796,17 @@ function rowActions(u: UserItem) {
     key: 'reset-password',
     label: t('views.AdminUsersView.reset_password'),
     onClick: () => resetPassword(u),
-    disabled: actionLoading.value[u.id],
+    // The backend returns 409 when the account is SCIM-managed in the enforced
+    // target org, so disable for the anywhere flag too. Deactivate/reactivate
+    // stay governed by current-org/caller-admin-org rules (u.scim_managed only).
+    disabled: u.scim_managed || u.scim_managed_anywhere || actionLoading.value[u.id],
   })
   if (u.is_active) {
     actions.push({
       key: 'deactivate',
       label: t('views.AdminUsersView.deactivate'),
       onClick: () => deactivate(u),
-      disabled: actionLoading.value[u.id],
+      disabled: u.scim_managed || actionLoading.value[u.id],
       danger: true,
     })
   } else {
@@ -787,7 +814,7 @@ function rowActions(u: UserItem) {
       key: 'reactivate',
       label: t('views.AdminUsersView.reactivate'),
       onClick: () => reactivate(u),
-      disabled: actionLoading.value[u.id],
+      disabled: u.scim_managed || actionLoading.value[u.id],
     })
   }
   return actions

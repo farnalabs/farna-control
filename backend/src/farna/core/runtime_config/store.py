@@ -82,6 +82,7 @@ _KEY_CONFIG: dict[str, _KeyConfig] = {
         consumers=(
             "farna.auth.scim_auth:get_scim_principal",
             "farna.api.middleware.rate_limiter:ScimRateLimitMiddleware._presented_token_is_valid",
+            "farna.core.scim_managed:scim_enforced_for_org",
         ),
     ),
     "FARNA_CONTROL_SAML_SP_X509_CERT": _KeyConfig(default="", boot_reason=_REASON_STARTUP),

@@ -162,7 +162,7 @@ async def test_crud_refuses_to_adopt_a_local_password_non_member() -> None:
     account = _account(password_hash="hash")
     with (
         patch.object(scim_crud, "get_account_by_email", new=AsyncMock(return_value=account)),
-        patch.object(scim_crud, "get_membership_by_account_and_org", new=AsyncMock(return_value=None)),
+        patch.object(scim_crud, "get_membership_for_update", new=AsyncMock(return_value=None)),
         patch.object(scim_crud, "create_membership", new=AsyncMock()) as create_membership,
         pytest.raises(scim_crud.ScimProtectedAccountError),
     ):
@@ -175,7 +175,7 @@ async def test_crud_still_adopts_a_passwordless_non_member() -> None:
     account = _account()
     with (
         patch.object(scim_crud, "get_account_by_email", new=AsyncMock(return_value=account)),
-        patch.object(scim_crud, "get_membership_by_account_and_org", new=AsyncMock(return_value=None)),
+        patch.object(scim_crud, "get_membership_for_update", new=AsyncMock(return_value=None)),
         patch.object(scim_crud, "create_membership", new=AsyncMock()) as create_membership,
     ):
         result = await scim_crud.scim_create_user(AsyncMock(), org_id=ORG_ID, email="a@example.com", display_name="A")

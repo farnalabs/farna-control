@@ -66,6 +66,7 @@ from farna.core.rate_limiter import (
     AuthRateLimiter,
     auth_ratelimit_unavailable,
 )
+from farna.core.scim_managed import account_is_scim_managed_anywhere, user_is_scim_locked
 from farna.db.crud.account import (
     create_account,
     get_account_by_email,
@@ -1193,6 +1194,9 @@ async def _resolve_invite_account(
             _log.warning("auth.accept_invite.system_admin_refused", extra={"account_id": str(account.id)})
             await _reject_invitation(limiter, ip)
         # (c) adopt the passwordless account: the caller is signed in as it
+        if await account_is_scim_managed_anywhere(session, get_settings(), account):
+            _log.warning("auth.accept_invite.scim_managed_refused", extra={"account_id": str(account.id)})
+            await _reject_invitation(limiter, ip)
         account.password_hash = await _strong_password_hash(password, limiter, ip)
     else:
         # (d) leave an existing local password untouched — the UI
@@ -1223,6 +1227,7 @@ async def _ensure_invite_membership(
         session,
         account.id,
         invitation.organisation_id,
+        for_update=True,
     )
     if membership is None:
         await create_membership(
@@ -1234,6 +1239,16 @@ async def _ensure_invite_membership(
     elif membership.deactivated_at is not None:
         if getattr(account, "is_system_admin", False) is True:
             _log.warning("auth.accept_invite.system_admin_refused", extra={"account_id": str(account.id)})
+            await _reject_invitation(limiter, ip)
+        # an outstanding invitation must not undo a SCIM deactivation.
+        if await user_is_scim_locked(
+            session,
+            get_settings(),
+            org_id=invitation.organisation_id,
+            account=account,
+            membership=membership,
+        ):
+            _log.warning("auth.accept_invite.scim_managed_refused", extra={"account_id": str(account.id)})
             await _reject_invitation(limiter, ip)
         await reactivate_membership(session, membership, invitation.org_role)
 

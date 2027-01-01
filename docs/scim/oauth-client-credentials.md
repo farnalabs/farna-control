@@ -50,6 +50,14 @@ secret, and do so before the minter is reactivated.
 The static `FARNA_CONTROL_SCIM_TOKEN` is controlled by whoever can set the
 server's environment and is not affected.
 
+The same live-client rule controls the SCIM-managed hand-edit locks and the
+`scim_managed` flags. In an OAuth-only install (no static token), SCIM is
+operating while the target organisation has at least one non-revoked client
+whose minter is currently authorised as above. Revoking the last live client,
+or removing its minter's system-admin or admin-membership authority, lifts the
+locks and clears the flags while keeping the stored `scim_managed` markers;
+the locks return when a live authorised client exists again.
+
 ## Create a client
 
 As a system administrator, open the SSO settings page and use **SCIM provisioning

@@ -1732,6 +1732,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_rename_org_api_v1_admin_orgs__org_id__patch",
     },
     {
+        # FAR-3646 changed ``admin_create_org_user`` to refuse adopting a
+        # SCIM-managed account from another org. A live call needs a system-admin
+        # principal plus an existing target org and creates a row, so pin its
+        # 201 ``CreateOrgUserResponse`` wire shape deterministically.
+        "path": "/api/v1/admin/orgs/{org_id}/users",
+        "method": "post",
+        "operation_id": "admin_create_org_user_api_v1_admin_orgs__org_id__users_post",
+    },
+    {
         "path": "/api/v1/admin/orgs/{org_id}/members",
         "method": "get",
         "operation_id": "admin_list_org_members_api_v1_admin_orgs__org_id__members_get",
@@ -2099,6 +2108,51 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/judge-backends/{backend_id}/activate",
         "method": "post",
         "operation_id": "activate_judge_backend_endpoint_api_v1_judge_backends__backend_id__activate_post",
+    },
+    {
+        # FAR-3646 flagged SCIM-managed teams on the team read/write handlers.
+        # The wire shape (including the new ``scim_managed`` key) is pinned
+        # deterministically against ``TeamListResponse``.
+        "path": "/api/v1/teams",
+        "method": "get",
+        "operation_id": "list_teams_endpoint_api_v1_teams_get",
+    },
+    {
+        # Same FAR-3646 surface; the read's wire shape is pinned against
+        # ``TeamResponse``.
+        "path": "/api/v1/teams/{team_id}",
+        "method": "get",
+        "operation_id": "get_team_endpoint_api_v1_teams__team_id__get",
+    },
+    {
+        # Same FAR-3646 surface; the update's wire shape is pinned against
+        # ``TeamResponse``.
+        "path": "/api/v1/teams/{team_id}",
+        "method": "patch",
+        "operation_id": "update_team_endpoint_api_v1_teams__team_id__patch",
+    },
+    {
+        # FAR-3646 moved the response snapshot ahead of the best-effort audit
+        # write on the team create handler; pinned against ``TeamResponse``.
+        "path": "/api/v1/teams",
+        "method": "post",
+        "operation_id": "create_team_endpoint_api_v1_teams_post",
+        "status": "201",
+    },
+    {
+        # Same FAR-3646 sweep on the add-member handler; pinned against
+        # ``MembershipResponse``.
+        "path": "/api/v1/teams/{team_id}/members",
+        "method": "post",
+        "operation_id": "add_member_endpoint_api_v1_teams__team_id__members_post",
+        "status": "201",
+    },
+    {
+        # Same FAR-3646 sweep on the member role change handler; pinned against
+        # ``MembershipResponse``.
+        "path": "/api/v1/teams/{team_id}/members/{membership_id}",
+        "method": "patch",
+        "operation_id": "change_member_role_endpoint_api_v1_teams__team_id__members__membership_id__patch",
     },
     # FAR-3679 definition workspace containment: the four definition families
     # whose create/list handlers gained workspace_id, pinned deterministically.
@@ -4532,6 +4586,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "role": "runner",
                 "is_active": True,
                 "deactivated_at": None,
+                "scim_managed": False,
             }
         ],
         "total": 1,
@@ -4545,6 +4600,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "role": "operator",
         "is_active": True,
         "deactivated_at": None,
+        "scim_managed": False,
     },
     "/api/v1/admin/orgs/{org_id}/members/{account_id}/restore": {
         "account_id": "00000000-0000-0000-0000-000000000002",
@@ -4553,6 +4609,15 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "role": "runner",
         "is_active": True,
         "deactivated_at": None,
+        "scim_managed": False,
+    },
+    "/api/v1/admin/orgs/{org_id}/users": {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "email": "created@example.com",
+        "display_name": "Contract Org User",
+        "org_role": "runner",
+        "auth_provider": "local",
+        "created_at": "2026-01-02T03:04:05Z",
     },
     # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
     # ``AgentResponse``. Every required wire key is present; optional fields
@@ -4731,13 +4796,59 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/runs/purge": {"purged_count": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}/reassign-all": {"reassigned": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/invite": {"id": "", "invite_url": "", "expires_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/{user_id}/reset-password": {"temporary_password": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": ""},
+    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},
     "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
+    # FAR-3646 added ``scim_managed`` to the team read/update responses.
+    "/api/v1/teams": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000b1",
+                "name": "Platform",
+                "description": "Owns CI",
+                "account_id": "00000000-0000-0000-0000-0000000000b2",
+                "created_at": "2026-01-02T03:04:05Z",
+                "scim_managed": True,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/teams/{team_id}": {
+        "id": "00000000-0000-0000-0000-0000000000b1",
+        "name": "Platform",
+        "description": "Owns CI",
+        "account_id": "00000000-0000-0000-0000-0000000000b2",
+        "created_at": "2026-01-02T03:04:05Z",
+        "scim_managed": True,
+    },
+    "post /api/v1/teams": {
+        "id": "00000000-0000-0000-0000-0000000000b1",
+        "name": "Platform",
+        "description": "Owns CI",
+        "account_id": "00000000-0000-0000-0000-0000000000b2",
+        "created_at": "2026-01-02T03:04:05Z",
+        "scim_managed": False,
+    },
+    "/api/v1/teams/{team_id}/members": {
+        "id": "00000000-0000-0000-0000-0000000000b3",
+        "team_id": "00000000-0000-0000-0000-0000000000b1",
+        "user_id": "00000000-0000-0000-0000-0000000000b2",
+        "role": "viewer",
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/teams/{team_id}/members/{membership_id}": {
+        "id": "00000000-0000-0000-0000-0000000000b3",
+        "team_id": "00000000-0000-0000-0000-0000000000b1",
+        "user_id": "00000000-0000-0000-0000-0000000000b2",
+        "role": "operator",
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},  # FAR-3177 admin round-trip
     # FAR-3177 service-account lifecycle round-trip payloads (required keys +
     # types, validated against both the OpenAPI schema and the generated
     # frontend type). The list read shares its path with the create POST, so
@@ -8257,6 +8368,28 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "judge_backend",
     },
+    {
+        # FAR-3646 locked SCIM-managed teams against hand deletes. The handler
+        # answers 204 with no body, so it is a shaped ``empty`` case. The live
+        # case seeds the team through the same real admin API first.
+        "path": "/api/v1/teams/{team_id}",
+        "request_path": "/api/v1/teams/{team_id}",
+        "method": "delete",
+        "operation_id": "delete_team_endpoint_api_v1_teams__team_id__delete",
+        "response_shape": "empty",
+        "seed": "admin_team",
+    },
+    {
+        # FAR-3646 locked SCIM-managed team member removal. The handler answers
+        # 204 with no body, so it is a shaped ``empty`` case; the live case
+        # seeds a team and a membership through the same real API first.
+        "path": "/api/v1/teams/{team_id}/members/{membership_id}",
+        "request_path": "/api/v1/teams/{team_id}/members/{membership_id}",
+        "method": "delete",
+        "operation_id": "remove_member_endpoint_api_v1_teams__team_id__members__membership_id__delete",
+        "response_shape": "empty",
+        "seed": "team_member",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -8928,6 +9061,20 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/admin/orgs/{{org_id}}/users -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{org_id}", str(org_id)).replace("{account_id}", seeded.json()["id"])
+    elif sample.get("seed") == "team_member":
+        seeded_team = await integration_client.post(
+            "/api/v1/teams",
+            json={"name": f"contract-team-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_team.status_code == 201, f"seed POST /api/v1/teams -> {seeded_team.status_code}: {seeded_team.text}"
+        seeded_member = await integration_client.post(
+            f"/api/v1/teams/{seeded_team.json()['id']}/members",
+            json={"user_id": str(account_id), "role": "viewer"},
+            headers=headers,
+        )
+        assert seeded_member.status_code == 201, f"seed POST /api/v1/teams/{{team_id}}/members -> {seeded_member.status_code}: {seeded_member.text}"
+        url = url.replace("{team_id}", seeded_team.json()["id"]).replace("{membership_id}", seeded_member.json()["id"])
     elif sample.get("seed") == "snippet":
         seeded = await integration_client.post(
             "/api/v1/snippets",

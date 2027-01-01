@@ -25,6 +25,7 @@ from farna.auth.saml_handler import ModuloSamlAuth, SamlAuthError
 from farna.auth.secret_storage import decode_stored_secret
 from farna.core.feature_flags import resolve_sso_unrestricted_provisioning
 from farna.core.runtime_config.key_bridge import get_public_url
+from farna.core.scim_managed import team_is_scim_locked, user_is_scim_locked
 from farna.core.ssrf import (
     SsoMetadataFetchError,
     derive_oidc_allowed_hosts,
@@ -44,6 +45,7 @@ from farna.db.crud.org_membership import (
 )
 from farna.db.crud.organisation import count_organisations
 from farna.db.crud.sso_provider import get_enabled_saml_provider, get_provider_by_provider_id
+from farna.db.crud.team import get_team_for_update
 from farna.db.crud.team_membership import add_team_member, get_membership_by_team_and_account, update_member_role
 from farna.db.crud.token_family import create_family
 from farna.db.models.account import Account
@@ -51,7 +53,7 @@ from farna.db.models.invitation import Invitation
 from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
 from farna.db.models.sso_provider import SsoProvider, db_provider_key
 from farna.db.rls import set_rls_org
-from farna.settings import Settings
+from farna.settings import Settings, get_settings
 
 _log = logging.getLogger(__name__)
 
@@ -469,6 +471,10 @@ class SsoPrivilegedLinkDeniedError(SsoLinkDeniedError):
     """
 
 
+class SsoScimManagedDeniedError(SsoLinkDeniedError):
+    """Refuse to reactivate a membership the identity provider deactivated."""
+
+
 def _sso_verified_domain(email: str) -> str | None:
     """Return the lowercased domain part of ``email`` (after the LAST ``@``)."""
     if "@" not in email:
@@ -745,12 +751,15 @@ async def _provision_membership(
     one.
     """
     account = await _upsert_sso_identity(session, settings, email, display_name, identity, org_id)
-    existing = await get_membership_by_account_and_org(session, account.id, org_id)
+    existing = await get_membership_by_account_and_org(session, account.id, org_id, for_update=True)
     if existing is not None and existing.deactivated_at is None:
         return account, existing.role, False
     if existing is not None and (account.is_system_admin or account.is_break_glass):
         _log.warning("sso.privileged_reactivation_denied", extra={"account_id": str(account.id), "organisation_id": str(org_id)})
         raise SsoPrivilegedLinkDeniedError(org_id=org_id, account_id=account.id)
+    if existing is not None and await user_is_scim_locked(session, settings, org_id=org_id, account=account, membership=existing):
+        _log.warning("sso.scim_managed_reactivation_denied", extra={"account_id": str(account.id), "organisation_id": str(org_id)})
+        raise SsoScimManagedDeniedError(org_id=org_id, account_id=account.id)
 
     if invitation is not None:
         role = invitation.org_role
@@ -772,14 +781,11 @@ async def _provision_membership(
 # ---------------------------------------------------------------------------
 
 
-async def apply_group_mappings(
-    session: AsyncSession,
-    account: Account,
-    org_id: uuid.UUID,
+def _match_group_mappings(
     idp_groups: list[str],
     group_mappings: list[dict[str, str]],
-) -> None:
-    """Apply SSO group-to-team mappings for a JIT-provisioned account."""
+) -> list[tuple[uuid.UUID, str]]:
+    matched: list[tuple[uuid.UUID, str]] = []
     for mapping in group_mappings:
         if not isinstance(mapping, dict):
             _log.warning("sso.non_dict_mapping", extra={"mapping_type": type(mapping).__name__})
@@ -792,20 +798,52 @@ async def apply_group_mappings(
         except (ValueError, KeyError) as exc:
             _log.warning("sso.invalid_team_mapping", extra={"error": str(exc)})
             continue
-        team_role = mapping.get("team_role", "viewer")
+        matched.append((team_id, mapping.get("team_role", "viewer")))
+    return matched
 
-        existing = await get_membership_by_team_and_account(session, team_id, account.id)
-        if existing is not None:
-            if existing.role != team_role:
-                await update_member_role(session, existing.id, team_role)
-        else:
-            await add_team_member(
-                session,
-                org_id=org_id,
-                team_id=team_id,
-                account_id=account.id,
-                role=team_role,
-            )
+
+async def _apply_group_mapping(
+    session: AsyncSession,
+    account: Account,
+    org_id: uuid.UUID,
+    team_id: uuid.UUID,
+    team_role: str,
+    settings: Settings,
+) -> None:
+    # SCIM owns a SCIM team's membership; a group mapping never adds to it.
+    existing = await get_membership_by_team_and_account(session, team_id, account.id)
+    if existing is None:
+        team = await get_team_for_update(session, team_id)
+        if team is not None and await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+            _log.warning("sso.scim_managed_team_mapping_skipped", extra={"team_id": str(team_id)})
+            return
+    if existing is not None:
+        if existing.role != team_role:
+            await update_member_role(session, existing.id, team_role)
+        return
+    await add_team_member(
+        session,
+        org_id=org_id,
+        team_id=team_id,
+        account_id=account.id,
+        role=team_role,
+    )
+
+
+async def apply_group_mappings(
+    session: AsyncSession,
+    account: Account,
+    org_id: uuid.UUID,
+    idp_groups: list[str],
+    group_mappings: list[dict[str, str]],
+    *,
+    settings: Settings | None = None,
+) -> None:
+    """Apply SSO group-to-team mappings for a JIT-provisioned account."""
+    resolved_settings = settings or get_settings()
+    matched = _match_group_mappings(idp_groups, group_mappings)
+    for team_id, team_role in sorted(matched, key=lambda item: item[0]):
+        await _apply_group_mapping(session, account, org_id, team_id, team_role, resolved_settings)
 
 
 async def _lookup_provider_by_client_id(session: AsyncSession, client_id: str, org_id: uuid.UUID) -> SsoProvider | None:
@@ -1206,6 +1244,7 @@ async def _apply_oidc_group_mappings(
     account: Account,
     org_id: uuid.UUID,
     client_id: str,
+    settings: Settings,
 ) -> None:
     """Apply IdP group-to-team mappings for the provisioned account, when configured."""
     raw_groups = claims.get("groups", [])
@@ -1216,7 +1255,14 @@ async def _apply_oidc_group_mappings(
         return
     db_provider_for_groups = await _lookup_provider_by_client_id(app_session, client_id, org_id)
     if db_provider_for_groups is not None and db_provider_for_groups.group_mappings:
-        await apply_group_mappings(app_session, account, org_id, idp_groups, db_provider_for_groups.group_mappings)
+        await apply_group_mappings(
+            app_session,
+            account,
+            org_id,
+            idp_groups,
+            db_provider_for_groups.group_mappings,
+            settings=settings,
+        )
 
 
 async def oidc_process_callback(
@@ -1262,7 +1308,7 @@ async def oidc_process_callback(
 
     default_org_id = await _scope_app_session_org(app_session, db_provider)
     account, org_id, org_role = await _oidc_jit_provision(app_session, settings, email, name, sso_subject, default_org_id, db_provider, claims, provider_id)
-    await _apply_oidc_group_mappings(app_session, claims, account, org_id, client_id)
+    await _apply_oidc_group_mappings(app_session, claims, account, org_id, client_id, settings)
 
     return await issue_sso_tokens(account, org_id, org_role, app_session, settings)
 
@@ -1723,13 +1769,21 @@ async def _apply_saml_group_mappings(
     account: Account,
     org_id: uuid.UUID,
     idp_entity_id: str,
+    settings: Settings,
 ) -> None:
     """Apply SAML group-to-team mappings for the provisioned account, when configured."""
     if not saml_groups:
         return
     db_provider = await _lookup_provider_by_entity_id(app_session, idp_entity_id, org_id)
     if db_provider is not None and db_provider.group_mappings:
-        await apply_group_mappings(app_session, account, org_id, saml_groups, db_provider.group_mappings)
+        await apply_group_mappings(
+            app_session,
+            account,
+            org_id,
+            saml_groups,
+            db_provider.group_mappings,
+            settings=settings,
+        )
 
 
 async def _saml_jit_provision(
@@ -1826,7 +1880,7 @@ async def saml_process_response(
 
     default_org_id = await _scope_app_session_org(app_session, db_saml)
     account, org_id, org_role = await _saml_jit_provision(app_session, settings, email, display_name, sso_subject, default_org_id, db_saml)
-    await _apply_saml_group_mappings(app_session, _saml_groups(attrs), account, org_id, idp_entity_id)
+    await _apply_saml_group_mappings(app_session, _saml_groups(attrs), account, org_id, idp_entity_id, settings)
     return await _issue_saml_tokens(account, org_id, org_role, app_session, settings)
 
 

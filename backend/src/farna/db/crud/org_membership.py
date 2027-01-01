@@ -17,14 +17,49 @@ from farna.db.models.token_family import TokenFamily
 from farna.db.rls import bootstrap_read
 
 
-async def get_membership_by_account_and_org(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> OrgMembership | None:
-    result = await session.execute(
-        select(OrgMembership).where(
-            OrgMembership.account_id == account_id,
-            OrgMembership.organisation_id == org_id,
-        )
+async def get_membership_by_account_and_org(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+    org_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> OrgMembership | None:
+    statement = select(OrgMembership).where(
+        OrgMembership.account_id == account_id,
+        OrgMembership.organisation_id == org_id,
     )
+    if for_update:
+        statement = statement.with_for_update().execution_options(populate_existing=True)
+    result = await session.execute(statement)
     return result.scalar_one_or_none()
+
+
+async def get_membership_for_update(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> OrgMembership | None:
+    """Load an org membership while holding its row lock for the current transaction."""
+    return await get_membership_by_account_and_org(session, account_id, org_id, for_update=True)
+
+
+async def lock_memberships_for_account(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+    *,
+    organisation_ids: set[uuid.UUID] | None = None,
+) -> list[OrgMembership]:
+    """Lock an account's membership rows in ascending organisation-id order.
+
+    This is the canonical first half of the SCIM/hand-write lock order:
+    ``org_memberships`` rows by ``organisation_id``, then ``teams`` rows by
+    ``team_id``. Cross-org callers must run this inside :func:`bootstrap_read`.
+    Passing an empty ``organisation_ids`` set locks nothing.
+    """
+    if organisation_ids is not None and not organisation_ids:
+        return []
+    statement = select(OrgMembership).where(OrgMembership.account_id == account_id)
+    if organisation_ids is not None:
+        statement = statement.where(OrgMembership.organisation_id.in_(organisation_ids))
+    statement = statement.order_by(OrgMembership.organisation_id).with_for_update().execution_options(populate_existing=True)
+    result = await session.execute(statement)
+    return list(result.scalars().all())
 
 
 async def list_memberships_for_account(session: AsyncSession, account_id: uuid.UUID, *, active_only: bool = False) -> list[OrgMembership]:
@@ -112,8 +147,9 @@ async def get_org_member(
     *,
     account_id: uuid.UUID,
     org_id: uuid.UUID,
+    for_update: bool = False,
 ) -> tuple[OrgMembership, Account] | None:
-    result = await session.execute(
+    statement = (
         select(OrgMembership, Account)
         .join(Account, Account.id == OrgMembership.account_id)
         .where(
@@ -121,6 +157,9 @@ async def get_org_member(
             OrgMembership.organisation_id == org_id,
         )
     )
+    if for_update:
+        statement = statement.with_for_update(of=OrgMembership).execution_options(populate_existing=True)
+    result = await session.execute(statement)
     row = result.first()
     if row is None:
         return None
