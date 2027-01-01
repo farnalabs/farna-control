@@ -75,8 +75,6 @@ RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
 # Shared by every route module that creates pipelines (REST + template copy).
 PIPELINE_CREATE_PERMISSION = "pipeline.create"
 
-PIPELINE_CREATE_PERMISSION = "pipeline.create"
-
 PERMISSIONS: dict[str, str] = {
     # pipelines
     "pipeline.create": "operator",
