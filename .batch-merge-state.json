@@ -155,7 +155,7 @@
       "title": "feat(FAR-3769): add approved justified-addition path for read-credential ratchet"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "group_key": "job:Validation: frontend unit parity (4 workers)",
       "head_sha": "07c14676dd8bb92700897f3b85c985a0724407dc",
       "matched_failure_paths": [
@@ -169,7 +169,7 @@
       "title": "fix(FAR-3797): guard against swallowed openapi-fetch error results"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "group_key": "job:Validation: frontend unit parity (4 workers)",
       "head_sha": "02b5973386439f427d67bd1118f6e3afde8dd8b2",
       "number": 5005,
@@ -214,7 +214,7 @@
     53057314670
   ],
   "run_id": 53063640985,
-  "updated_at": "2027-01-01T00:40:22Z",
+  "updated_at": "2027-01-01T00:40:26Z",
   "validation_pr_number": 5049,
   "version": 1
 }
