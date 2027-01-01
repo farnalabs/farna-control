@@ -56,10 +56,29 @@ class _RecordingSession:
         ("/src/app.py", "src/app.py"),
         ("src\\nested\\app.py", "src/nested/app.py"),
         ("  .claude/settings.json  ", ".claude/settings.json"),
+        ("src/../infra/x.py", "infra/x.py"),
+        ("src/./app.py", "src/app.py"),
+        ("../.claude/settings.json", ".claude/settings.json"),
+        ("", ""),
+    ],
+    ids=[
+        "plain",
+        "leading-dot-slash",
+        "leading-slash",
+        "backslashes",
+        "surrounding-whitespace",
+        "parent-segment",
+        "dot-segment",
+        "leading-parent",
+        "empty",
     ],
 )
 def test_normalize_path(raw: str, expected: str) -> None:
     assert normalize_path(raw) == expected
+
+
+def test_executable_risk_path_normalises_traversal_segments() -> None:
+    assert is_executable_risk_path("src/../.claude/settings.json")
 
 
 @pytest.mark.parametrize(

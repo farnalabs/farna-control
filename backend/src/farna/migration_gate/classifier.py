@@ -1344,35 +1344,36 @@ def _constraint_identity(op: RecordedOp) -> tuple[str | None, str | None]:
     )
 
 
+def _parse_sql_literal(raw: str, index: int) -> tuple[str, int] | None:
+    characters: list[str] = []
+    length = len(raw)
+    while index < length:
+        character = raw[index]
+        if character == "'":
+            if index + 1 < length and raw[index + 1] == "'":
+                characters.append("'")
+                index += 2
+                continue
+            return "".join(characters), index + 1
+        characters.append(character)
+        index += 1
+    return None
+
+
 def _parse_sql_literal_list(raw: str) -> frozenset[str] | None:
     index = 0
     values: set[str] = set()
     length = len(raw)
     while True:
-        while index < length and raw[index].isspace():
-            index += 1
+        index = _skip_sql_whitespace(raw, index)
         if index >= length or raw[index] != "'":
             return None
-        index += 1
-        characters: list[str] = []
-        closed = False
-        while index < length:
-            character = raw[index]
-            if character == "'":
-                if index + 1 < length and raw[index + 1] == "'":
-                    characters.append("'")
-                    index += 2
-                    continue
-                index += 1
-                closed = True
-                break
-            characters.append(character)
-            index += 1
-        if not closed:
+        parsed = _parse_sql_literal(raw, index + 1)
+        if parsed is None:
             return None
-        values.add("".join(characters))
-        while index < length and raw[index].isspace():
-            index += 1
+        value, index = parsed
+        values.add(value)
+        index = _skip_sql_whitespace(raw, index)
         if index >= length:
             return frozenset(values)
         if raw[index] != ",":

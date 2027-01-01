@@ -64,6 +64,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine.changed_sets import extract_reported_changed_files, resolve_changed_set
 from farna.core.check_engine.discovery_check import DISCOVERY_CHECK_FUNCTION, evaluate_discovery_case
 from farna.core.check_engine.suite_run import (
     CheckSuiteRunError,
@@ -321,6 +322,20 @@ def _is_discovery_definition(definition: CheckDefinition) -> bool:
     return definition.check_type == CheckType.CUSTOM_FUNCTION and definition.config.get("function") == DISCOVERY_CHECK_FUNCTION
 
 
+def _case_diff_policy_changed_set(case: CheckCase) -> Any:
+    """Resolve the reported changed set for a suite case's ``diff_policy`` check.
+
+    A suite case has no platform-observed run changed set, so a ``diff_policy``
+    definition evaluates the reported set carried by the case's input payload
+    (``{"changed_files": [...]}``). An absent or malformed payload returns
+    ``None``, which the engine fails closed as an error - never a silent pass.
+    """
+    reported = extract_reported_changed_files(case.input_payload)
+    if reported is None:
+        return None
+    return resolve_changed_set(reported=reported)
+
+
 def _evaluate_case_output(
     case: CheckCase,
     definition: CheckDefinition,
@@ -354,11 +369,13 @@ def _evaluate_case_output(
             detail=json.dumps(evaluation.as_json(), sort_keys=True),
             judge_verdict=verdict,
         )
+    changed_set = _case_diff_policy_changed_set(case) if definition.check_type == CheckType.DIFF_POLICY else None
     return engine.evaluate_result(
         _synthesise_output(case, scenario_inputs),
         definition,
         run_id=run.id,
         model_judge_callable=model_judge_callable,
+        changed_set=changed_set,
     )
 
 
@@ -537,6 +554,7 @@ async def _evaluate_within_budget(
     run: CheckSuiteRun,
     model_judge_callable: Any,
     judging_deadline: float | None,
+    changed_set: Any = None,
 ) -> Any:
     """Await one definition's verdict, cut off at the run's judging deadline.
 
@@ -549,6 +567,7 @@ async def _evaluate_within_budget(
         definition,
         run_id=run.id,
         model_judge_callable=model_judge_callable,
+        changed_set=changed_set,
     )
     if judging_deadline is None:
         return await evaluation
@@ -599,6 +618,7 @@ async def _case_results_async(
                     run,
                     model_judge_callable,
                     judging_deadline,
+                    changed_set=_case_diff_policy_changed_set(case) if definition.check_type == CheckType.DIFF_POLICY else None,
                 )
         except SuiteJudgingBudgetExhaustedError:
             result = _budget_exhausted_result(definition, run)

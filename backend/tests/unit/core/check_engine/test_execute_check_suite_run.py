@@ -24,7 +24,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from farna.core.check_engine import CheckDefinition, CheckType
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.check_engine.discovery_check import DISCOVERY_CHECK_FUNCTION, normalise_discovery_output
 from farna.core.check_engine.execute_suite_run import (
     CHECK_WATCH_EVENT_FAMILIES,
@@ -1100,6 +1100,60 @@ async def test_async_case_results_runs_discovery_adapter() -> None:
     assert errored == 0
     assert results[0].outcome == "pass"
     assert results[0].judge_result_json["passed"] is True
+
+
+def _diff_policy_definition() -> CheckDefinition:
+    return CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        name="diff-policy",
+        check_type=CheckType.DIFF_POLICY,
+        config={"forbidden": ["infra/**"]},
+    )
+
+
+def test_case_results_evaluates_diff_policy_over_case_reported_changed_set() -> None:
+    definition = _diff_policy_definition()
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+    case = SimpleNamespace(id=uuid.uuid4(), input_payload={"changed_files": ["src/a.py"]})
+
+    results, errored = _case_results(run, case, [definition], CheckEngine(), None, None, check_definition_version=1)
+
+    assert errored == 0
+    assert results[0].outcome == "pass"
+    assert results[0].passed is True
+
+
+def test_case_results_diff_policy_without_changed_files_fails_closed() -> None:
+    definition = _diff_policy_definition()
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+    case = SimpleNamespace(id=uuid.uuid4(), input_payload={"category": "billing"})
+
+    results, errored = _case_results(run, case, [definition], CheckEngine(), None, None, check_definition_version=1)
+
+    assert errored == 1
+    assert results[0].outcome == "error"
+
+
+async def test_async_case_results_evaluates_diff_policy_over_case_reported_changed_set() -> None:
+    definition = _diff_policy_definition()
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+    case = SimpleNamespace(id=uuid.uuid4(), input_payload={"changed_files": ["infra/db.py"]})
+
+    results, errored = await _case_results_async(
+        run,
+        case,
+        [definition],
+        CheckEngine(),
+        None,
+        None,
+        check_definition_version=1,
+    )
+
+    assert errored == 0
+    assert results[0].outcome == "fail"
+    assert results[0].passed is False
 
 
 def test_case_result_row_scrubs_detail_and_judge_result_json() -> None:

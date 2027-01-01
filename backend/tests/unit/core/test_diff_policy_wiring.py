@@ -515,7 +515,7 @@ def _factory(session: MagicMock) -> Any:
     return _cm
 
 
-async def test_default_resolver_reads_run_input_and_owner_team(monkeypatch: Any) -> None:
+async def test_default_resolver_reads_run_input_and_owner_team() -> None:
     run_id = uuid.uuid4()
     trigger_id = uuid.uuid4()
     row = _Row(
@@ -525,8 +525,6 @@ async def test_default_resolver_reads_run_input_and_owner_team(monkeypatch: Any)
         trigger_event_run_id=run_id,
     )
     session = _session_with_row(row)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     cid = uuid.uuid4()
     connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
     set_connector_hub(_FakeHub({cid: connector}))
@@ -542,7 +540,6 @@ async def test_default_resolver_reads_run_input_and_owner_team(monkeypatch: Any)
 
     assert context is not None
     assert context.owner_team_id == OWNER
-    assert context.skip_evidence is False
     assert context.resolved.evaluated_provenance == "observed"
     assert context.resolved.evaluated.files == ("infra/db.py",)
     assert context.resolved.observed is not None
@@ -552,7 +549,7 @@ async def test_default_resolver_reads_run_input_and_owner_team(monkeypatch: Any)
     assert connector.queries[0].filters == {"repo": "acme/repo", "base": BASE_SHA, "head": SHA}
 
 
-async def test_default_resolver_manual_run_with_forged_github_payload_never_queries_connector(monkeypatch: Any) -> None:
+async def test_default_resolver_manual_run_with_forged_github_payload_never_queries_connector() -> None:
     run_id = uuid.uuid4()
     row = _Row(
         _github_payload(),
@@ -562,8 +559,6 @@ async def test_default_resolver_manual_run_with_forged_github_payload_never_quer
         trigger_event_run_id=run_id,
     )
     session = _session_with_row(row)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     cid = uuid.uuid4()
     connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
     set_connector_hub(_FakeHub({cid: connector}))
@@ -579,7 +574,6 @@ async def test_default_resolver_manual_run_with_forged_github_payload_never_quer
 
     assert context is not None
     assert context.owner_team_id == OWNER
-    assert context.skip_evidence is False
     assert context.resolved.observed is None
     assert context.resolved.evaluated_provenance == "reported"
     assert context.resolved.evaluated.files == ("src/a.py",)
@@ -587,7 +581,6 @@ async def test_default_resolver_manual_run_with_forged_github_payload_never_quer
 
 
 async def test_default_resolver_webhook_origin_without_violation_keeps_owner_and_evidence(
-    monkeypatch: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     run_id = uuid.uuid4()
@@ -599,8 +592,6 @@ async def test_default_resolver_webhook_origin_without_violation_keeps_owner_and
         trigger_event_validation_result="rejected",
     )
     session = _session_with_row(row)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
     set_connector_hub(None)
     try:
@@ -615,7 +606,6 @@ async def test_default_resolver_webhook_origin_without_violation_keeps_owner_and
 
     assert context is not None
     assert context.owner_team_id == OWNER
-    assert context.skip_evidence is False
     assert context.resolved.observed is None
     assert context.resolved.evaluated_provenance == "reported"
     messages = [record.getMessage() for record in caplog.records]
@@ -632,15 +622,12 @@ def _webhook_base_row(run_id: uuid.UUID) -> _Row:
 
 
 async def test_default_resolver_missing_webhook_anchor_keeps_owner_and_evidence(
-    monkeypatch: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     run_id = uuid.uuid4()
     base_row = _webhook_base_row(run_id)
     session = _session_with_row(base_row)
     session.execute.return_value.first = MagicMock(side_effect=[base_row, None])
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
     set_connector_hub(None)
     try:
@@ -655,7 +642,6 @@ async def test_default_resolver_missing_webhook_anchor_keeps_owner_and_evidence(
 
     assert context is not None
     assert context.owner_team_id == OWNER
-    assert context.skip_evidence is False
     assert context.resolved.observed is None
     assert context.resolved.evaluated_provenance == "reported"
     messages = [record.getMessage() for record in caplog.records]
@@ -663,7 +649,6 @@ async def test_default_resolver_missing_webhook_anchor_keeps_owner_and_evidence(
 
 
 async def test_default_resolver_webhook_anchor_read_failure_keeps_owner_and_evidence(
-    monkeypatch: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     run_id = uuid.uuid4()
@@ -672,8 +657,6 @@ async def test_default_resolver_webhook_anchor_read_failure_keeps_owner_and_evid
     first_result = MagicMock()
     first_result.first = MagicMock(return_value=base_row)
     session.execute = AsyncMock(side_effect=[first_result, RuntimeError("anchor read failed")])
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
     set_connector_hub(None)
     try:
@@ -688,7 +671,6 @@ async def test_default_resolver_webhook_anchor_read_failure_keeps_owner_and_evid
 
     assert context is not None
     assert context.owner_team_id == OWNER
-    assert context.skip_evidence is False
     assert context.resolved.observed is None
     assert context.resolved.evaluated_provenance == "reported"
     messages = [record.getMessage() for record in caplog.records]
@@ -696,7 +678,7 @@ async def test_default_resolver_webhook_anchor_read_failure_keeps_owner_and_evid
     assert "diff_policy.run_context_missing" not in messages
 
 
-async def test_default_resolver_mapped_webhook_input_uses_platform_raw_payload(monkeypatch: Any) -> None:
+async def test_default_resolver_mapped_webhook_input_uses_platform_raw_payload() -> None:
     run_id = uuid.uuid4()
     trigger_id = uuid.uuid4()
     row = _Row(
@@ -707,8 +689,6 @@ async def test_default_resolver_mapped_webhook_input_uses_platform_raw_payload(m
         webhook_raw_payload=_github_payload(),
     )
     session = _session_with_row(row)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     cid = uuid.uuid4()
     connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
     set_connector_hub(_FakeHub({cid: connector}))
@@ -783,10 +763,8 @@ async def test_default_resolver_without_run_context_falls_back_to_reported() -> 
     assert context.owner_team_id is None
 
 
-async def test_default_resolver_handles_missing_run_row(monkeypatch: Any) -> None:
+async def test_default_resolver_handles_missing_run_row() -> None:
     session = _session_with_row(None)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     set_connector_hub(None)
     try:
         context = await resolve_run_diff_policy_changed_set(
@@ -799,14 +777,11 @@ async def test_default_resolver_handles_missing_run_row(monkeypatch: Any) -> Non
         set_connector_hub(None)
     assert context is not None
     assert context.owner_team_id is None
-    assert context.skip_evidence is True
     assert context.resolved.evaluated_provenance == "reported"
 
 
-async def test_default_resolver_handles_tuple_row_and_owner_string(monkeypatch: Any) -> None:
+async def test_default_resolver_handles_tuple_row_and_owner_string() -> None:
     session = _session_with_row(({"note": "no github"}, str(OWNER)))
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     set_connector_hub(None)
     try:
         context = await resolve_run_diff_policy_changed_set(
@@ -821,10 +796,8 @@ async def test_default_resolver_handles_tuple_row_and_owner_string(monkeypatch: 
     assert context.owner_team_id == OWNER
 
 
-async def test_default_resolver_ignores_invalid_owner_team(monkeypatch: Any) -> None:
+async def test_default_resolver_ignores_invalid_owner_team() -> None:
     session = _session_with_row((None, "not-a-uuid"))
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     set_connector_hub(None)
     try:
         context = await resolve_run_diff_policy_changed_set(
@@ -862,7 +835,6 @@ async def test_default_resolver_logs_and_continues_when_run_read_fails(
     )
     assert context is not None
     assert context.owner_team_id is None
-    assert context.skip_evidence is True
     assert context.resolved.evaluated_provenance == "reported"
     messages = [record.getMessage() for record in caplog.records]
     assert "diff_policy.run_context_read_failed" in messages
@@ -890,7 +862,6 @@ async def test_default_resolver_real_db_manual_run_keeps_owner_and_reported_fall
 
     assert context is not None
     assert context.owner_team_id == OWNER
-    assert context.skip_evidence is False
     assert context.resolved.observed is None
     assert context.resolved.evaluated_provenance == "reported"
     assert context.resolved.evaluated.files == ("src/a.py",)
@@ -1166,8 +1137,6 @@ async def test_check_loop_default_resolver_manual_run_persists_reported_evidence
     session.execute = AsyncMock(return_value=execute_result)
     monkeypatch.setattr(check_persist_order, "set_rls_org", AsyncMock())
     monkeypatch.setattr(check_persist_order, "set_rls_execution_context", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     caplog.set_level(logging.WARNING)
     cid = uuid.uuid4()
     connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
@@ -1289,7 +1258,7 @@ async def test_check_loop_scopes_changed_set_evidence_per_check_and_node(monkeyp
     assert values[f"changed_set_evaluated_check_{second.id}"] == ["diff-policy-second.py"]
 
 
-async def test_check_loop_skips_changed_set_evidence_when_owner_context_is_unknown(monkeypatch: Any) -> None:
+async def test_check_loop_records_reported_changed_set_evidence_when_owner_context_is_unknown(monkeypatch: Any) -> None:
     session = _recording_session()
     monkeypatch.setattr(check_persist_order, "set_rls_org", AsyncMock())
     monkeypatch.setattr(check_persist_order, "set_rls_execution_context", AsyncMock())
@@ -1299,7 +1268,6 @@ async def test_check_loop_skips_changed_set_evidence_when_owner_context_is_unkno
         observation_payload=None,
         owner_team_id=None,
         hub=None,
-        skip_evidence=True,
     )
     assert context is not None
     check_def = _diff_policy_def()
@@ -1317,5 +1285,8 @@ async def test_check_loop_skips_changed_set_evidence_when_owner_context_is_unkno
 
     assert results["diff-policy-check"].passed is True
     evidence_rows = [row for row in session.added_rows if str(getattr(row, "key", "")).startswith("changed_set_")]
-    assert not evidence_rows
+    values = _evidence_map(evidence_rows)
+    assert values[f"changed_set_reported_check_{check_def.id}"] == ["src/a.py"]
+    assert values[f"changed_set_evaluated_provenance_check_{check_def.id}"] == "reported"
+    assert all(row.owner_team_id is None for row in evidence_rows)
     assert any(getattr(row, "check_id", None) == check_def.id for row in session.added_rows)

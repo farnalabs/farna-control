@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+import posixpath
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -94,14 +95,19 @@ class DiffPolicyConfigError(ValueError):
 def normalize_path(path: str) -> str:
     """Canonicalise a repo-relative path for glob matching.
 
-    Backslashes become ``/``, a leading ``./`` is stripped, and any leading
-    ``/`` is removed, so ``src\\a.py``, ``./src/a.py`` and ``/src/a.py`` all
-    compare equal to the glob ``src/a.py``.
+    Backslashes become ``/``, ``.`` and ``..`` segments are collapsed
+    (``src/../infra/x.py`` -> ``infra/x.py``) and leading ``/`` or ``../``
+    segments are removed, so ``src\\a.py``, ``./src/a.py``, ``/src/a.py`` and
+    ``src/../a.py`` all compare equal to the glob ``a.py``.
     """
     normalized = path.replace("\\", "/").strip()
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    return normalized.lstrip("/")
+    if not normalized:
+        return ""
+    normalized = posixpath.normpath(normalized)
+    while normalized == ".." or normalized.startswith("../"):
+        normalized = normalized[3:] if normalized.startswith("../") else ""
+    normalized = normalized.lstrip("/")
+    return "" if normalized == "." else normalized
 
 
 def _pattern_matches(path: str, pattern: str) -> bool:
@@ -231,6 +237,30 @@ def resolve_changed_set(
     evaluated = observed if observed is not None else reported
     assert evaluated is not None  # guarded above: at least one is present
     return ResolvedChangedSet(observed=observed, reported=reported, evaluated=evaluated)
+
+
+def extract_reported_changed_files(output: Any) -> ChangedSet | None:
+    """Build the ``reported`` set from a node output's ``changed_files`` list.
+
+    Returns ``None`` when the list is absent or malformed - a malformed
+    self-report never becomes an empty set that silently passes.
+    """
+    if not isinstance(output, Mapping):
+        return None
+    raw = output.get("changed_files")
+    if raw is None:
+        return None
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple)):
+        _log.warning("diff_policy.reported_changed_files_malformed", extra={"shape": type(raw).__name__})
+        return None
+    paths: list[str] = []
+    for entry in raw:
+        if not isinstance(entry, str):
+            _log.warning("diff_policy.reported_changed_files_malformed", extra={"entry_type": type(entry).__name__})
+            return None
+        if entry.strip():
+            paths.append(entry)
+    return ChangedSet.reported(paths, source="agent_output")
 
 
 @dataclass(frozen=True, slots=True)
@@ -444,6 +474,7 @@ __all__ = [
     "ResolvedChangedSet",
     "changed_set_evidence_values",
     "evaluate_diff_policy",
+    "extract_reported_changed_files",
     "is_executable_risk_path",
     "normalize_path",
     "record_changed_set_evidence",

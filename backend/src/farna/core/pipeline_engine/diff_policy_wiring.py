@@ -14,9 +14,9 @@ from farna.core.check_engine.changed_sets import (
     ChangedSet,
     ChangedSetResolutionError,
     ResolvedChangedSet,
+    extract_reported_changed_files,
     resolve_changed_set,
 )
-from farna.db.rls import set_rls_execution_context, set_rls_org
 
 _log = logging.getLogger(__name__)
 
@@ -32,26 +32,6 @@ _MAX_OBSERVED_PAGES = 100
 class DiffPolicyCheckContext:
     resolved: ResolvedChangedSet
     owner_team_id: UUID | None = None
-    skip_evidence: bool = False
-
-
-def extract_reported_changed_files(output: Any) -> ChangedSet | None:
-    if not isinstance(output, Mapping):
-        return None
-    raw = output.get("changed_files")
-    if raw is None:
-        return None
-    if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple)):
-        _log.warning("diff_policy.reported_changed_files_malformed", extra={"shape": type(raw).__name__})
-        return None
-    paths: list[str] = []
-    for entry in raw:
-        if not isinstance(entry, str):
-            _log.warning("diff_policy.reported_changed_files_malformed", extra={"entry_type": type(entry).__name__})
-            return None
-        if entry.strip():
-            paths.append(entry)
-    return ChangedSet.reported(paths, source="agent_output")
 
 
 def _github_target_in_mapping(payload: Mapping[str, Any]) -> tuple[str, str | None, str] | None:
@@ -202,7 +182,6 @@ async def build_diff_policy_check_context(
     observation_payload: Any = None,
     owner_team_id: UUID | None,
     hub: Any,
-    skip_evidence: bool = False,
 ) -> DiffPolicyCheckContext | None:
     reported = extract_reported_changed_files(output)
     target = extract_github_observation_target(observation_payload)
@@ -223,7 +202,7 @@ async def build_diff_policy_check_context(
     except ChangedSetResolutionError as exc:
         _log.warning("diff_policy.changed_set_resolution_failed", extra={"error_type": type(exc).__name__})
         return None
-    return DiffPolicyCheckContext(resolved=resolved, owner_team_id=owner_team_id, skip_evidence=skip_evidence)
+    return DiffPolicyCheckContext(resolved=resolved, owner_team_id=owner_team_id)
 
 
 def _row_field(row: Any, name: str, index: int) -> Any:
@@ -368,15 +347,14 @@ async def _load_run_context(
     run_id: UUID | None,
     org_id: UUID | None,
     session_factory: Any,
-) -> tuple[Any, UUID | None, bool]:
+) -> tuple[Any, UUID | None]:
     if run_id is None or org_id is None or session_factory is None:
-        return None, None, False
+        return None, None
+    from farna.db.background import background_session
     from farna.db.models.run import Run
 
     try:
-        async with session_factory() as session, session.begin():
-            await set_rls_org(session, org_id)
-            await set_rls_execution_context(session)
+        async with background_session(org_id, session_factory=session_factory) as session:
             run_statement = select(
                 Run.input_payload,
                 Run.owner_team_id,
@@ -389,10 +367,10 @@ async def _load_run_context(
             run_row = (await session.execute(run_statement)).first()
             if run_row is None:
                 _log.warning("diff_policy.run_context_missing", extra={"run_id": str(run_id)})
-                return None, None, True
+                return None, None
             owner_team_id, should_probe_webhook = _run_owner_and_webhook_probe(run_row)
             if not should_probe_webhook:
-                return None, owner_team_id, False
+                return None, owner_team_id
             try:
                 webhook_row = await _load_webhook_anchor_row(session, run_id=run_id, org_id=org_id)
             except Exception as exc:
@@ -400,14 +378,14 @@ async def _load_run_context(
                     "diff_policy.webhook_anchor_read_failed",
                     extra={"run_id": str(run_id), "error_type": type(exc).__name__},
                 )
-                return None, owner_team_id, False
+                return None, owner_team_id
             if webhook_row is None:
-                return None, owner_team_id, False
+                return None, owner_team_id
             observation_payload = _verified_webhook_observation_payload(webhook_row, run_id=run_id)
-            return observation_payload, owner_team_id, False
+            return observation_payload, owner_team_id
     except Exception as exc:
         _log.warning("diff_policy.run_context_read_failed", extra={"run_id": str(run_id), "error_type": type(exc).__name__})
-        return None, None, True
+        return None, None
 
 
 async def resolve_run_diff_policy_changed_set(
@@ -417,7 +395,7 @@ async def resolve_run_diff_policy_changed_set(
     org_id: UUID | None,
     session_factory: Any,
 ) -> DiffPolicyCheckContext | None:
-    observation_payload, owner_team_id, skip_evidence = await _load_run_context(
+    observation_payload, owner_team_id = await _load_run_context(
         run_id=run_id,
         org_id=org_id,
         session_factory=session_factory,
@@ -429,5 +407,4 @@ async def resolve_run_diff_policy_changed_set(
         observation_payload=observation_payload,
         owner_team_id=owner_team_id,
         hub=get_connector_hub(),
-        skip_evidence=skip_evidence,
     )
