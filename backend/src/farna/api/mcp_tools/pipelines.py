@@ -179,6 +179,20 @@ def _queue_priority_error(queue_priority: int) -> dict[str, Any] | None:
     return None
 
 
+def _resolve_lost_run_policy(lost_run_policy: str, lost_run_requeue_limit: int) -> tuple[str, int] | dict[str, Any]:
+    from farna.lost_run_policy import normalize_lost_run_policy, normalize_lost_run_requeue_limit
+
+    try:
+        resolved_policy = normalize_lost_run_policy(lost_run_policy)
+    except ValueError as exc:
+        return {"error": "validation_failed", "field": "lost_run_policy", "detail": str(exc)}
+    try:
+        resolved_limit = normalize_lost_run_requeue_limit(lost_run_requeue_limit)
+    except ValueError as exc:
+        return {"error": "validation_failed", "field": "lost_run_requeue_limit", "detail": str(exc)}
+    return resolved_policy, resolved_limit
+
+
 def _validate_create_pipeline_args(
     *,
     folder_id: str | None,
@@ -232,16 +246,10 @@ def _validate_create_pipeline_args(
             "field": "queue_timeout_seconds",
             "detail": (f"queue_timeout_seconds must be between 1 and 604800 seconds, got {queue_timeout_seconds}"),
         }
-    from farna.lost_run_policy import normalize_lost_run_policy, normalize_lost_run_requeue_limit
-
-    try:
-        resolved_lost_run_policy = normalize_lost_run_policy(lost_run_policy)
-    except ValueError as exc:
-        return {"error": "validation_failed", "field": "lost_run_policy", "detail": str(exc)}
-    try:
-        resolved_lost_run_requeue_limit = normalize_lost_run_requeue_limit(lost_run_requeue_limit)
-    except ValueError as exc:
-        return {"error": "validation_failed", "field": "lost_run_requeue_limit", "detail": str(exc)}
+    lost_run = _resolve_lost_run_policy(lost_run_policy, lost_run_requeue_limit)
+    if isinstance(lost_run, dict):
+        return lost_run
+    resolved_lost_run_policy, resolved_lost_run_requeue_limit = lost_run
     queue_priority_error = _queue_priority_error(queue_priority)
     if queue_priority_error is not None:
         return queue_priority_error
