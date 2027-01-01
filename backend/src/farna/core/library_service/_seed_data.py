@@ -3028,11 +3028,6 @@ def _reviewer_starter_pipeline() -> dict[str, Any]:
         "description": _REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
         "version": "1.0.0",
         "tags": list(_REVIEWER_STARTER_TEMPLATE_TAGS),
-        # The review node references python-reviewer by slug/version (the Starter
-        # Factory recipe shape) so a standalone create-pipeline binds nothing and
-        # materialises no orphaned child. The TypeScript/Vue reviewer is embedded so
-        # the collection installs both reviewers without an unreferenced agent pin
-        # emitting a second, disconnected agent node in the review pipeline.
         "agents": [_reviewer_template_agent(_REVIEWER_STARTER_VUE_SLUG)],
         "graph_nodes": [
             {

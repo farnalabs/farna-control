@@ -155,9 +155,8 @@ mapping: `python` maps to `python-reviewer` v1 and `typescript-vue` maps to
 bound `sandbox_agent` node (the picker only binds an unbound `agent` node), so
 repointing an installed review pipeline to the TypeScript/Vue reviewer is a graph
 edit: set the node's `agent_id` to the installed `vue-typescript-reviewer` through
-`PATCH /api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}` (or
-`PUT /api/v1/pipelines/{pipeline_id}/graph` / the MCP `update_pipeline_graph`
-tool). Install is idempotent per (organisation, collection, version), and the
+`PUT /api/v1/pipelines/{pipeline_id}/graph` or the MCP `update_pipeline_graph`
+tool. Install is idempotent per (organisation, collection, version), and the
 installed agents and versions are ordinary editable rows and the catalogue agent
 primitives remain copyable. Preflight validates a bundle-internal parent (an
 earlier bundle agent that a later bundle agent extends) against the earlier

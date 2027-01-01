@@ -128,11 +128,6 @@ async def _install(session: AsyncSession) -> Any:
     )
 
 
-# ---------------------------------------------------------------------------
-# Catalogue seeds and seed drift
-# ---------------------------------------------------------------------------
-
-
 class TestReviewerStarterCatalogue:
     def test_collection_and_template_catalogue_metadata(self) -> None:
         collection = _collection()
@@ -272,11 +267,6 @@ class TestReviewerStarterCatalogue:
         assert not content["connector_type_refs"]
         assert not content["schema_refs"]
         assert not content["edges"]
-
-
-# ---------------------------------------------------------------------------
-# Fresh-org preflight and install
-# ---------------------------------------------------------------------------
 
 
 class TestReviewerStarterInstall:
@@ -507,11 +497,6 @@ class TestReviewerStarterInstall:
         assert copy.primitive_type == "agent"
         assert copy.content_json["slug"] == "python-reviewer"
         assert copy.content_json["extends"] == {"agent": "reviewer-base", "version": 1}
-
-
-# ---------------------------------------------------------------------------
-# Planned-parent resolution (bundle-internal parent, preflight without writes)
-# ---------------------------------------------------------------------------
 
 
 def _planned_parent(
