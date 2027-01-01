@@ -31,6 +31,7 @@ from farna.core.guardrails.tool_event_ingest import (
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
 from tests.helpers.run_binding import insert_local_profile
+from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -41,6 +42,7 @@ _TOOL_EVENT_PATH = "/api/v1/runs/{run_id}/tool-events"
 async def _create_run(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID:
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
+    workspace_id = await default_workspace_id(db_engine, org_id)
     async with db_engine.connect() as conn, conn.begin():
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=user_id)
         await conn.execute(
@@ -48,8 +50,7 @@ async def _create_run(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uuid.U
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
                 "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
                 "environment_profile_id, workspace_id) "
-                "VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, "
-                "test_default_workspace(:oid))",
+                "VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, :workspace)",
             ),
             {
                 "id": str(pipeline_id),
@@ -58,6 +59,7 @@ async def _create_run(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uuid.U
                 "uid": str(user_id),
                 "graph": json.dumps(_GRAPH),
                 "profile": str(profile_id),
+                "workspace": str(workspace_id),
             },
         )
         await conn.execute(
