@@ -1,31 +1,109 @@
-"""CRUD for error tracking (error_events + error_groups).
+"""CRUD for error tracking (error_events, error_groups and unattributed aggregates).
 
-All functions enforce org scoping via organisation_id filter.
+Organisation-scoped functions filter by ``organisation_id``; the unattributed
+aggregate reads are deliberately org-less.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.crud.run import CAPACITY_MARKERS
-from farna.db.models.error_event import ErrorEvent
+from farna.db.models.error_event import (
+    ATTRIBUTION_ORGANISATION,
+    ATTRIBUTION_UNATTRIBUTED,
+    ErrorEvent,
+    UnattributedErrorAggregate,
+)
 from farna.db.models.error_group import ErrorGroup
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
 from farna.db.models.trigger_event import TriggerEvent
 
+UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS = 60
+MAX_UNATTRIBUTED_ERROR_AGGREGATES = 1000
+MAX_UNATTRIBUTED_MESSAGE_BYTES = 2048
+MAX_UNATTRIBUTED_STACKTRACE_BYTES = 8192
+MAX_UNATTRIBUTED_CONTEXT_BYTES = 4096
+UNATTRIBUTED_WRITE_LOCK_NAMESPACE = "farna:unattributed_error"
+_UUID_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_LONG_HEX_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
+_NUMERIC_SEGMENT_RE = re.compile(r"\d+")
+_SLUG_SEGMENT_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+")
+
+
+def _truncate_utf8(value: str | None, max_bytes: int) -> str | None:
+    if value is None:
+        return None
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _cap_context_json(value: dict[str, Any] | None, max_bytes: int) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    try:
+        raw = json.dumps(value, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        raw = str(value)
+    if len(raw.encode("utf-8")) <= max_bytes:
+        return value
+    return {"truncated": True, "preview": _truncate_utf8(raw, max_bytes)}
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def unattributed_window_start(now: datetime) -> datetime:
+    epoch = int(_as_utc(now).timestamp())
+    bucket = epoch - (epoch % UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS)
+    return datetime.fromtimestamp(bucket, tz=UTC)
+
+
+def unattributed_route_key(route: str) -> str:
+    normalised = _UUID_SEGMENT_RE.sub("{id}", route)
+    normalised = _LONG_HEX_SEGMENT_RE.sub("{id}", normalised).rstrip("/")
+    if not normalised:
+        return "/"
+    prefix, separator, final_segment = normalised.rpartition("/")
+    is_identifier = _NUMERIC_SEGMENT_RE.fullmatch(final_segment) is not None or _SLUG_SEGMENT_RE.fullmatch(final_segment) is not None or (final_segment != "{id}" and any(ch.isdigit() for ch in final_segment))
+    if is_identifier:
+        return f"{prefix}/{{id}}" if separator else "{id}"
+    return normalised
+
+
+def unattributed_dedupe_key(route: str, status_code: int, error_class: str) -> str:
+    raw = f"{unattributed_route_key(route)}|{status_code}|{error_class}"
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _dialect_insert(session: Any, model: Any) -> Any:
+    if _is_postgres_session(session):
+        return pg_insert(model)
+    return sqlite_insert(model)
+
 
 async def create_error_event(
     session: AsyncSession,
     *,
-    org_id: uuid.UUID,
+    org_id: uuid.UUID | None,
     fingerprint: str,
     level: str,
     message: str,
@@ -34,10 +112,14 @@ async def create_error_event(
     context_json: dict[str, Any] | None = None,
     environment: str | None = None,
     version: str | None = None,
+    attribution: str | None = None,
 ) -> ErrorEvent:
     scrubbed_context: dict[str, Any] | None = None
     if context_json is not None:
         scrubbed_context, _changed = scrub_credentials(context_json, sentinel=REDACTED_VALUE, scrub_keys=True)
+    effective_attribution = attribution
+    if effective_attribution is None:
+        effective_attribution = ATTRIBUTION_UNATTRIBUTED if org_id is None else ATTRIBUTION_ORGANISATION
     event = ErrorEvent(
         organisation_id=org_id,
         fingerprint=fingerprint,
@@ -48,10 +130,214 @@ async def create_error_event(
         context_json=scrubbed_context,
         environment=environment,
         version=version,
+        attribution=effective_attribution,
     )
     session.add(event)
     await session.flush()
     return event
+
+
+def _is_postgres_session(session: Any) -> bool:
+    dialect_name = getattr(getattr(getattr(session, "bind", None), "dialect", None), "name", "")
+    return bool(dialect_name == "postgresql")
+
+
+def unattributed_write_lock_key(dedupe_key: str) -> int:
+    digest = hashlib.sha256(f"{UNATTRIBUTED_WRITE_LOCK_NAMESPACE}:{dedupe_key}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+async def _lock_unattributed_writes(session: Any, dedupe_key: str) -> None:
+    if _is_postgres_session(session):
+        await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": unattributed_write_lock_key(dedupe_key)})
+
+
+async def _evict_unattributed_aggregates(session: AsyncSession, claimed_id: uuid.UUID, excess: int) -> None:
+    if excess <= 0:
+        return
+    oldest_ids = select(UnattributedErrorAggregate.id).where(UnattributedErrorAggregate.id != claimed_id).order_by(UnattributedErrorAggregate.updated_at.asc(), UnattributedErrorAggregate.id.asc()).limit(excess)
+    await session.execute(delete(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id.in_(oldest_ids)))
+
+
+async def record_unattributed_error(
+    session: AsyncSession,
+    *,
+    route: str,
+    status_code: int,
+    error_class: str,
+    message: str,
+    method: str | None = None,
+    stacktrace: str | None = None,
+    context_json: dict[str, Any] | None = None,
+    level: str = "error",
+    source: str | None = "backend",
+    environment: str | None = None,
+    version: str | None = None,
+    now: datetime | None = None,
+) -> UnattributedErrorAggregate | None:
+    observed_at = _as_utc(now or datetime.now(UTC))
+    safe_route = unattributed_route_key(route or "unknown")[:512]
+    safe_error_class = (error_class or "Exception")[:255]
+    safe_method = _truncate_utf8(method, 16)
+    safe_level = _truncate_utf8(level or "error", 16) or "error"
+    safe_source = _truncate_utf8(source, 32)
+    safe_environment = _truncate_utf8(environment, 64)
+    safe_version = _truncate_utf8(version, 64)
+    safe_message = _truncate_utf8(message or f"Unattributed error on {safe_route}", MAX_UNATTRIBUTED_MESSAGE_BYTES) or ""
+    safe_stacktrace = _truncate_utf8(stacktrace, MAX_UNATTRIBUTED_STACKTRACE_BYTES)
+    safe_context = _cap_context_json(context_json, MAX_UNATTRIBUTED_CONTEXT_BYTES)
+    window_start = unattributed_window_start(observed_at)
+    dedupe_key = unattributed_dedupe_key(safe_route, status_code, safe_error_class)
+    await _lock_unattributed_writes(session, dedupe_key)
+
+    claim_stmt = (
+        _dialect_insert(session, UnattributedErrorAggregate)
+        .values(
+            id=uuid.uuid4(),
+            dedupe_key=dedupe_key,
+            route=safe_route,
+            method=safe_method,
+            status_code=status_code,
+            error_class=safe_error_class,
+            level=safe_level,
+            source=safe_source,
+            environment=safe_environment,
+            version=safe_version,
+            message=safe_message,
+            stacktrace=safe_stacktrace,
+            context_json=safe_context,
+            window_start=window_start,
+            occurrence_count=1,
+            first_seen=observed_at,
+            last_seen=observed_at,
+            created_at=observed_at,
+            updated_at=observed_at,
+        )
+        .on_conflict_do_nothing(index_elements=["dedupe_key"])
+        .returning(UnattributedErrorAggregate.id)
+    )
+    claimed_id = (await session.execute(claim_stmt)).scalar_one_or_none()
+
+    if claimed_id is not None:
+        aggregate_count = await session.scalar(select(func.count(UnattributedErrorAggregate.id)))
+        await _evict_unattributed_aggregates(session, claimed_id, (aggregate_count or 0) - MAX_UNATTRIBUTED_ERROR_AGGREGATES)
+        query = select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == claimed_id)
+        aggregate = await session.scalar(query.execution_options(populate_existing=True))
+        if aggregate is None:
+            raise RuntimeError("unattributed error aggregate row missing after upsert")
+        return aggregate
+
+    existing = await session.scalar(select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.dedupe_key == dedupe_key).execution_options(populate_existing=True))
+    if existing is None:
+        raise RuntimeError("unattributed error aggregate row missing after upsert")
+    existing_updated_at = _as_utc(existing.updated_at)
+    existing.window_start = max(_as_utc(existing.window_start), window_start)
+    existing.occurrence_count += 1
+    existing.first_seen = _as_utc(existing.first_seen)
+    existing.last_seen = max(_as_utc(existing.last_seen), observed_at)
+    existing.updated_at = max(existing_updated_at, observed_at)
+    existing.method = safe_method
+    existing.level = safe_level
+    existing.source = safe_source
+    existing.environment = safe_environment
+    existing.version = safe_version
+    existing.message = safe_message
+    existing.stacktrace = safe_stacktrace
+    existing.context_json = safe_context
+    return existing
+
+
+def _escape_like_search(search: str) -> str:
+    """Escape LIKE/ILIKE metacharacters so user search matches literally."""
+    return search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _unattributed_filtered_query(
+    *,
+    route: str | None = None,
+    status_code: int | None = None,
+    level: str | None = None,
+    source: str | None = None,
+    environment: str | None = None,
+    error_class: str | None = None,
+    search: str | None = None,
+) -> Any:
+    q = select(UnattributedErrorAggregate)
+    if route is not None:
+        q = q.where(UnattributedErrorAggregate.route == unattributed_route_key(route))
+    if status_code is not None:
+        q = q.where(UnattributedErrorAggregate.status_code == status_code)
+    if level is not None:
+        q = q.where(UnattributedErrorAggregate.level == level)
+    if source is not None:
+        q = q.where(UnattributedErrorAggregate.source == source)
+    if environment is not None:
+        q = q.where(UnattributedErrorAggregate.environment == environment)
+    if error_class is not None:
+        q = q.where(UnattributedErrorAggregate.error_class == error_class)
+    if search is not None:
+        q = q.where(UnattributedErrorAggregate.message.ilike(f"%{_escape_like_search(search)}%", escape="\\"))
+    return q
+
+
+async def list_unattributed_errors(
+    session: AsyncSession,
+    *,
+    route: str | None = None,
+    status_code: int | None = None,
+    level: str | None = None,
+    source: str | None = None,
+    environment: str | None = None,
+    error_class: str | None = None,
+    search: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[UnattributedErrorAggregate]:
+    q = _unattributed_filtered_query(
+        route=route,
+        status_code=status_code,
+        level=level,
+        source=source,
+        environment=environment,
+        error_class=error_class,
+        search=search,
+    )
+    q = q.order_by(UnattributedErrorAggregate.last_seen.desc(), UnattributedErrorAggregate.id).offset(offset).limit(limit)
+    result = await session.execute(q)
+    return list(result.scalars().all())
+
+
+async def count_unattributed_errors(
+    session: AsyncSession,
+    *,
+    route: str | None = None,
+    status_code: int | None = None,
+    level: str | None = None,
+    source: str | None = None,
+    environment: str | None = None,
+    error_class: str | None = None,
+    search: str | None = None,
+) -> int:
+    q = _unattributed_filtered_query(
+        route=route,
+        status_code=status_code,
+        level=level,
+        source=source,
+        environment=environment,
+        error_class=error_class,
+        search=search,
+    ).with_only_columns(func.count(UnattributedErrorAggregate.id))
+    result = await session.execute(q)
+    return result.scalar_one() or 0
+
+
+async def get_unattributed_error(
+    session: AsyncSession,
+    *,
+    aggregate_id: uuid.UUID,
+) -> UnattributedErrorAggregate | None:
+    result = await session.execute(select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == aggregate_id))
+    return result.scalar_one_or_none()
 
 
 async def get_error_group_by_fingerprint(
@@ -141,7 +427,7 @@ async def get_error_groups(
         if environment is not None:
             event_sub = event_sub.where(ErrorEvent.environment == environment)
         if search is not None:
-            event_sub = event_sub.where(ErrorEvent.message.ilike(f"%{search}%"))
+            event_sub = event_sub.where(ErrorEvent.message.ilike(f"%{_escape_like_search(search)}%", escape="\\"))
         q = q.where(ErrorGroup.fingerprint.in_(event_sub))
 
     q = q.order_by(ErrorGroup.last_seen.desc()).offset(offset).limit(limit)
@@ -179,7 +465,7 @@ async def count_error_groups(
         if environment is not None:
             event_sub = event_sub.where(ErrorEvent.environment == environment)
         if search is not None:
-            event_sub = event_sub.where(ErrorEvent.message.ilike(f"%{search}%"))
+            event_sub = event_sub.where(ErrorEvent.message.ilike(f"%{_escape_like_search(search)}%", escape="\\"))
         q = q.where(ErrorGroup.fingerprint.in_(event_sub))
 
     try:

@@ -62,7 +62,7 @@ def test_migration_passes_the_expand_only_gate() -> None:
 
 def test_migration_keeps_a_single_linear_head() -> None:
     head = assert_single_linear_head(script_directory())
-    assert head == "0419_tool_event_ingest"
+    assert head == "0420_unattributed_preauth_errors"
 
 
 def test_migration_carries_claims_fks_rls_and_lookup_function() -> None:

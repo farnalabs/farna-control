@@ -249,4 +249,4 @@ def test_migration_metadata_constraints_and_rls() -> None:
 
 
 def test_migration_keeps_a_single_linear_head() -> None:
-    assert assert_single_linear_head(script_directory()) == "0419_tool_event_ingest"
+    assert assert_single_linear_head(script_directory()) == "0420_unattributed_preauth_errors"
