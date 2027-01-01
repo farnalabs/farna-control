@@ -60,6 +60,9 @@ def _make_template(**overrides: Any) -> MagicMock:
     t.account_id = uuid.UUID("00000000-0000-0000-0000-000000000002")
     t.created_at = overrides.get("created_at", datetime(2025, 1, 1, tzinfo=UTC))
     t.updated_at = overrides.get("updated_at", datetime(2025, 1, 1, tzinfo=UTC))
+    t.visibility = overrides.get("visibility", "org")
+    t.owner_team_id = overrides.get("owner_team_id")
+    t.workspace_id = overrides.get("workspace_id", uuid.UUID("00000000-0000-0000-0000-0000000000c1"))
     return t
 
 
@@ -428,10 +431,17 @@ def crud_post_composite(client, name: str, agent_name: str, request: pytest.Fixt
     )
     patcher.start()
     patches.append(patcher)
+    ws_patcher = patch(
+        "farna.api.routes.composite_templates.require_workspace_open",
+        new_callable=AsyncMock,
+    )
+    ws_patcher.start()
+    patches.append(ws_patcher)
 
     agent_id = str(uuid.uuid4())
     body = {
         "name": name,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "sub_pipeline_graph_json": {
             "nodes": [{"id": agent_id, "agent_id": agent_id, "prompt": "You are a critic."}],
             "edges": [],
@@ -1238,9 +1248,16 @@ def crud_post_composite_v1(client, name: str, agent_name: str, request: pytest.F
     )
     patcher.start()
     patches.append(patcher)
+    ws_patcher = patch(
+        "farna.api.routes.composite_templates.require_workspace_open",
+        new_callable=AsyncMock,
+    )
+    ws_patcher.start()
+    patches.append(ws_patcher)
     agent_id = str(uuid.uuid4())
     body = {
         "name": name,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "sub_pipeline_graph_json": {
             "nodes": [{"id": agent_id, "agent_id": agent_id, "prompt": "You are a critic."}],
             "edges": [],

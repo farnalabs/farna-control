@@ -68,10 +68,33 @@ export const listPayload = (items: unknown[] = [schemaItem()]) => ({
   error: undefined,
 })
 
+export const workspacesPayload = () => ({
+  data: {
+    items: [
+      {
+        id: 'ws-default',
+        organisation_id: 'org-1',
+        name: 'Default',
+        description: 'Default workspace',
+        owner_team_id: null,
+        visibility: 'org',
+        created_by: null,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ],
+    total: 1,
+    page: 1,
+    page_size: 100,
+  },
+  error: undefined,
+})
+
 /** Install the default `api.GET` implementation (or a per-test override). */
 export function mockGet(impl?: (url: string, opts?: unknown) => unknown) {
   ;(api.GET as Mock).mockImplementation(async (url: string, opts?: unknown) => {
     if (impl) return impl(url, opts)
+    if (url === '/api/v1/workspaces') return workspacesPayload()
     if (url === '/api/v1/parameter-schemas') return listPayload()
     if (url === '/api/v1/model-backends') return { data: { items: [{ id: 'mb-1', name: 'Stub Backend' }] }, error: undefined }
     if (url === '/api/v1/schemas') return listPayload()
@@ -86,7 +109,11 @@ export function mountView() {
 }
 
 export async function mountWithSchemas(items: unknown[] = [schemaItem()]) {
-  mockGet(() => listPayload(items))
+  mockGet((url) => {
+    if (url === '/api/v1/workspaces') return workspacesPayload()
+    if (url === '/api/v1/parameter-schemas') return listPayload(items)
+    return { data: undefined, error: { detail: 'not found' } }
+  })
   const wrapper = mountView()
   await flush()
   return wrapper
@@ -115,6 +142,7 @@ export async function switchTab(wrapper: Awaited<ReturnType<typeof openEditor>>,
 /** Opens the editor with the parameter-sets tab active. */
 export async function openEditorAtSetsTab(sets: unknown[] = [setItem()]) {
   mockGet((url) => {
+    if (url === '/api/v1/workspaces') return workspacesPayload()
     if (url === '/api/v1/parameter-schemas/{schema_id}/sets') return { data: sets, error: undefined }
     if (url === '/api/v1/parameter-schemas') return listPayload()
     if (url === '/api/v1/schemas') return listPayload()

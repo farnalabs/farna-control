@@ -17111,6 +17111,11 @@ export interface components {
         CompositeTemplateCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this composite template belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Sub Pipeline Graph Json */
@@ -17179,6 +17184,15 @@ export interface components {
              * Format: uuid
              */
             created_by: string;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -19102,6 +19116,11 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Workspace Id
+             * @description Workspace this external agent belongs to (required).
+             */
+            workspace_id?: string | null;
+            /**
              * Runtime Kind
              * @default other
              */
@@ -19162,6 +19181,8 @@ export interface components {
             visibility: string;
             /** Owner Team Id */
             owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -21179,6 +21200,11 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Workspace Id
+             * @description Workspace this MCP server belongs to (required).
+             */
+            workspace_id?: string | null;
+            /**
              * Transport
              * @enum {string}
              */
@@ -21267,6 +21293,8 @@ export interface components {
             visibility: string;
             /** Owner Team Id */
             owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -22908,6 +22936,13 @@ export interface components {
              * @description Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.
              */
             timeout_seconds?: number | null;
+            /**
+             * Input Schema Json
+             * @description Inline JSON Schema defining the node's input shape.
+             */
+            input_schema_json?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Output Schema Json
              * @description Inline JSON Schema defining the node's output shape.
@@ -30292,6 +30327,11 @@ export interface components {
         farna__api__routes__parameter_schemas__SchemaCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this parameter schema belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Parameters */
@@ -30345,6 +30385,12 @@ export interface components {
              * Format: uuid
              */
             account_id: string;
+            /** Visibility */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
         };
         /** SchemaUpdate */
         farna__api__routes__parameter_schemas__SchemaUpdate: {
@@ -39831,6 +39877,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -42331,6 +42378,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -52158,6 +52206,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -52327,6 +52376,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;

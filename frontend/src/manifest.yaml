@@ -9218,6 +9218,33 @@ elements:
       - testid: settings-observability-readonly
         type: element
         dynamic_testid: false
+      - testid: settings-observability-agent-trace-description
+        type: element
+        dynamic_testid: false
+      - testid: settings-observability-agent-trace-provider
+        type: input
+        dynamic_testid: false
+      - testid: settings-observability-agent-trace-toggle
+        type: button
+        dynamic_testid: false
+      - testid: settings-observability-agent-trace-host
+        type: input
+        dynamic_testid: false
+      - testid: settings-observability-agent-trace-project-id
+        type: input
+        dynamic_testid: false
+      - testid: settings-observability-agent-trace-public-key-ref
+        type: input
+        dynamic_testid: false
+      - testid: settings-observability-agent-trace-secret-key-ref
+        type: input
+        dynamic_testid: false
+      - testid: settings-observability-agent-trace-public-key-stored
+        type: element
+        dynamic_testid: false
+      - testid: settings-observability-agent-trace-secret-key-stored
+        type: element
+        dynamic_testid: false
     /settings/rate-limits:
       - testid: rate-limits-title
         type: element

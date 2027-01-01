@@ -44,7 +44,7 @@ def _load_migration() -> ModuleType:
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
     module = _load_migration()
     assert module.revision == "0421_scim_managed_marker"
-    assert module.down_revision == "0420_unattributed_preauth_errors"
+    assert module.down_revision == "0421_definition_workspace_scope"
     assert assert_single_linear_head(script_directory()) == "0421_scim_managed_marker"
     assert not classify_file(_MIGRATION_PATH)
 
