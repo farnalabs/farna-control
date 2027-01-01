@@ -70,7 +70,7 @@ ADMIN_ONLY_ROUTES = (
 
 #: Routes that redirect (or are a legacy alias) and would now fail the crawl's
 #: unexpected-redirect check if listed.
-REDIRECTING_ROUTES = ("/dashboard", "/remy", "/settings/remy", "/admin/remy")
+REDIRECTING_ROUTES = ("/dashboard",)
 
 
 def load_workflow() -> dict[str, Any]:

@@ -2,8 +2,8 @@
 // Companion to CheckEditorView.spec.ts (CRUD) and
 // CheckEditorViewPolicyGate.spec.ts (policy gate). Assertions target DOM state
 // and the emitted request body, never the server's internals.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { nextTick } from 'vue'
@@ -36,12 +36,6 @@ const apiGET = api.GET as ReturnType<typeof vi.fn>
 const apiPOST = api.POST as ReturnType<typeof vi.fn>
 const apiPUT = api.PUT as ReturnType<typeof vi.fn>
 const apiDELETE = api.DELETE as ReturnType<typeof vi.fn>
-
-const i18n = createI18n({
-  legacy: false,
-  locale: 'en-US',
-  messages: { 'en-US': enUS },
-})
 
 const CHECK_PUT_URL = '/api/v1/checks/{check_id}'
 
@@ -78,6 +72,13 @@ function installRouter(overrides: RouterOverrides = {}) {
     }
     if (url === '/api/v1/pipelines/{pipeline_id}/graph') return ok({ nodes: [] })
     if (url === '/api/v1/checks') return ok({ items: checksList })
+    if (url === '/api/v1/plan') {
+      return ok({
+        license: { tier: 'community' },
+        dev_mode: false,
+        flags: [{ name: 'eval_system', currently_active: true }],
+      })
+    }
     if (url === '/api/v1/model-backends') {
       if (overrides.modelBackends) return overrides.modelBackends()
       return ok({ items: modelBackends })
@@ -108,7 +109,18 @@ const viewStubs = {
   PageHeader: { template: '<div />' },
 }
 
+// Unmount every wrapper after its test so pending plan/backend requests cannot
+// settle into a later spec's shared API mock.
+enableAutoUnmount(afterEach)
+
 function mountView() {
+  // A fresh i18n instance per mount avoids re-registering the same plugin on a
+  // second app, which would emit duplicate-component warnings.
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en-US',
+    messages: { 'en-US': enUS },
+  })
   return mount(CheckEditorView, { global: { plugins: [i18n], stubs: viewStubs } })
 }
 

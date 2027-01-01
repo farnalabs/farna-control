@@ -281,7 +281,7 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
-import { formatApiError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { usePlanStore } from '../stores/planStore'
 import FeatureGate from '../components/FeatureGate.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
@@ -552,7 +552,7 @@ async function onCurrencyChange(value: unknown) {
   settings.value.currency = String(value) as 'USD' | 'EUR' | 'GBP'
   currencySaveError.value = null
   try {
-    await api.PUT('/api/v1/admin/costs/controls', { body: { currency: settings.value.currency } })
+    throwOnError(await api.PUT('/api/v1/admin/costs/controls', { body: { currency: settings.value.currency } }))
   } catch {
     settings.value.currency = prev
     currencySaveError.value = t('views.AdminCostControlsView.failed_to_save_currency')

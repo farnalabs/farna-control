@@ -111,6 +111,39 @@ _STACK_SPECIALIZATIONS: dict[str, dict[str, Any]] = {
         "prompt_template": "You are the TypeScript and Vue Fixer.",
     },
 }
+_GENERIC_GUIDANCE_SLUG = "generic-check-discovery-guidance"
+_GENERIC_ROLES: dict[str, dict[str, Any]] = {
+    "implementer": {
+        "id": "00000000-0000-0000-0000-0000000000bb",
+        "name": "Implementer",
+        "base": "implementer-base",
+        "role_target": "implementer-role",
+        "snippets": (_GENERIC_GUIDANCE_SLUG,),
+        "commands": _HARNESS_LAUNCH_COMMAND,
+        "permissions": _BASE_ROLE_POSTURE,
+        "prompt_template": "You are the Implementer.",
+    },
+    "reviewer": {
+        "id": "00000000-0000-0000-0000-0000000000bc",
+        "name": "Reviewer",
+        "base": "reviewer-base",
+        "role_target": "reviewer-role",
+        "snippets": (_GENERIC_GUIDANCE_SLUG,),
+        "commands": _HARNESS_LAUNCH_COMMAND,
+        "permissions": _REVIEWER_ROLE_POSTURE,
+        "prompt_template": "You are the Reviewer.",
+    },
+    "fixer": {
+        "id": "00000000-0000-0000-0000-0000000000bd",
+        "name": "Fixer",
+        "base": "fixer-base",
+        "role_target": "fixer-role",
+        "snippets": (_GENERIC_GUIDANCE_SLUG,),
+        "commands": _HARNESS_LAUNCH_COMMAND,
+        "permissions": _BASE_ROLE_POSTURE,
+        "prompt_template": "You are the Fixer.",
+    },
+}
 _BASE_PROMPTS = {
     "implementer-base": "You are an Implementer.",
     "reviewer-base": "You are a Reviewer.",
@@ -472,6 +505,201 @@ def test_stack_specializations_launch_the_harness_not_the_stack_checks() -> None
                 assert term not in command
 
 
+@pytest.mark.parametrize("slug", tuple(_GENERIC_ROLES))
+def test_generic_role_seed_content(slug: str) -> None:
+    expected = _GENERIC_ROLES[slug]
+    primitive = _seed_blueprint_primitive(slug)
+    content = primitive.content_json or {}
+    assert str(primitive.id) == expected["id"]
+    assert primitive.name == expected["name"]
+    assert primitive.primitive_type == "agent"
+    description = primitive.description.lower()
+    assert "generic default" in description
+    assert "stack-independent" in description
+    assert "optional presets" in description
+    for tag in ("agent", "harness", "generic", "starter", "default", slug):
+        assert tag in primitive.tags
+    assert content["kind"] == "harness"
+    assert content["agent_version"] == 1
+    assert content["agent_version_source"] == "library"
+    assert content["agent_version_status"] == "published"
+    assert content["is_executable"] is True
+    assert content["slug"] == slug
+    assert content["extends"] == {"agent": expected["base"], "version": 1}
+    assert "parent_version_id" not in content
+    assert content["harness"] == "opencodev1"
+    assert content["model_class"] == "builder"
+    assert content["required_environment_capabilities"] == ["harness:opencodev1"]
+    assert content["prompt_template"] == expected["prompt_template"]
+    assert content["agent_commands"] == expected["commands"]
+    assert content["permissions_json"] == expected["permissions"]
+    assert not content["mcp_servers"]
+    assert not content["secret_refs"]
+    assert not content.get("files")
+    assert "skill/" not in json.dumps(content)
+    expected_snippet_slugs = set(expected["snippets"])
+    snippet_slugs = {snippet["slug"] for snippet in content["snippets"]}
+    assert snippet_slugs == expected_snippet_slugs
+    assert snippet_slugs.isdisjoint(_BASE_SNIPPET_SLUGS)
+    assert snippet_slugs.isdisjoint(_STACK_PRESET_SLUGS)
+    assert snippet_slugs.isdisjoint(_SCOPED_GUIDANCE_SLUGS)
+    assert snippet_slugs.isdisjoint(_RETIRED_GENERIC_LENS_SLUGS)
+    assert {snippet["kind"] for snippet in content["snippets"]} == {"guidance"}
+    assert {ref["target_key"] for ref in content["snippet_refs"]} == expected_snippet_slugs
+    assert {ref["mode"] for ref in content["snippet_refs"]} == {"include"}
+    for snippet in content["snippets"]:
+        assert not snippet["config_json"]
+        body = snippet["body"]
+        assert "inspect" in body
+        assert "CI" in body
+        assert "test, lint, type-check" in body
+        assert len(body) < 800
+    serialized = json.dumps(content, sort_keys=True).lower()
+    for term in _FORBIDDEN_STACK_OR_ENV_TERMS:
+        assert term not in serialized, f"{slug} content contains forbidden term {term!r}"
+    for term in ("fastapi", "pydantic", "pnpm"):
+        assert term not in serialized
+    if slug == "reviewer":
+        assert content["permissions_json"]["edit"] == "deny"
+        assert content["permissions_json"]["write"] == "deny"
+        assert content["permissions_json"]["mcp"] == "deny"
+    else:
+        assert content["permissions_json"]["edit"] == "allow"
+        assert content["permissions_json"]["write"] == "allow"
+        assert content["permissions_json"]["mcp"] == "ask"
+
+
+def test_generic_roles_share_one_discovery_guidance_snippet() -> None:
+    occurrences: list[dict[str, Any]] = []
+    for slug in _GENERIC_ROLES:
+        content = _seed_blueprint_primitive(slug).content_json or {}
+        occurrences.extend(snippet for snippet in content["snippets"] if snippet["slug"] == _GENERIC_GUIDANCE_SLUG)
+    assert len(occurrences) == 3
+    assert len({json.dumps(item, sort_keys=True) for item in occurrences}) == 1
+
+
+def test_generic_roles_launch_the_harness_not_stack_commands() -> None:
+    for slug in _GENERIC_ROLES:
+        content = _seed_blueprint_primitive(slug).content_json or {}
+        commands = content["agent_commands"]
+        assert commands == _HARNESS_LAUNCH_COMMAND
+        for command in commands:
+            for term in _STACK_CHECK_COMMAND_TERMS:
+                assert term not in command
+
+
+@pytest.mark.parametrize("slug", tuple(_GENERIC_ROLES))
+async def test_generic_role_composes_onto_its_base(session: AsyncSession, registry: None, slug: str) -> None:
+    from farna.core.library_service import preflight
+
+    expected = _GENERIC_ROLES[slug]
+    base_agent, base_version = await _materialize_blueprint(session, expected["base"])
+    assert base_agent.is_executable is False
+    primitive = _seed_blueprint_primitive(slug)
+    entry = _agent_bundle_entry(primitive, {})
+    assert entry["slug"] == slug
+    assert entry["is_executable"] is True
+    assert entry["extends"] == {"agent": expected["base"], "version": 1}
+    issues = await preflight._agent_definition_issues(session, ORG_ID, {"agents": [entry]})
+    assert not issues
+    child_agent = await seed_agent(session, name=primitive.name, slug=f"{slug}-source", kind="harness")
+    child_version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=child_agent,
+        ad=entry,
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_actor=_SECRET_ACTOR,
+    )
+    assert child_version is not None
+    assert child_version.parent_version_id == base_version.id
+    assert child_version.status == "published"
+    assert child_version.version_no == 1
+    assert child_version.kind == "harness"
+    assert child_version.agent_commands == expected["commands"]
+    assert child_agent.is_executable is True
+    assert child_agent.slug == slug
+
+    resolved = child_version.resolved_json or {}
+    base_resolved = base_version.resolved_json or {}
+    child_roles = {item["targetKey"]: item for item in resolved["roleSnippets"]}
+    base_roles = {item["targetKey"]: item for item in base_resolved["roleSnippets"]}
+    child_guidance = {item["targetKey"]: item for item in resolved["guidanceSnippets"]}
+    base_guidance = {item["targetKey"]: item for item in base_resolved["guidanceSnippets"]}
+    assert set(child_roles) == set(base_roles)
+    assert {"agent-work-contract", expected["role_target"]} <= set(child_roles)
+    for target_key, base_item in base_roles.items():
+        assert child_roles[target_key]["origin"] == "parent"
+        assert child_roles[target_key]["body"] == base_item["body"]
+    assert set(base_guidance) <= set(child_guidance)
+    for target_key, base_item in base_guidance.items():
+        assert child_guidance[target_key]["origin"] == "parent"
+        assert child_guidance[target_key]["body"] == base_item["body"]
+    expected_snippet_slugs = set(expected["snippets"])
+    assert set(child_guidance) == set(base_guidance) | expected_snippet_slugs
+    assert child_guidance[_GENERIC_GUIDANCE_SLUG]["origin"] == "version"
+    assert child_guidance[_GENERIC_GUIDANCE_SLUG]["body"].strip()
+    if slug == "reviewer":
+        verdict = child_guidance["reviewer-verdict-contract"]
+        assert verdict["origin"] == "parent"
+        assert "APPROVE or REQUEST_CHANGES" in verdict["body"]
+        assert "Severity definitions" in verdict["body"]
+    assert set(child_guidance).isdisjoint(_STACK_PRESET_SLUGS)
+    assert set(child_guidance).isdisjoint(_SCOPED_GUIDANCE_SLUGS)
+    assert not resolved["files"]
+    assert resolved["permissions"] == expected["permissions"]
+    if slug == "reviewer":
+        assert base_resolved["permissions"]["mcp"] == "ask"
+        assert resolved["permissions"]["edit"] == "deny"
+        assert resolved["permissions"]["write"] == "deny"
+        assert resolved["permissions"]["mcp"] == "deny"
+    else:
+        assert resolved["permissions"]["edit"] == "allow"
+        assert resolved["permissions"]["write"] == "allow"
+        assert resolved["permissions"]["shell"] == "ask"
+        assert resolved["permissions"]["network"] == "deny"
+        assert resolved["permissions"]["mcp"] == "ask"
+        assert resolved["permissions"]["task"] == "deny"
+    assert resolved["model"]["modelClass"] == "builder"
+    assert resolved["harness"] == "opencodev1"
+    assert resolved["requiredEnvironmentCapabilities"] == ["harness:opencodev1"]
+    assert resolved["provenance"]["parent"]["chain"] == [str(base_version.id)]
+
+    exported = await export_agent_version_fields(session, child_agent, child_version, [], [])
+    assert exported["parent_version_id"] == str(base_version.id)
+    assert exported["extends"] == {"agent": expected["base"], "version": 1}
+    assert exported["is_executable"] is True
+    exported_targets = {ref["target_key"] for ref in exported["snippet_refs"]}
+    assert exported_targets == expected_snippet_slugs
+    assert exported_targets.isdisjoint(base_roles)
+    assert exported_targets.isdisjoint(base_guidance)
+
+    round_trip = {**exported, "slug": f"{slug}-imported"}
+    imported_agent = await seed_agent(session, name=f"{expected['name']} Imported", slug=f"{slug}-imported", kind="harness")
+    imported_version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=imported_agent,
+        ad=round_trip,
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_actor=_SECRET_ACTOR,
+    )
+    assert imported_version is not None
+    assert imported_version.parent_version_id == base_version.id
+    assert imported_version.status == "published"
+    imported_resolved = imported_version.resolved_json or {}
+    for key in ("roleSnippets", "guidanceSnippets"):
+        child_items = {item["targetKey"]: item["body"] for item in resolved[key]}
+        imported_items = {item["targetKey"]: item["body"] for item in imported_resolved[key]}
+        assert imported_items == child_items
+    assert not imported_resolved["files"]
+    assert imported_resolved["permissions"] == resolved["permissions"]
+    assert imported_resolved["harness"] == resolved["harness"]
+    assert imported_resolved["model"]["modelClass"] == resolved["model"]["modelClass"]
+
+
 def test_stack_presets_and_scoped_guidance_are_shared_snippets() -> None:
     occurrences: dict[str, list[dict[str, Any]]] = {}
     for slug in _STACK_SPECIALIZATIONS:
@@ -543,6 +771,10 @@ def test_agent_definitions_use_one_canonical_place_per_rule() -> None:
         content = _seed_blueprint_primitive(slug).content_json or {}
         assert content["prompt_template"] == expected["prompt_template"]
         definitions.append((slug, content))
+    for slug, expected in _GENERIC_ROLES.items():
+        content = _seed_blueprint_primitive(slug).content_json or {}
+        assert content["prompt_template"] == expected["prompt_template"]
+        definitions.append((slug, content))
     for slug, content in definitions:
         assert "- " not in content["prompt_template"]
         seen: dict[str, str] = {}
@@ -594,6 +826,9 @@ def test_role_blueprint_docs_describe_trimmed_contract_and_shell_caveat() -> Non
         "shell: ask",
         "cannot widen an inherited permission",
         "standalone (non-extending) agent version",
+        "generic default",
+        "stack-independent",
+        "optional presets",
     ):
         assert term in docs
     assert "must explicitly set `shell: allow` in its own agent version" not in docs

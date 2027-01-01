@@ -1788,6 +1788,7 @@ class TestSaqWorkerSettings:
             "dispatcher_reconcile",
             "decision_record_reconcile",
             "claim_expiry",
+            "guardrail_evasion_sweep",
             "connector_health_checks",
             "hitl_overdue",
             "hitl_deadline_warning",

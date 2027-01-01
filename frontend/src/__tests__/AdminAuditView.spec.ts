@@ -20,6 +20,12 @@ vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
 
+// The view triggers the plan bootstrap on mount; stub it so this spec exercises
+// only the audit endpoints and does not emit plan warnings to stderr.
+vi.mock('../stores/planStore', () => ({
+  usePlanStore: () => ({ fetchPlan: vi.fn().mockResolvedValue(undefined) }),
+}))
+
 import AdminAuditView from '../views/AdminAuditView.vue'
 import StateTabs from '../components/shared/StateTabs.vue'
 import { api, getAccessToken } from '../lib/api/client'

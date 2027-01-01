@@ -5072,7 +5072,12 @@ jobs:
   # ---------------------------------------------------------------------------
   windows-installer:
     name: Build and sign Windows installer
-    needs: [release, bundle, windows-native-artifacts]
+    # FAR-3782: no dependency on `bundle` (the release bundle build). The
+    # installer consumes only `inputs.version`, `needs.release.outputs.rc_tag`
+    # and `needs.windows-native-artifacts.outputs.payload_sha256`, so it builds
+    # and signs in parallel with the bundle and the macOS chain. The final
+    # manifest, attestation and publication still require BOTH to succeed.
+    needs: [release, windows-native-artifacts]
     # FAR-2745 (M3): a resume never builds - see windows-native-artifacts.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     # The reusable workflow declares OIDC and attestation permissions for its

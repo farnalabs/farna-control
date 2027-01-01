@@ -62,6 +62,18 @@ _INSTALL_ENTITY_ROWS_SNIPPET = "FROM collection_install_entity"
 
 _LOGIN_LOCKOUT_SNIPPET = "login_lockouts"
 
+#: FAR-3746: internal callers now resolve the Default workspace explicitly via
+#: ``ensure_default_workspace`` (no hidden CRUD fallback). Its first read is a
+#: SELECT over ``workspaces``; serve "no row" so the helper creates one unless
+#: the test stubs the row/helper itself.
+_WORKSPACES_ROW_SNIPPET = "FROM workspaces"
+
+
+def _is_workspace_row_query(stmt: Any) -> bool:
+    if not isinstance(stmt, Select):
+        return False
+    return _WORKSPACES_ROW_SNIPPET.lower() in str(stmt).lower()
+
 
 def _is_login_lockout_query(stmt: Any) -> bool:
     return _LOGIN_LOCKOUT_SNIPPET in str(stmt).lower()
@@ -288,6 +300,10 @@ def configure_mock_session(session: AsyncMock, *, allow_empty_execute: bool = Fa
                 rls_result = MagicMock()
                 rls_result.scalar.return_value = None
                 return rls_result
+            if _is_workspace_row_query(args[0] if args else None):
+                workspace_result = MagicMock()
+                workspace_result.scalar_one_or_none.return_value = None
+                return workspace_result
             if _is_run_node_outputs_query(args[0] if args else None):
                 rows_result = MagicMock()
                 rows_result.all.return_value = []

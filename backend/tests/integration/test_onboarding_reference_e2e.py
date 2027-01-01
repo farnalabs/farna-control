@@ -6,6 +6,7 @@ import os
 import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -36,6 +37,20 @@ _VALID_32 = "a" * 32
 _PREFLIGHT_PATH = "/api/v1/onboarding/reference-stack"
 _RUN_PATH = "/api/v1/onboarding/reference-stack/run"
 _REPO = "acme/repo"
+_REPOSITORY_PATH = str(Path(__file__).resolve().parents[1] / "fixtures" / "python_uv_pytest_repository")
+
+
+def _run_body(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "ticket_ref": _TICKET_REF,
+        "repository": _REPO,
+        "base_branch": "main",
+        "repository_path": _REPOSITORY_PATH,
+    }
+    body.update(overrides)
+    return body
+
+
 _TICKET_REF = "FAR-3388"
 _BRANCH = "farna/ticket/far-3388"
 _PR_URL = "https://github.com/acme/repo/pull/17"
@@ -341,7 +356,7 @@ async def test_wizard_preflight_and_governed_run_produce_one_receipt_with_proven
             first = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
-                json={"ticket_ref": _TICKET_REF, "repository": _REPO, "base_branch": "main"},
+                json=_run_body(),
             )
             assert first.status_code == 200, first.text
             receipt = first.json()
@@ -354,7 +369,7 @@ async def test_wizard_preflight_and_governed_run_produce_one_receipt_with_proven
             second = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
-                json={"ticket_ref": _TICKET_REF, "repository": _REPO, "base_branch": "main"},
+                json=_run_body(),
             )
             assert second.status_code == 200, second.text
             repeated = second.json()
@@ -453,6 +468,11 @@ async def test_wizard_run_refuses_a_missing_connection_without_creating_a_run(
         assert preflight_response.status_code == 200, preflight_response.text
         preflight = preflight_response.json()
         assert preflight["ready_to_run"] is False
+        assert preflight["stop_state"] == {
+            "code": "first_run.reference_stack.tracker_connection_missing",
+            "sentence": "No active ticket tracker connection is configured.",
+            "remedy": "Open Connections and add a ticket tracker connection, then run the wizard again.",
+        }
         steps = {step["key"]: step for step in preflight["steps"]}
         assert steps[_CONNECTIONS]["state"] == "needs_setup"
         assert steps[_CONNECTIONS]["remedy"] is not None
@@ -462,12 +482,42 @@ async def test_wizard_run_refuses_a_missing_connection_without_creating_a_run(
             response = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
-                json={"ticket_ref": _TICKET_REF, "repository": _REPO},
+                json=_run_body(),
             )
         assert response.status_code == 409, response.text
         problem = response.json()
         assert problem["code"] == "first_run.reference_stack.tracker_connection_missing"
-        assert "Open Connections" in problem["detail"]
+        assert problem["detail"] == "No active ticket tracker connection is configured."
+        assert "Open Connections" in problem["remedy"]
+        runs, deliveries, pipelines = await _counts_for_org(db_engine, org_id)
+        assert runs == 0
+        assert deliveries == 0
+        assert pipelines == 0
+    finally:
+        await _cleanup(db_engine, org_id)
+
+
+async def test_wizard_run_refuses_a_declined_repository_probe_without_creating_a_run(
+    db_engine: AsyncEngine,
+    integration_client: AsyncClient,
+    tmp_path: Path,
+) -> None:
+    org_id, account_id = await _seed_ready_org(db_engine)
+    headers = _headers(org_id, account_id)
+    (tmp_path / "README.md").write_text("# unrecognised repository", encoding="utf-8")
+    try:
+        with _runner_ready(), _provider_wire() as wire:
+            response = await integration_client.post(
+                _RUN_PATH,
+                headers=headers,
+                json=_run_body(repository_path=str(tmp_path)),
+            )
+        assert response.status_code == 409, response.text
+        problem = response.json()
+        assert problem["code"] == "first_run.reference_stack.repository_probe_declined"
+        assert "no pyproject.toml" in problem["detail"]
+        assert "Python with uv and pytest" in problem["remedy"]
+        assert wire["pull_request_creates"] == 0
         runs, deliveries, pipelines = await _counts_for_org(db_engine, org_id)
         assert runs == 0
         assert deliveries == 0
@@ -499,12 +549,13 @@ async def test_wizard_run_refuses_a_missing_execution_environment_without_creati
             response = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
-                json={"ticket_ref": _TICKET_REF, "repository": _REPO},
+                json=_run_body(),
             )
         assert response.status_code == 409, response.text
         problem = response.json()
         assert problem["code"] == "first_run.reference_stack.execution_environment_missing"
-        assert "Runners" in problem["detail"]
+        assert problem["detail"] == "No runner environment profile is configured."
+        assert "Runners" in problem["remedy"]
         runs, deliveries, pipelines = await _counts_for_org(db_engine, org_id)
         assert runs == 0
         assert deliveries == 0
@@ -520,11 +571,15 @@ async def test_wizard_run_refuses_whitespace_and_invalid_inputs_without_creating
     org_id, account_id = await _seed_ready_org(db_engine)
     headers = _headers(org_id, account_id)
     try:
+        missing_repository_path = _run_body()
+        del missing_repository_path["repository_path"]
         payloads = (
-            {"ticket_ref": "   ", "repository": _REPO},
-            {"ticket_ref": _TICKET_REF, "repository": "   "},
-            {"ticket_ref": _TICKET_REF, "repository": _REPO, "base_branch": "   "},
-            {"ticket_ref": "a/../b", "repository": _REPO},
+            _run_body(ticket_ref="   "),
+            _run_body(repository="   "),
+            _run_body(base_branch="   "),
+            _run_body(ticket_ref="a/../b"),
+            _run_body(repository_path="   "),
+            missing_repository_path,
         )
         for payload in payloads:
             response = await integration_client.post(_RUN_PATH, headers=headers, json=payload)
@@ -543,7 +598,7 @@ async def test_wizard_run_concurrent_duplicates_yield_one_run_and_the_same_recei
 ) -> None:
     org_id, account_id = await _seed_ready_org(db_engine)
     headers = _headers(org_id, account_id)
-    payload = {"ticket_ref": _TICKET_REF, "repository": _REPO, "base_branch": "main"}
+    payload = _run_body()
     try:
         with _runner_ready(), _provider_wire() as wire:
             first, second = await asyncio.gather(
@@ -575,7 +630,7 @@ async def test_wizard_run_canonicalises_a_spaced_lowercase_ticket_ref_and_replay
             first = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
-                json={"ticket_ref": "  far 3388  ", "repository": _REPO, "base_branch": "main"},
+                json=_run_body(ticket_ref="  far 3388  "),
             )
             assert first.status_code == 200, first.text
             receipt = first.json()
@@ -586,7 +641,7 @@ async def test_wizard_run_canonicalises_a_spaced_lowercase_ticket_ref_and_replay
             second = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
-                json={"ticket_ref": "FAR-3388", "repository": _REPO, "base_branch": "main"},
+                json=_run_body(ticket_ref="FAR-3388"),
             )
             assert second.status_code == 200, second.text
             assert second.json() == receipt
@@ -661,7 +716,7 @@ async def test_wizard_refuses_team_private_resources_and_preflight_marks_needs_s
             response = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
-                json={"ticket_ref": _TICKET_REF, "repository": _REPO},
+                json=_run_body(),
             )
         assert response.status_code == 409, response.text
         problem = response.json()
@@ -701,7 +756,7 @@ async def test_wizard_falls_through_to_a_ready_profile_and_uses_it_for_the_run(
             response = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
-                json={"ticket_ref": _TICKET_REF, "repository": _REPO, "base_branch": "main"},
+                json=_run_body(),
             )
         assert response.status_code == 200, response.text
         assert response.json()["outcome"] == "created"
@@ -739,7 +794,7 @@ async def test_wizard_excludes_a_team_private_model_backend(
             response = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
-                json={"ticket_ref": _TICKET_REF, "repository": _REPO},
+                json=_run_body(),
             )
         assert response.status_code == 409, response.text
         assert response.json()["code"] == "first_run.reference_stack.model_routing_missing"
@@ -753,7 +808,7 @@ async def test_wizard_pending_delivery_resumes_after_a_failed_attempt(
 ) -> None:
     org_id, account_id = await _seed_ready_org(db_engine)
     headers = _headers(org_id, account_id)
-    payload = {"ticket_ref": _TICKET_REF, "repository": _REPO, "base_branch": "main"}
+    payload = _run_body()
     try:
         with _runner_ready(), _provider_wire() as wire:
             wire["fail_pull_request"] = True
@@ -798,8 +853,8 @@ async def test_wizard_concurrent_different_tickets_share_one_pipeline_with_disti
 ) -> None:
     org_id, account_id = await _seed_ready_org(db_engine)
     headers = _headers(org_id, account_id)
-    first_payload = {"ticket_ref": "FAR-3401", "repository": _REPO, "base_branch": "main"}
-    second_payload = {"ticket_ref": "FAR-3402", "repository": _REPO, "base_branch": "main"}
+    first_payload = _run_body(ticket_ref="FAR-3401")
+    second_payload = _run_body(ticket_ref="FAR-3402")
     try:
         with _runner_ready(), _provider_wire() as wire:
             first, second = await asyncio.gather(

@@ -402,6 +402,44 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     })
   })
 
+  it('graph load failure via a resolved error envelope shows the nodes error', async () => {
+    apiGET.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/pipelines/{pipeline_id}/graph') {
+        return { data: undefined, error: { detail: 'graph rejected' } }
+      }
+      return { data: { items: [] } }
+    })
+    const wrapper = mountView()
+    await flush()
+
+    await selectPipeline(wrapper, 'p1')
+    await flush()
+
+    const nodesAlert = wrapper
+      .findAllComponents(ErrorAlert)
+      .find((a) => a.props('message') === 'views.CheckEditorView.failed_to_load_nodes')
+    expect(nodesAlert?.exists()).toBe(true)
+  })
+
+  it('checks load failure via a resolved error envelope shows the checks error', async () => {
+    apiGET.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/checks') {
+        return { data: undefined, error: { detail: 'checks rejected' } }
+      }
+      return { data: { items: [] } }
+    })
+    const wrapper = mountView()
+    await flush()
+
+    await selectPipeline(wrapper, 'p1')
+    await flush()
+
+    const checksAlert = wrapper
+      .findAllComponents(ErrorAlert)
+      .find((a) => a.props('message') === 'views.CheckEditorView.failed_to_load_checks')
+    expect(checksAlert?.exists()).toBe(true)
+  })
+
   it('checks load failure shows the checks error', async () => {
     apiGET.mockImplementation(async (url: string) => {
       if (url === '/api/v1/checks') throw new Error('checks down')
@@ -628,6 +666,28 @@ describe('CheckEditorView — FAR-617 pipeline/node/check CRUD coverage', () => 
     await flush()
 
     expect(wrapper.text()).toContain('views.CheckEditorView.check_already_deleted')
+  })
+
+  it('delete failure via a resolved error envelope surfaces the error message', async () => {
+    apiGET.mockImplementation(async (url: string) => {
+      if (url === PERMISSIONS_URL) return permissionsOk([CHECK_DELETE_PERMISSION])
+      if (url === '/api/v1/checks') return { data: { items: [checkItem()] } }
+      return { data: { items: [] } }
+    })
+    apiDELETE.mockResolvedValue({ data: undefined, error: { detail: 'delete rejected' } })
+    const wrapper = mountView()
+    await flush()
+
+    await selectPipeline(wrapper, 'p1')
+    await flush()
+
+    await wrapper.find('[data-testid="check-editor-delete"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="check-editor-confirm-delete"]').trigger('click')
+    await flush()
+
+    expect(wrapper.text()).toContain('delete rejected')
+    expect(wrapper.text()).toContain('Existing Check')
   })
 
   it('empty checks list renders the EmptyState after a pipeline is selected', async () => {

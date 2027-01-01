@@ -138,6 +138,17 @@ describe('useLocaleStore', () => {
     expect(store.locale).toBe('fr-FR')
   })
 
+  it('syncToBackend logs a resolved error envelope instead of ignoring it', async () => {
+    getAccessTokenMock.mockReturnValue('token-1')
+    apiPut.mockResolvedValue({ data: null, error: { detail: 'settings rejected' } })
+    const store = useLocaleStore()
+
+    await expect(store.setLocale('fr-FR' as never)).resolves.toBeUndefined()
+
+    expect(warnSpy).toHaveBeenCalledWith('[locale] Failed to sync locale to backend', { detail: 'settings rejected' })
+    expect(store.locale).toBe('fr-FR')
+  })
+
   it('initLocale prefers the backend locale preference', async () => {
     getAccessTokenMock.mockReturnValue('token-1')
     apiGet.mockResolvedValue({ data: { locale: 'fr-FR' }, error: null })
@@ -169,6 +180,18 @@ describe('useLocaleStore', () => {
     await expect(store.initLocale()).resolves.toBeUndefined()
 
     expect(warnSpy).toHaveBeenCalled()
+    expect(store.locale).toBe('en-US')
+    expect(store.initialized).toBe(true)
+  })
+
+  it('initLocale logs a resolved error envelope from the backend fetch and falls through', async () => {
+    getAccessTokenMock.mockReturnValue('token-1')
+    apiGet.mockResolvedValue({ data: null, error: { detail: 'settings rejected' } })
+    const store = useLocaleStore()
+
+    await expect(store.initLocale()).resolves.toBeUndefined()
+
+    expect(warnSpy).toHaveBeenCalledWith('[locale] Failed to fetch locale from backend', { detail: 'settings rejected' })
     expect(store.locale).toBe('en-US')
     expect(store.initialized).toBe(true)
   })

@@ -2055,6 +2055,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "delete",
         "operation_id": "revoke_client_api_v1_admin_scim_clients__client_row_id__delete",
     },
+    {
+        # The opt-in agent trace settings extended update_observability_settings.
+        # The PUT needs an authenticated org admin plus a DB write, so pin the
+        # wire shape deterministically against ``OtelSettingsResponse``.
+        "path": "/api/v1/settings/observability",
+        "method": "put",
+        "operation_id": "update_observability_settings_api_v1_settings_observability_put",
+    },
     # FAR-2042 added the judge-backend registry (ADR 066 S3). Its JSON routes
     # are gated on the org-scoped typed_judge flag (default off) and need
     # seeded registry rows, so their wire shapes are pinned deterministically
@@ -2485,6 +2493,27 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "email": "admin@example.com",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
     },
+    # The opt-in agent trace settings extended the observability wire shape.
+    # The PUT requires an authenticated org admin plus a DB write, so pin the
+    # deterministic ``OtelSettingsResponse`` shape (including the agent_trace
+    # block and its has_*_ref booleans, never the vault references themselves).
+    "/api/v1/settings/observability": {
+        "otlp_endpoint": "http://otel-collector:4318",
+        "otlp_headers": {"Authorization": "masked"},
+        "export_interval_seconds": 10,
+        "langsmith_enabled": False,
+        "has_langsmith_api_key": False,
+        "effective_otlp_endpoint": "http://otel-collector:4318",
+        "env_override_active": False,
+        "agent_trace": {
+            "enabled": True,
+            "provider": "langfuse",
+            "host": "https://langfuse.example.com",
+            "project_id": "contract-project",
+            "has_public_key_ref": True,
+            "has_secret_key_ref": True,
+        },
+    },
     # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
     # every required wire key; a created pipeline has no graph yet and the two
     # node conversions return the graph they just rewrote, so empty lists are
@@ -2808,6 +2837,11 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 ],
             },
         ],
+        "stop_state": {
+            "code": "first_run.reference_stack.tracker_connection_missing",
+            "sentence": "No active ticket tracker connection is configured.",
+            "remedy": "Open Connections and add a ticket tracker connection, then run the wizard again.",
+        },
     },
     "/api/v1/onboarding/reference-stack/run": {
         "outcome": "opened_pull_request",
@@ -4698,10 +4732,10 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/runs/purge": {"purged_count": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}/reassign-all": {"reassigned": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/invite": {"id": "", "invite_url": "", "expires_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/{user_id}/reset-password": {"temporary_password": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": "", "scim_managed": False},
+    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},
     "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
     # FAR-3646 added ``scim_managed`` to the team read/update responses.
@@ -4750,7 +4784,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "role": "operator",
         "created_at": "2026-01-02T03:04:05Z",
     },
-    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},  # FAR-3177 admin round-trip
     # FAR-3177 service-account lifecycle round-trip payloads (required keys +
     # types, validated against both the OpenAPI schema and the generated
     # frontend type). The list read shares its path with the create POST, so

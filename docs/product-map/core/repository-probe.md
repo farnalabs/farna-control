@@ -36,7 +36,11 @@ inspects `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, the eslint config
 files and the vitest config files, requires TypeScript linkage (a `typescript`
 package dependency or `tsconfig.json`) and discovers the pnpm toolchain, vitest
 test and eslint lint commands. Infra-only core surface with a first-run wizard
-step on `/`.
+step on `/`. `POST /api/v1/onboarding/repository-probe` remains the probe
+surface for the first-run wizard; the reference stack wizard's governed run
+endpoint requires the repository path and re-runs the probe before any
+requirement resolution or run creation, refusing a declined repository with
+`first_run.reference_stack.repository_probe_declined`.
 
 ## Behaviors
 

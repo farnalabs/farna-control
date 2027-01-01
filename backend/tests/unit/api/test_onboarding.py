@@ -152,7 +152,7 @@ def test_seed_examples(client: TestClient, mock_session: AsyncMock) -> None:
         patch("farna.api.routes.onboarding.create_schema", return_value=mock_schema),
         patch("farna.api.routes.onboarding.create_schema_version") as mock_create_sv,
         patch("farna.api.routes.onboarding.create_agent", return_value=mock_agent),
-        patch("farna.api.routes.onboarding.create_pipeline", return_value=mock_pipeline),
+        patch("farna.api.routes.onboarding.create_pipeline", return_value=mock_pipeline) as mock_create_pipeline,
         patch("farna.api.routes.onboarding.replace_pipeline_graph"),
     ):
         mock_result = MagicMock()
@@ -165,6 +165,8 @@ def test_seed_examples(client: TestClient, mock_session: AsyncMock) -> None:
     data = resp.json()
     assert data["agent_id"] == str(mock_agent.id)
     assert data["schema_id"] == str(mock_schema.id)
+    # FAR-3746 / ADR 077 §10: the route resolves and passes an explicit workspace.
+    assert isinstance(mock_create_pipeline.await_args.kwargs["workspace_id"], uuid.UUID)
     assert data["pipeline_id"] == str(mock_pipeline.id)
     assert mock_create_sv.call_count == 2
 
@@ -201,7 +203,7 @@ def test_create_starter_pipeline(client: TestClient, mock_session: AsyncMock) ->
 
     with (
         patch("farna.api.routes.onboarding.create_schema", return_value=mock_schema),
-        patch("farna.api.routes.onboarding.create_pipeline", return_value=mock_pipeline),
+        patch("farna.api.routes.onboarding.create_pipeline", return_value=mock_pipeline) as mock_create_pipeline,
         patch("farna.api.routes.onboarding.replace_pipeline_graph"),
     ):
         resp = client.post("/api/v1/onboarding/starter-pipeline")
@@ -210,3 +212,4 @@ def test_create_starter_pipeline(client: TestClient, mock_session: AsyncMock) ->
     data = resp.json()
     assert data["pipeline_id"] == str(mock_pipeline.id)
     assert data["name"] == "SDLC Starter Pipeline"
+    assert isinstance(mock_create_pipeline.await_args.kwargs["workspace_id"], uuid.UUID)

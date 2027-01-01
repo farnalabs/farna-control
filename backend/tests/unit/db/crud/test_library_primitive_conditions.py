@@ -37,7 +37,7 @@ def test_build_list_conditions_emits_every_filter_in_chain_order() -> None:
         org_id=_ORG,
         primitive_type="ignored-when-a-list-is-given",
         primitive_types=["agent", "schema"],
-        search="  Remy  ",
+        search="  Assistant  ",
         source="local",
         excluded_tiers=["in_dev"],
     )
@@ -49,9 +49,9 @@ def test_build_list_conditions_emits_every_filter_in_chain_order() -> None:
     assert sql.index("library_primitives.source =") < sql.index("library_primitives.tier NOT IN")
 
     assert "library_primitives.primitive_type IN ('agent', 'schema')" in sql
-    # ``literal_binds`` renders the bound ``%Remy%`` through the DBAPI escape,
-    # which doubles the wildcards; the value actually bound is ``%Remy%``.
-    assert "library_primitives.name ILIKE '%%Remy%%'" in sql
+    # ``literal_binds`` renders the bound ``%Assistant%`` through the DBAPI escape,
+    # which doubles the wildcards; the value actually bound is ``%Assistant%``.
+    assert "library_primitives.name ILIKE '%%Assistant%%'" in sql
     assert "library_primitives.source = 'local'" in sql
     assert "library_primitives.tier NOT IN ('in_dev')" in sql
 
