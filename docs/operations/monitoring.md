@@ -30,7 +30,7 @@ Occurrence count is cumulative, first seen stays fixed and last seen is
 monotonic; window start is stored for the aggregate window but does not gate writes. The table has a hard
 1000-row cap: when an insert exceeds it the oldest aggregates are evicted.
 Identical failures within 5 seconds are suppressed in process; distinct-key
-admissions are globally bounded to 120 per 60 seconds. Database writes lock
+admissions are capped at 120 per 60 seconds per process. Database writes lock
 per dedupe key. Unattributed records are excluded from organisation error
 lists and exposed only to system administrators through `scope=unattributed`
 on `GET /api/v1/errors/instance` and

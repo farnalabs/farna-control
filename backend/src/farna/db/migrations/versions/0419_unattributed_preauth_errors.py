@@ -8,10 +8,16 @@ that holds pre-auth and unhandled no-organisation failures.
 Expand-only shape
 -----------------
 ``error_events.attribution`` is added NULLABLE and both attribution CHECK
-constraints are added ``NOT VALID`` and validated in separate statements, so a
-populated ``error_events`` table is never scanned under an exclusive lock. The
-partial index is built in the same migration, before any unattributed row
-exists, so its predicate matches no existing rows.
+constraints are added ``NOT VALID`` and validated in separate statements, so the
+table-wide validation scan does not run under an exclusive lock. The partial
+index ``ix_error_events_unattributed_created_at`` is built non-concurrently
+because the single-transaction upgrade cannot run ``CONCURRENTLY``; the plain
+build holds a SHARE lock on ``public.error_events`` (blocking
+INSERT/UPDATE/DELETE on the error path) for one full heap scan plus the B-tree
+build. The attribution column is added in this same migration, so the partial
+predicate matches no existing row and no index entries are written, and the
+build follows the same accepted house pattern as migrations 0378, 0380, 0408,
+0413 and 0416.
 
 Downgrade
 ---------

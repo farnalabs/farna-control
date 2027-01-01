@@ -241,7 +241,7 @@ the `error_forwarders` feature flag.
       cumulative occurrence count, monotonic first/last seen and a separate
       write-rate window start. The hard 1000-row cap evicts the oldest
       aggregates; identical failures are suppressed for 5 seconds and distinct
-      key admissions are globally capped at 120 per 60 seconds, with writes
+      key admissions are capped at 120 per 60 seconds per process, with writes
       locked per dedupe key. Rows written with an organisation set
       `attribution='organisation'`; existing rows with a NULL marker remain
       legal because the migration does not backfill. Both attribution CHECK
