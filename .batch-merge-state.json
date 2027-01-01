@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "5ad1f9d20554202abf13c0a0b8e68927c0847af6",
-  "batch_head_sha": "5ad1f9d20554202abf13c0a0b8e68927c0847af6",
+  "batch_head_sha": "7e6f2f67b00082410795511ab0fd6d18ba2917b7",
   "batch_id": "1798779573-0e08ec32",
   "branch": "batch/1798779573-0e08ec32",
-  "checkpointed_at": "2027-01-01T04:59:46Z",
+  "checkpointed_at": "2027-01-01T04:59:50Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2027-01-01T04:59:50Z",
+      "head_sha": "7e6f2f67b00082410795511ab0fd6d18ba2917b7",
+      "included_count": 1,
+      "pending_count": 0,
+      "pr_number": 5048
+    }
+  ],
   "created_at": "2027-01-01T04:59:33Z",
   "dispatched_at": null,
   "excluded": [
@@ -149,12 +157,7 @@
       "title": "feat(FAR-3679) [partial]: workspace scoping for external agents, MCP servers, parameter schemas and composite templates"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 1,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "fix/pr-4939-review-followup",
       "head_sha": "5b481538da6131cea10a008fae5b18a9843bf363",
@@ -169,8 +172,13 @@
       "title": "fix(FAR-3564): declare input_schema_json on graph nodes and correct PR 4939 follow-up nits"
     }
   ],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-01T04:59:46Z",
+  "updated_at": "2027-01-01T04:59:50Z",
   "version": 1
 }
