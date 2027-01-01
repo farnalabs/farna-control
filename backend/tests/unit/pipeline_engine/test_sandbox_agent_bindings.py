@@ -827,17 +827,15 @@ async def test_resolve_agent_trace_payload_omits_unreadable_instance_slug() -> N
     assert all(not tag.startswith("farna:instance=") for tag in payload.tags)
 
 
-async def test_resolve_agent_trace_payload_fails_loud_for_non_opencode_node() -> None:
-    from farna.core.opencode_trace_config import AgentTraceUnavailableError
+async def test_resolve_agent_trace_payload_skips_non_opencode_node() -> None:
     from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
 
     factory = _fake_trace_session_factory()
     with (
         patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=_LANGFUSE_TRACE_CONFIG)),
         patch("farna.db.rls.set_rls_org", new=AsyncMock()),
-        pytest.raises(AgentTraceUnavailableError) as exc_info,
     ):
-        await _resolve_agent_trace_payload(
+        payload = await _resolve_agent_trace_payload(
             session_factory=factory,
             org_id=_ORG_ID,
             run_id="run-1",
@@ -846,8 +844,7 @@ async def test_resolve_agent_trace_payload_fails_loud_for_non_opencode_node() ->
             node_def={"template_id": "custom", "agent_commands": ["python3 main.py"]},
             sandbox_mode="llm",
         )
-    assert exc_info.value.error_code == "config.error"
-    assert "cannot be traced" in str(exc_info.value)
+    assert payload is None
 
 
 async def test_resolve_agent_trace_payload_wraps_missing_vault_ref() -> None:

@@ -77,62 +77,6 @@
       "entry": "docs/product-map/infra/container-deployment.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "determination-01": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-02": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-03": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-04": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-05": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-06": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-07": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-08": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-09": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-10": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-11": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-12": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-13": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-14": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "environments-02": {
       "entry": "docs/product-map/environments/environments.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1199,7 +1143,7 @@
     "backup-restore-24": "cc6b689fa59eee87",
     "backup-restore-25": "0cc64001793d8a10",
     "backup-restore-26": "0936c7263f949793",
-    "backup-restore-27": "9de7721efbcbc7c2",
+    "backup-restore-27": "ac057cdfce36b745",
     "backup-restore-28": "c2b704c50b934beb",
     "backup-restore-29": "7b17a0147447d67c",
     "capability-manifest-01": "030dca2801256b8f",
@@ -1771,6 +1715,7 @@
     "pipeline-diff-rollback-20": "e94124b5c05a31bd",
     "pipeline-diff-rollback-21": "31e8ff0bf26e896e",
     "pipeline-diff-rollback-22": "18e455c8bf76cf76",
+    "pipeline-diff-rollback-23": "be7f8211bcd76e92",
     "pipelines-01": "44e6ca560dd952e6",
     "pipelines-02": "dacf11abf8a86bba",
     "pipelines-03": "445a99ecca1489c5",
@@ -1787,6 +1732,7 @@
     "pipelines-14": "2318e8900e5e0613",
     "pipelines-15": "8f594a539d716ada",
     "pipelines-16": "007620b8e672a0e3",
+    "pipelines-17": "69bacdfcbb0973c3",
     "plugins-01": "f1b13cc0661c24f0",
     "plugins-02": "7336190450283ab2",
     "plugins-03": "b289653d5c294db7",
@@ -2228,7 +2174,11 @@
     "variants-13": "ccc5f1ddfc8b8e18",
     "workspace-rules-01": "ee4c075833d00e93",
     "workspace-rules-02": "b73f01ba3b4e3207",
-    "workspace-rules-03": "de39423250d6cd92"
+    "workspace-rules-03": "de39423250d6cd92",
+    "workspaces-01": "36a8e7ebc4271005",
+    "workspaces-02": "102c9a81ea6fa7c6",
+    "workspaces-03": "21fc1fd9570ce426",
+    "workspaces-04": "28854cd4df53db25"
   },
   "approved_removals": []
 }

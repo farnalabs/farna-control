@@ -58,7 +58,8 @@
       <output
         aria-live="polite"
         data-testid="run-detail-trace-ref-copy-status"
-        class="empty:sr-only mt-2 block text-xs text-success-text"
+        class="empty:sr-only mt-2 block text-xs"
+        :class="copyFailed ? 'text-destructive-text' : 'text-success-text'"
       >{{ copyMessage }}</output>
     </section>
 
@@ -108,7 +109,8 @@
       <output
         aria-live="polite"
         data-testid="run-detail-node-trace-ref-copy-status"
-        class="empty:sr-only mt-1 block text-xs text-success-text"
+        class="empty:sr-only mt-1 block text-xs"
+        :class="copyFailed ? 'text-destructive-text' : 'text-success-text'"
       >{{ copyMessage }}</output>
     </div>
   </div>
@@ -232,13 +234,16 @@ const rows = computed<DisplayRow[]>(() => {
 })
 
 const copyMessage = ref('')
+const copyFailed = ref(false)
 
 async function copyTag(tag: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(tag)
     copyMessage.value = t('views.RunDetailView.agent_trace_copied_tag', { tag })
+    copyFailed.value = false
   } catch {
     copyMessage.value = t('views.RunDetailView.agent_trace_copy_failed')
+    copyFailed.value = true
   }
 }
 </script>

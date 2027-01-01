@@ -14212,6 +14212,16 @@ export interface components {
              * @default false
              */
             has_secret_key_ref: boolean;
+            /**
+             * Has Read Public Key Ref
+             * @default false
+             */
+            has_read_public_key_ref: boolean;
+            /**
+             * Has Read Secret Key Ref
+             * @default false
+             */
+            has_read_secret_key_ref: boolean;
         };
         /** AgentTraceSettingsUpdate */
         AgentTraceSettingsUpdate: {
@@ -14227,6 +14237,10 @@ export interface components {
             public_key_ref?: string | null;
             /** Secret Key Ref */
             secret_key_ref?: string | null;
+            /** Read Public Key Ref */
+            read_public_key_ref?: string | null;
+            /** Read Secret Key Ref */
+            read_secret_key_ref?: string | null;
         };
         /** AgentUpdate */
         AgentUpdate: {
@@ -22782,6 +22796,16 @@ export interface components {
              * @description JMESPath expression for conditional edge routing. Evaluated against pipeline state; if truthy, routes to target.
              */
             condition_expression?: string | null;
+            /**
+             * Max Iterations
+             * @description Loop edge iteration cap (non-negative integer). None or 0 means no cap.
+             */
+            max_iterations?: number | null;
+            /**
+             * Default Target
+             * @description Node id a loop edge exits to once its iteration cap or condition stops the loop.
+             */
+            default_target?: string | null;
             /**
              * Retry
              * @description Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.

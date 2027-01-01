@@ -639,6 +639,8 @@ class TestAgentTraceSettings:
         assert not resp.agent_trace.provider
         assert resp.agent_trace.has_public_key_ref is False
         assert resp.agent_trace.has_secret_key_ref is False
+        assert resp.agent_trace.has_read_public_key_ref is False
+        assert resp.agent_trace.has_read_secret_key_ref is False
 
     def test_agent_trace_response_returns_booleans_not_refs(self) -> None:
         config = {
@@ -659,6 +661,72 @@ class TestAgentTraceSettings:
         dumped = resp.model_dump_json()
         assert "langfuse-public" not in dumped
         assert "langfuse-secret" not in dumped
+
+    def test_agent_trace_response_exposes_read_ref_booleans_only(self) -> None:
+        config = {
+            **_DEFAULT_OTEL_CONFIG,
+            "agent_trace": {
+                "enabled": True,
+                "provider": "langfuse",
+                "host": "https://langfuse.example.com",
+                "project_id": "proj-1",
+                "public_key_ref": "secretref://langfuse-public",
+                "secret_key_ref": "secretref://langfuse-secret",
+                "read_public_key_ref": "secretref://langfuse-read-public",
+                "read_secret_key_ref": "secretref://langfuse-read-secret",
+            },
+        }
+        resp = _config_to_response(config)
+        assert resp.agent_trace.has_read_public_key_ref is True
+        assert resp.agent_trace.has_read_secret_key_ref is True
+        dumped = resp.model_dump_json()
+        assert "langfuse-read-public" not in dumped
+        assert "langfuse-read-secret" not in dumped
+
+    def test_put_optional_read_refs_persist_when_supplied(self, free_client: TestClient) -> None:
+        existing = {**dict(_DEFAULT_OTEL_CONFIG)}
+        captured: dict[str, object] = {}
+
+        async def _update(
+            session: object,
+            org_id: object,
+            updates: dict[str, object],
+            *,
+            nested_patch: dict[str, dict[str, object]] | None = None,
+        ) -> dict[str, object]:
+            captured["nested_patch"] = nested_patch
+            return _merged_otel(existing, updates, nested_patch)
+
+        with (
+            patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value=existing)),
+            patch("farna.api.routes.observability.update_otel_config", new=_update),
+        ):
+            resp = free_client.put(
+                "/api/v1/settings/observability",
+                json={
+                    "agent_trace": {
+                        "enabled": True,
+                        "provider": "langfuse",
+                        "host": "https://langfuse.example.com",
+                        "project_id": "proj-1",
+                        "public_key_ref": "secretref://langfuse-public",
+                        "secret_key_ref": "secretref://langfuse-secret",
+                        "read_public_key_ref": "secretref://langfuse-read-public",
+                        "read_secret_key_ref": "secretref://langfuse-read-secret",
+                    }
+                },
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["agent_trace"]["has_read_public_key_ref"] is True
+        assert body["agent_trace"]["has_read_secret_key_ref"] is True
+        assert "secretref://" not in resp.text
+        nested = captured["nested_patch"]
+        assert isinstance(nested, dict)
+        persisted = nested["agent_trace"]
+        assert isinstance(persisted, dict)
+        assert persisted["read_public_key_ref"] == "secretref://langfuse-read-public"
+        assert persisted["read_secret_key_ref"] == "secretref://langfuse-read-secret"
 
     def test_put_enable_agent_trace_persists_full_block(self, free_client: TestClient) -> None:
         existing = {**dict(_DEFAULT_OTEL_CONFIG), "otlp_endpoint": "http://keep:4318"}
@@ -768,6 +836,82 @@ class TestAgentTraceSettings:
         assert "secretref://" in resp.json()["detail"]
         assert "pk-lf-raw-secret" not in resp.text
         update_mock.assert_not_awaited()
+
+    @pytest.mark.parametrize("field_name", ["read_public_key_ref", "read_secret_key_ref"])
+    def test_put_rejects_raw_secret_in_read_ref_fields(self, free_client: TestClient, field_name: str) -> None:
+        payload = {
+            "enabled": True,
+            "provider": "langfuse",
+            "host": "https://langfuse.example.com",
+            "project_id": "proj-1",
+            "public_key_ref": "secretref://langfuse-public",
+            "secret_key_ref": "secretref://langfuse-secret",
+            field_name: "pk-lf-raw-read-secret",
+        }
+        with (
+            patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.observability.update_otel_config", new=AsyncMock()) as update_mock,
+        ):
+            resp = free_client.put("/api/v1/settings/observability", json={"agent_trace": payload})
+        assert resp.status_code == 422
+        assert field_name in resp.json()["detail"]
+        assert "pk-lf-raw-read-secret" not in resp.text
+        update_mock.assert_not_awaited()
+
+    def test_put_rejects_raw_secret_in_read_ref_while_disabled(self, free_client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.observability.update_otel_config", new=AsyncMock()) as update_mock,
+        ):
+            resp = free_client.put(
+                "/api/v1/settings/observability",
+                json={"agent_trace": {"enabled": False, "read_secret_key_ref": "sk-lf-raw"}},
+            )
+        assert resp.status_code == 422
+        assert "sk-lf-raw" not in resp.text
+        update_mock.assert_not_awaited()
+
+    def test_put_partial_update_preserves_stored_read_refs(self, free_client: TestClient) -> None:
+        existing = {
+            **dict(_DEFAULT_OTEL_CONFIG),
+            "agent_trace": {
+                "enabled": True,
+                "provider": "langfuse",
+                "host": "https://langfuse.example.com",
+                "project_id": "proj-1",
+                "public_key_ref": "secretref://langfuse-public",
+                "secret_key_ref": "secretref://langfuse-secret",
+                "read_public_key_ref": "secretref://langfuse-read-public",
+                "read_secret_key_ref": "secretref://langfuse-read-secret",
+            },
+        }
+        captured: dict[str, object] = {}
+
+        async def _update(
+            session: object,
+            org_id: object,
+            updates: dict[str, object],
+            *,
+            nested_patch: dict[str, dict[str, object]] | None = None,
+        ) -> dict[str, object]:
+            captured["nested_patch"] = nested_patch
+            return _merged_otel(existing, updates, nested_patch)
+
+        with (
+            patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value=existing)),
+            patch("farna.api.routes.observability.update_otel_config", new=_update),
+        ):
+            resp = free_client.put(
+                "/api/v1/settings/observability",
+                json={"agent_trace": {"enabled": True, "project_id": "proj-2"}},
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["agent_trace"]["has_read_public_key_ref"] is True
+        assert body["agent_trace"]["has_read_secret_key_ref"] is True
+        nested = captured["nested_patch"]
+        assert isinstance(nested, dict)
+        assert nested["agent_trace"] == {"enabled": True, "project_id": "proj-2"}
 
     def test_put_rejects_unsupported_provider(self, free_client: TestClient) -> None:
         with (

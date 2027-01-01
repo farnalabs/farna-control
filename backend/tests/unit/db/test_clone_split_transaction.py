@@ -497,6 +497,8 @@ async def test_clone_preserves_non_default_edge_ports(monkeypatch: pytest.Monkey
         hitl_review_config=None,
         source_port="custom_out",
         target_port="custom_in",
+        max_iterations=3,
+        default_target=_NODE_A,
     )
     read_session = _make_read_session(
         events=[],
@@ -524,6 +526,8 @@ async def test_clone_preserves_non_default_edge_ports(monkeypatch: pytest.Monkey
     # back to the legacy "out"/"in" defaults.
     assert cloned_edge.source_port == "custom_out"
     assert cloned_edge.target_port == "custom_in"
+    assert cloned_edge.max_iterations == 3
+    assert cloned_edge.default_target == _NODE_A
 
 
 async def test_clone_edges_coalesces_null_ports_to_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -544,10 +548,12 @@ async def test_clone_edges_coalesces_null_ports_to_default(monkeypatch: pytest.M
         {
             "source_node_id": uuid.UUID(_NODE_A),
             "target_node_id": uuid.UUID(_NODE_B),
-            "edge_type": "normal",
+            "edge_type": "loop",
             "hitl_review_config": None,
             "source_port": None,
             "target_port": None,
+            "max_iterations": 5,
+            "default_target": _NODE_B,
         }
     ]
     await _clone_edges(
@@ -563,6 +569,8 @@ async def test_clone_edges_coalesces_null_ports_to_default(monkeypatch: pytest.M
     cloned_edge = added[0]
     assert cloned_edge.source_port == "out"
     assert cloned_edge.target_port == "in"
+    assert cloned_edge.max_iterations == 5
+    assert cloned_edge.default_target == _NODE_B
 
 
 async def test_clone_falls_back_to_default_ports_when_source_ports_null(monkeypatch: pytest.MonkeyPatch) -> None:

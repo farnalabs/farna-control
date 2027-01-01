@@ -20,7 +20,7 @@ test.describe('WCAG AA audit (local)', { tag: "@regression" }, () => {
 
   // Core authenticated pages — sampled to avoid full-suite timeout cascades
   const authedPages = [
-    '/pipelines', '/schemas',
+    '/pipelines', '/workspaces', '/schemas',
     '/admin/connectors', '/admin/model-backends',
   ]
 
