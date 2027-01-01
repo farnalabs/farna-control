@@ -367,11 +367,9 @@ async def test_trace_ref_end_to_end_from_stream_to_api_and_mcp(
             _expected_contract(run_id=run_id, node_id="node-b", attempt=2, session_id=_SESSION_B),
         ]
 
-        # Persisted row: exact tags, observed session id, built link, status, provenance.
         rows = await _read_rows(factory, org_id=org_id, run_id=run_id)
         assert rows == expected
 
-        # Both run-detail surfaces read the SAME contract back.
         rest_refs = await _rest_trace_refs(
             integration_client,
             app_engine,
@@ -388,7 +386,6 @@ async def test_trace_ref_end_to_end_from_stream_to_api_and_mcp(
         assert rest_refs == expected
         assert mcp_refs == rest_refs
 
-        # RLS STILL isolates the new row from another tenant.
         other_org_id = seeded["other_org_id"]
         async with factory() as session, session.begin():
             await set_rls_org(session, other_org_id)
