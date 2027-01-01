@@ -7,6 +7,7 @@
   "checkpointed_at": "2027-01-01T17:48:46Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "continuation_run_id": "50b9afee-24bd-4fae-9cdb-4b1794ff4508",
   "created_at": "2027-01-01T17:48:32Z",
   "deterministic_repair": {
     "at": "2027-01-01T19:06:40Z",
@@ -178,7 +179,7 @@
   ],
   "repair_commit": "ec969c8d51a3cbb176d599c6d812a9b3bea8eca2",
   "run_id": 53185809466,
-  "updated_at": "2027-01-01T19:11:22Z",
+  "updated_at": "2027-01-01T19:11:24Z",
   "validation_pr_number": 5083,
   "version": 1
 }
