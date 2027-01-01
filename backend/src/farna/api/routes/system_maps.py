@@ -96,6 +96,7 @@ from farna.core.system_maps_discovery import (
     cap_discovery_sources,
     discover_draft,
 )
+from farna.credential_redaction import mask_secret_values_in_text
 from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
@@ -106,6 +107,7 @@ from farna.db.models.trigger import Trigger
 from farna.db.repositories.system_map import SystemMapRepository
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import get_settings
+from farna.util import sanitise_log_value
 
 _CODE_SYSTEM_MAPS_AUDIT_FAILED = "system_maps.audit_failed"
 _CODE_SYSTEM_MAPS_READ = SYSTEM_MAPS_READ_PERMISSION
@@ -2276,7 +2278,7 @@ async def _resolve_discovery_backend(hub: ModelBackendHub, model_backend_id: uui
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
                 "code": "model_backend_unavailable",
-                "message": f"Selected model backend could not be initialised: {exc}",
+                "message": (f"Selected model backend could not be initialised: {sanitise_log_value(mask_secret_values_in_text(exc.reason), limit=500)}"),
             },
         ) from exc
     except BackendNotFoundError as exc:

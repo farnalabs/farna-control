@@ -286,7 +286,7 @@ async def test_discover_reports_initialisation_failure_when_hub_skips_the_backen
     init_error = BackendInitialisationError(
         backend_id=_BACKEND_ID,
         backend_name="Broken Backend",
-        reason="BackendDecryptError: Failed to decrypt credentials",
+        reason=("BackendDecryptError: Failed to decrypt credentials with key AKIAIOSFODNN7EXAMPLE\nwith details" + "x" * 600),
         credentials_failed=True,
     )
     hub = _Hub(backend_ids=set(), get_error=init_error)
@@ -302,7 +302,12 @@ async def test_discover_reports_initialisation_failure_when_hub_skips_the_backen
     detail = _detail(exc_info.value)
     assert exc_info.value.status_code == 503
     assert detail["code"] == "model_backend_unavailable"
-    assert detail["message"] == f"Selected model backend could not be initialised: {init_error}"
+    assert detail["message"].startswith("Selected model backend could not be initialised: BackendDecryptError")
+    assert "AKIAIOSFODNN7EXAMPLE" not in detail["message"]
+    assert "\\nwith details" in detail["message"]
+    assert "\n" not in detail["message"]
+    assert "Broken Backend" not in detail["message"]
+    assert len(detail["message"]) == len("Selected model backend could not be initialised: ") + 500
     assert hub.exited is True
 
 
