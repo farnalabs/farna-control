@@ -42,7 +42,7 @@ def _check_constraint(table: Any, name: str) -> CheckConstraint:
 def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
     migration = _load_migration()
     head = assert_single_linear_head(script_directory())
-    assert head == migration.revision
+    assert head == "0421_scim_managed_marker"
     assert migration.down_revision is not None
     assert script_directory().get_revision(migration.down_revision) is not None
     assert not classify_file(_MIGRATION_PATH)
@@ -75,19 +75,22 @@ def test_attribution_consistency_check_accepts_and_rejects_shapes() -> None:
     attribution = _check_constraint(ErrorEvent.__table__, "ck_error_events_attribution")
     consistent = _check_constraint(ErrorEvent.__table__, "ck_error_events_attribution_consistent")
     connection = sqlite3.connect(":memory:")
-    connection.execute(f"CREATE TABLE error_events (organisation_id TEXT, attribution TEXT, CHECK ({attribution.sqltext}), CHECK ({consistent.sqltext}))")
+    try:
+        connection.execute(f"CREATE TABLE error_events (organisation_id TEXT, attribution TEXT, CHECK ({attribution.sqltext}), CHECK ({consistent.sqltext}))")
 
-    for organisation_id, attribution_value in ((None, ATTRIBUTION_UNATTRIBUTED), ("org-1", ATTRIBUTION_ORGANISATION), ("org-1", None)):
-        connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution_value))
-
-    for organisation_id, attribution_value in (
-        (None, None),
-        (None, ATTRIBUTION_ORGANISATION),
-        ("org-1", ATTRIBUTION_UNATTRIBUTED),
-        (None, "other"),
-    ):
-        with pytest.raises(sqlite3.IntegrityError):
+        for organisation_id, attribution_value in ((None, ATTRIBUTION_UNATTRIBUTED), ("org-1", ATTRIBUTION_ORGANISATION), ("org-1", None)):
             connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution_value))
+
+        for organisation_id, attribution_value in (
+            (None, None),
+            (None, ATTRIBUTION_ORGANISATION),
+            ("org-1", ATTRIBUTION_UNATTRIBUTED),
+            (None, "other"),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution_value))
+    finally:
+        connection.close()
 
 
 def test_aggregate_model_matches_the_bounded_dedupe_contract() -> None:
