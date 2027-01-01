@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "5ad1f9d20554202abf13c0a0b8e68927c0847af6",
   "batch_head_sha": "46f3eaf60d2a81af68337c301d529c93f258a7f7",
   "batch_id": "1798779573-0e08ec32",
@@ -28,7 +28,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2027-01-01T05:00:09Z",
+  "dispatched_at": "2027-01-01T05:54:46Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -169,37 +169,6 @@
       "title": "feat(FAR-3679) [partial]: workspace scoping for external agents, MCP servers, parameter schemas and composite templates"
     }
   ],
-  "failed_at": "2027-01-01T05:23:04Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164404537028,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164411602640,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164404537028,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164411602640,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 53091647378
-  },
   "included": [
     {
       "head_ref": "fix/pr-4939-review-followup",
@@ -219,8 +188,10 @@
     "batch_size": 1,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    53091647378
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -234,76 +205,8 @@
     }
   ],
   "repair_commit": "46f3eaf60d2a81af68337c301d529c93f258a7f7",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": [
-          "tests/unit/api/middleware/test_auth_rate_limit_client_ip.py",
-          "tests/unit/api/middleware/test_query_param_strictness.py",
-          "tests/unit/api/models/test_error_forwarder_config.py",
-          "tests/unit/api/routes/test_admin_monitor_config.py",
-          "tests/unit/api/routes/test_composite_authoring.py",
-          "tests/unit/api/routes/test_product_analytics_transparency.py",
-          "tests/unit/api/routes/test_sso_providers_preset.py",
-          "tests/unit/api/test_admin_coverage_softdelete_filter.py",
-          "tests/unit/api/test_admin_housekeeping_decision_block.py",
-          "tests/unit/api/test_admin_notifications_webhooks.py",
-          "tests/unit/api/test_admin_publishers.py",
-          "tests/unit/api/test_admin_runtime_config.py",
-          "tests/unit/api/test_admin_sso_coverage_gaps.py",
-          "tests/unit/api/test_admin_tiers_endpoint.py",
-          "tests/unit/api/test_agent_catalogue_roundtrip.py",
-          "tests/unit/api/test_agent_runner_bindings_routes.py",
-          "tests/unit/api/test_air_gap_readiness_counts_db.py",
-          "tests/unit/api/test_api_coverage_followup.py",
-          "tests/unit/api/test_audit.py",
-          "tests/unit/api/test_audit_scan_route.py",
-          "tests/unit/api/test_boot_phase_order.py",
-          "tests/unit/api/test_check_crud_routes_coverage.py",
-          "tests/unit/api/test_checks_coverage_gap.py",
-          "tests/unit/api/test_compliance_endpoint.py",
-          "tests/unit/api/test_cost_components_routes.py",
-          "tests/unit/api/test_coverage_batch6.py",
-          "tests/unit/api/test_cursor_pagination.py",
-          "tests/unit/api/test_dependencies_gates.py",
-          "tests/unit/api/test_determination_error_handling.py",
-          "tests/unit/api/test_entitlement_kill_switch.py",
-          "tests/unit/api/test_error_notification_rules_route.py",
-          "tests/unit/api/test_export_fixture.py",
-          "tests/unit/api/test_far1832_lock_timeout.py",
-          "tests/unit/api/test_far2860_bad_pagination_input.py",
-          "tests/unit/api/test_frontend_url.py",
-          "tests/unit/api/test_health_api_contract_warm.py",
-          "tests/unit/api/test_hitl_response_contract_models.py",
-          "tests/unit/api/test_in_app_notifications_lifecycle.py",
-          "tests/unit/api/test_journey_self_report_team_scope.py",
-          "tests/unit/api/test_library_onboarding_pipeline.py",
-          "tests/unit/api/test_lifecycle_maps_routes.py",
-          "tests/unit/api/test_mcp_bundle_install_tools.py",
-          "tests/unit/api/test_mcp_pipeline_owners.py",
-          "tests/unit/api/test_mcp_sse.py",
-          "tests/unit/api/test_me_hitl_email_preferences.py",
-          "tests/unit/api/test_model_backend_fallback_validation.py",
-          "tests/unit/api/test_node_conversion_save_enforcement.py",
-          "tests/unit/api/test_observability_routes.py",
-          "tests/unit/api/test_onboarding_repository_probe.py",
-          "tests/unit/api/test_parameter_schemas_endpoint.py"
-        ]
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 2/6)"
-    ],
-    "run_id": 53091647378
-  },
-  "run_id": 53091647378,
-  "updated_at": "2027-01-01T05:54:43Z",
-  "validation_conclusion": "failure",
+  "run_id": 53097208779,
+  "updated_at": "2027-01-01T05:55:17Z",
   "validation_pr_number": 5057,
   "version": 1
 }
