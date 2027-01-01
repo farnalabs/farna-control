@@ -1158,10 +1158,12 @@ async def _resolve_agent_trace_payload(
     """Resolve an org's opt-in Langfuse trace destination for one dispatch.
 
     Returns ``None`` when tracing is off (the default, or when no org DB context
-    exists to read the setting). When the org HAS enabled a destination but the
-    dispatch cannot honour it — non-OpenCode harness, malformed settings,
-    unresolvable vault reference — raises the typed AgentTraceUnavailableError
-    rather than silently sending nothing.
+    exists to read the setting), and also when the node is not an OpenCode
+    harness the plugin can wrap: tracing is additive and must never fail an
+    unrelated (e.g. script-mode) node just because the org opted in. When the
+    node IS traceable but the destination cannot be honoured — malformed
+    settings, unresolvable vault reference — raises the typed
+    AgentTraceUnavailableError rather than silently sending nothing.
     """
     if session_factory is None:
         return None
@@ -1179,6 +1181,13 @@ async def _resolve_agent_trace_payload(
     trace_config = config.get("agent_trace")
     if not isinstance(trace_config, dict) or trace_config.get("enabled") is not True:
         return None
+    supported, reason = node_supports_opencode_trace(node_def, sandbox_mode)
+    if not supported:
+        _log.info(
+            "sandbox_agent.agent_trace.skipped_node",
+            extra={"org_id": org_id, "node_id": node_id, "reason": reason},
+        )
+        return None
     provider = str(trace_config.get("provider") or "").strip().lower()
     if provider != "langfuse":
         raise AgentTraceUnavailableError(f"agent tracing provider {provider!r} is not supported (only 'langfuse')")
@@ -1186,9 +1195,6 @@ async def _resolve_agent_trace_payload(
     _required_agent_trace_field(trace_config, "project_id")
     public_key_ref = _required_agent_trace_field(trace_config, "public_key_ref")
     secret_key_ref = _required_agent_trace_field(trace_config, "secret_key_ref")
-    supported, reason = node_supports_opencode_trace(node_def, sandbox_mode)
-    if not supported:
-        raise AgentTraceUnavailableError(f"agent tracing is enabled for this organisation but node {node_id!r} cannot be traced: {reason}")
     public_key, secret_key = await _resolve_agent_trace_credentials(session_factory, org_uuid, public_key_ref, secret_key_ref)
     attempt_suffix = attempt_suffix_from_attempt_key(attempt_key)
     tags = build_agent_trace_tags(run_id=run_id, node_id=node_id, attempt_number=attempt_suffix)

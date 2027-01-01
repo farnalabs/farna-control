@@ -25,6 +25,7 @@ from farna.core.trace_refs import (
     record_run_trace_refs,
     record_trace_ref,
     resolve_langfuse_target,
+    resolve_langfuse_target_from_config,
     trace_ref_contract,
     trace_ref_provenance,
 )
@@ -81,6 +82,31 @@ class _FakeSession:
 
     def add(self, obj: Any) -> None:
         self.added.append(obj)
+
+
+class _OrgConfigSession(_FakeSession):
+    """First ``execute`` yields the org OTel config; later ones the lookup row."""
+
+    def __init__(self, config: Any, *, existing: RunTraceRef | None = None) -> None:
+        super().__init__(existing=existing)
+        self._config = config
+        self._execute_calls = 0
+
+    async def execute(self, statement: Any) -> _FakeResult:
+        self._execute_calls += 1
+        if self._execute_calls == 1:
+            if isinstance(self._config, BaseException):
+                raise self._config
+            return _ConfigResult(self._config)
+        return _FakeResult(self.existing)
+
+
+class _ConfigResult:
+    def __init__(self, value: Any) -> None:
+        self._value = value
+
+    def scalar_one_or_none(self) -> Any:
+        return self._value
 
 
 class TestStatusLadder:
@@ -368,6 +394,126 @@ class TestRecordTraceRef:
 
         assert written == 0
 
+    async def test_record_run_trace_refs_uses_org_agent_trace_target(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("LANGFUSE_HOST", "https://env.langfuse.test")
+        monkeypatch.setenv("LANGFUSE_PROJECT_ID", "env-proj")
+        session = _OrgConfigSession(
+            {
+                "agent_trace": {
+                    "enabled": True,
+                    "provider": "langfuse",
+                    "host": "https://org.langfuse.test",
+                    "project_id": "org-proj",
+                },
+            },
+        )
+
+        written = await record_run_trace_refs(
+            session,  # type: ignore[arg-type]
+            organisation_id=_ORG_ID,
+            run_id=_RUN_ID,
+            telemetry={"node-a": {"attempt_key": "run:x:node:node-a:1", "agent_stdout": '{"sessionID":"ses_x"}'}},
+            markers=None,
+        )
+
+        assert written == 1
+        row = session.added[0]
+        assert row.host == "https://org.langfuse.test"
+        assert row.project_id == "org-proj"
+        assert row.link == "https://org.langfuse.test/project/org-proj/sessions/ses_x"
+
+    async def test_record_run_trace_refs_falls_back_to_env_when_org_read_fails(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setenv("LANGFUSE_HOST", "https://env.langfuse.test")
+        monkeypatch.setenv("LANGFUSE_PROJECT_ID", "env-proj")
+        session = _OrgConfigSession(RuntimeError("db unavailable"))
+
+        written = await record_run_trace_refs(
+            session,  # type: ignore[arg-type]
+            organisation_id=_ORG_ID,
+            run_id=_RUN_ID,
+            telemetry={"node-a": {"attempt_key": "run:x:node:node-a:1", "agent_stdout": '{"sessionID":"ses_x"}'}},
+            markers=None,
+        )
+
+        assert written == 1
+        assert session.added[0].host == "https://env.langfuse.test"
+        assert "trace_refs.org_target_read_failed" in caplog.text
+
+    async def test_record_run_trace_refs_org_target_read_uses_a_savepoint(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+        monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
+        events: list[str] = []
+
+        class _TrackingNested:
+            async def __aenter__(self) -> None:
+                events.append("nested_enter")
+
+            async def __aexit__(
+                self,
+                exc_type: type[BaseException] | None,
+                exc: BaseException | None,
+                tb: TracebackType | None,
+            ) -> bool:
+                events.append("nested_exit")
+                return False
+
+        class _TrackingSession(_FakeSession):
+            def begin_nested(self) -> _TrackingNested:
+                events.append("begin_nested")
+                return _TrackingNested()
+
+            async def execute(self, statement: Any) -> Any:
+                raise RuntimeError("sql error")
+
+        written = await record_run_trace_refs(
+            _TrackingSession(),  # type: ignore[arg-type]
+            organisation_id=_ORG_ID,
+            run_id=_RUN_ID,
+            telemetry={"node-a": {"attempt_key": "run:x:node:node-a:1", "agent_stdout": "plain output"}},
+            markers=None,
+        )
+
+        assert written == 0
+        assert events == ["begin_nested", "nested_enter", "nested_exit"]
+
+    async def test_record_run_trace_refs_skips_when_org_and_env_targets_absent(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+        monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
+        session = _OrgConfigSession({})
+
+        written = await record_run_trace_refs(
+            session,  # type: ignore[arg-type]
+            organisation_id=_ORG_ID,
+            run_id=_RUN_ID,
+            telemetry={"node-a": {"attempt_key": "run:x:node:node-a:1", "agent_stdout": "plain output"}},
+            markers=None,
+        )
+
+        assert written == 0
+        assert not session.added
+
+    async def test_record_run_trace_refs_org_target_read_cancellation_propagates(self) -> None:
+        session = _OrgConfigSession(asyncio.CancelledError())
+
+        with pytest.raises(asyncio.CancelledError):
+            await record_run_trace_refs(
+                session,  # type: ignore[arg-type]
+                organisation_id=_ORG_ID,
+                run_id=_RUN_ID,
+                telemetry={"node-a": {"attempt_key": "run:x:node:node-a:1", "agent_stdout": '{"sessionID":"ses_x"}'}},
+                markers=None,
+            )
+
 
 class TestTargetResolution:
     def test_resolves_normalised_env_target(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -388,6 +534,34 @@ class TestTargetResolution:
 
         assert target.host is None
         assert target.project_id is None
+
+    def test_org_config_target_is_none_for_non_dict_and_missing_block(self) -> None:
+        assert resolve_langfuse_target_from_config(["not", "a", "dict"]) is None
+        assert resolve_langfuse_target_from_config({}) is None
+        assert resolve_langfuse_target_from_config({"agent_trace": "not-a-dict"}) is None
+
+    def test_org_config_target_is_none_when_disabled_or_wrong_provider(self) -> None:
+        disabled = {"agent_trace": {"enabled": False, "provider": "langfuse", "host": "https://org.langfuse.test", "project_id": "p"}}
+        other = {"agent_trace": {"enabled": True, "provider": "other", "host": "https://org.langfuse.test", "project_id": "p"}}
+
+        assert resolve_langfuse_target_from_config(disabled) is None
+        assert resolve_langfuse_target_from_config(other) is None
+
+    def test_org_config_target_reads_host_and_project(self) -> None:
+        config = {
+            "agent_trace": {
+                "enabled": True,
+                "provider": "langfuse",
+                "host": "https://org.langfuse.test/",
+                "project_id": " org-proj ",
+            },
+        }
+
+        target = resolve_langfuse_target_from_config(config)
+
+        assert target == LangfuseTarget(host="https://org.langfuse.test", project_id="org-proj")
+        assert target is not None
+        assert target.configured is True
 
 
 class TestContractSerialization:

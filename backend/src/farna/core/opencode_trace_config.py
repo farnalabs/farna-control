@@ -14,10 +14,12 @@ plugin ignores config-file tags, which is why the correlation tags are passed
 as a plugin option (not in a separate config key).
 
 Default off: nothing is added unless the organisation opted into a trace
-destination. When an organisation HAS opted in but a dispatch cannot honour it
-(non-OpenCode harness, malformed existing config, unresolvable vault ref), the
-typed :class:`AgentTraceUnavailableError` surfaces the failure instead of a
-silent no-op.
+destination. Nodes not determined to be an OpenCode harness (script-mode, an
+explicit non-OpenCode harness, or a node not determinable as OpenCode) simply
+skip tracing so org opt-in never fails an unrelated run. When a traceable
+OpenCode dispatch cannot honour the destination (malformed existing config,
+unresolvable vault ref), the typed :class:`AgentTraceUnavailableError` surfaces
+the failure instead of a silent no-op.
 """
 
 from __future__ import annotations
@@ -202,7 +204,7 @@ def node_supports_opencode_trace(node_def: dict[str, Any], sandbox_mode: str) ->
     OpenCode agent, an explicit ``harness``/``agent_harness`` field wins, an
     ``opencode`` command token is determinable, and the known OpenCode sandbox
     templates (``opencode`` / ``modulo-opencode``) are treated as the OpenCode
-    runtime. Anything else is not determinable as OpenCode and fails loud.
+    runtime. Anything else is treated as non-OpenCode so tracing is skipped.
     """
     if sandbox_mode == "script":
         return False, "script-mode sandbox nodes have no OpenCode agent harness"
