@@ -30,6 +30,7 @@ vi.mock('../composables/useCurrentUser', async () => {
 
 import WorkspacesView from '../views/WorkspacesView.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
+import Notice from '../components/shared/Notice.vue'
 import RadioGroup from '../components/ui/RadioGroup.vue'
 
 interface WorkspaceFixture {
@@ -745,6 +746,7 @@ describe('WorkspacesView', () => {
       params: { path: { workspace_id: 'ws-1' } },
     })
     const blocked = view.get('[data-testid="workspaces-delete-blocked"]')
+    expect(view.findComponent(Notice).exists()).toBe(true)
     expect(blocked.text()).toContain('2 pipelines still reference it')
     const link = view.get('[data-testid="workspaces-delete-blocked-link"]')
     expect(link.attributes('href')).toBe('/pipelines?workspace_id=ws-1')
