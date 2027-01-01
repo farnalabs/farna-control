@@ -18,9 +18,11 @@ These tests pin the fixed contract:
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import threading
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -30,6 +32,22 @@ import pytest
 import farna.api.main as main
 import farna.launcher.entry as entry_module
 from farna.launcher.entry import run_start
+
+
+@pytest.fixture(autouse=True)
+def _restore_root_logging() -> Iterator[None]:
+    from farna.core.logging_config import ErrorTrackingLogHandler
+
+    root = logging.getLogger()
+    handlers = list(root.handlers)
+    level = root.level
+    yield
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+    for handler in handlers:
+        root.addHandler(handler)
+    root.setLevel(level)
+    ErrorTrackingLogHandler._last_write_time.clear()
 
 
 class _ServePhaseSupervisor:
