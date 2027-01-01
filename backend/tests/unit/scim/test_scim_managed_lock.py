@@ -52,6 +52,7 @@ from farna.db.models.base import Base
 from farna.db.models.invitation import Invitation
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
+from farna.db.models.scim_oauth_client import ScimOAuthClient
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.models.token_family import TokenFamily
@@ -64,6 +65,7 @@ _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a3")
 _MEMBERSHIP_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a4")
 _OTHER_ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _SERVICE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a5")
+_MINTER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a8")
 _OTHER_TEAM_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a6")
 _KEY_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a7")
 _STRONG_PASSWORD = "Correct-Horse-Battery-Staple-42!"
@@ -81,6 +83,7 @@ _TABLES = [
     Invitation.__table__,
     OrgApiKey.__table__,
     TokenFamily.__table__,
+    ScimOAuthClient.__table__,
 ]
 
 
@@ -276,7 +279,7 @@ def test_the_lock_lifts_when_scim_is_not_operating(
     listed = client.get("/api/v1/admin/users", params={"include_deactivated": True})
     response = client.post(f"{_USER_URL}/reactivate")
 
-    assert [item["scim_managed"] for item in listed.json()["items"]] == [False, False]
+    assert not any(item["scim_managed"] for item in listed.json()["items"])
     assert response.status_code == 200, response.text
     assert database.member().deactivated_at is None
     assert database.member().scim_managed is True
@@ -554,6 +557,80 @@ def test_enforcement_requires_the_scim_target_organisation(database: _Database) 
     enforced = database.run(lambda session: scim_enforced_for_org(session, _settings(), _OTHER_ORG_ID))
 
     assert enforced is False
+
+
+def _add_scim_oauth_client(database: _Database, *, revoked: bool = False, system_admin: bool = True) -> None:
+    """Seed a SCIM OAuth client in ORG_ID, optionally revoked or without an authorised minter."""
+
+    async def _seed(session: AsyncSession) -> None:
+        session.add(
+            Account(
+                id=_MINTER_ID,
+                email="minter@example.com",
+                display_name="Minter",
+                kind="human",
+                auth_provider="local",
+                preferences={},
+                active=True,
+                must_change_password=False,
+                is_system_admin=system_admin,
+                is_break_glass=False,
+            )
+        )
+        session.add(OrgMembership(organisation_id=ORG_ID, account_id=_MINTER_ID, role="admin"))
+        session.add(
+            ScimOAuthClient(
+                organisation_id=ORG_ID,
+                client_id=f"scim_{_MINTER_ID.hex[:24]}",
+                client_secret_hash="0" * 64,
+                name="Entra",
+                generation=1,
+                account_id=_MINTER_ID,
+                revoked_at=datetime.now(UTC) if revoked else None,
+            )
+        )
+
+    database.run(_seed)
+
+
+def test_a_live_oauth_client_enforces_the_lock_without_a_static_token(client: TestClient, database: _Database, config: dict[str, Any]) -> None:
+    database.manage()
+    database.deactivate_member()
+    _add_scim_oauth_client(database)
+    config["settings"] = _settings(scim_token="")
+
+    listed = client.get("/api/v1/admin/users", params={"include_deactivated": True})
+
+    flags = {item["id"]: item["scim_managed"] for item in listed.json()["items"]}
+    assert flags[str(_MEMBER_ID)] is True
+    assert sum(flags.values()) == 1
+    _refused(client.post(f"{_USER_URL}/reactivate"), SCIM_MANAGED_USER_DETAIL)
+    assert database.member().deactivated_at is not None
+
+
+@pytest.mark.parametrize(
+    ("revoked", "system_admin"),
+    [(True, True), (False, False)],
+    ids=["client-revoked", "minter-not-authorised"],
+)
+def test_an_oauth_client_that_cannot_mint_does_not_enforce(
+    client: TestClient,
+    database: _Database,
+    config: dict[str, Any],
+    revoked: bool,
+    system_admin: bool,
+) -> None:
+    database.manage()
+    database.deactivate_member()
+    _add_scim_oauth_client(database, revoked=revoked, system_admin=system_admin)
+    config["settings"] = _settings(scim_token="")
+
+    listed = client.get("/api/v1/admin/users", params={"include_deactivated": True})
+    response = client.post(f"{_USER_URL}/reactivate")
+
+    assert not any(item["scim_managed"] for item in listed.json()["items"])
+    assert response.status_code == 200, response.text
+    assert database.member().deactivated_at is None
 
 
 # ── Membership removal of a SCIM-managed team member ──────────────────

@@ -104,6 +104,26 @@ async def rotate_scim_client(session: AsyncSession, *, org_id: uuid.UUID, row_id
     return client, secret
 
 
+async def has_live_scim_client(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    """Whether *org_id* has a non-revoked client backed by an authorised minter.
+
+    Mirrors the token endpoint's bar: a revoked client issues nothing, and a
+    client whose minter lost minting authority cannot issue either, so neither
+    constitutes SCIM operating for the organisation.
+    """
+    result = await session.execute(
+        select(ScimOAuthClient.account_id).where(
+            ScimOAuthClient.organisation_id == org_id,
+            ScimOAuthClient.revoked_at.is_(None),
+            ScimOAuthClient.account_id.is_not(None),
+        )
+    )
+    account_ids = {account_id for account_id in result.scalars() if account_id is not None}
+    if not account_ids:
+        return False
+    return bool(await minting_authorised(session, org_id, account_ids))
+
+
 async def revoke_scim_client(session: AsyncSession, *, org_id: uuid.UUID, row_id: uuid.UUID) -> ScimOAuthClient | None:
     """Revoke a client. ``None`` if absent; an already-revoked one is unchanged."""
     client = await _get_for_update(session, org_id, row_id)
