@@ -158,12 +158,14 @@ TypeScript/Vue stack presets and scoped migration safety guidance) and the
 `reviewer-starter-review-pipeline` template. A fresh organisation with only a
 model backend preflights and installs it idempotently; the base materialises
 before the children with parent links resolved and is never bound to a node; the
-review node binds `python-reviewer` by default and the documented
-`reviewer_picker` mapping installs `vue-typescript-reviewer` for the
-TypeScript/Vue choice. The bundle declares no connector requirement, secret
-reference or hosted endpoint. Preflight keys each planned parent on the slug
-install will assign (including an org collision suffix), so preflight and
-install agree.
+review node binds `python-reviewer` by default and both reviewers are installed so
+a TypeScript/Vue repository can repoint the node to `vue-typescript-reviewer`
+(see the `reviewer_picker` mapping). The bundle declares no connector requirement,
+secret reference or hosted endpoint. Preflight keys each planned parent on the
+slug install will assign (including an org collision suffix), so preflight and
+install agree. The pack is the reviewer-only slice backed by the FAR-3705
+per-target evidence (each reviewer passed the paired A/B gate individually), not a
+claim that the full six-agent roster is publishable.
 
 ## Onboarding starter entries
 

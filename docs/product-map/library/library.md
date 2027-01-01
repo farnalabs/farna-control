@@ -255,10 +255,13 @@ TypeScript/Vue stack presets and scoped migration safety guidance) and the
 `reviewer-starter-review-pipeline` template. A fresh organisation with only a
 model backend preflights and installs it idempotently; the base materialises
 before the children with parent links resolved and is never bound to a node; the
-review node binds `python-reviewer` by default and the documented `reviewer_picker`
-mapping installs `vue-typescript-reviewer` for the TypeScript/Vue choice. The
-bundle declares no connector requirement, secret reference or hosted endpoint.
-Pinned by `backend/tests/unit/core/test_reviewer_starter_bundle.py` and
+review node binds `python-reviewer` by default and both reviewers are installed so
+a TypeScript/Vue repository can repoint the node to `vue-typescript-reviewer`
+(the `reviewer_picker` mapping names both slugs). The bundle declares no connector
+requirement, secret reference or hosted endpoint. It is the reviewer-only slice
+backed by the FAR-3705 per-target evidence, not a claim that the full six-agent
+roster is publishable. Pinned by
+`backend/tests/unit/core/test_reviewer_starter_bundle.py` and
 `backend/tests/unit/library_service/test_catalogue_naming.py`.
 
 ## Known Gaps

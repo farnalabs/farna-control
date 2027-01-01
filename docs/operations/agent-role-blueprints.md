@@ -125,35 +125,55 @@ default starter package (Starter Factory is the default), and it makes no effica
 | Collection | `reviewer-starter` | Name `Reviewer Starter`. Installs the reviewers only, not an implementer or fixer roster. |
 | Pipeline template | `reviewer-starter-review-pipeline` | Name `Reviewer Starter Review Pipeline`. One `sandbox_agent` review node (`template_id: opencode`, `timeout_seconds: 1200`, `model_class: builder`, `read_only: true`) with no `environment_profile_id`, so the existing default route applies (Bundled Runner when bound/configured, otherwise the legacy E2B default). |
 
-The collection pins two entries in order: the non-executable `reviewer-base` v1
-blueprint first, then the review pipeline template. The template embeds the two
-executable reviewer agents (`python-reviewer` v1 and `vue-typescript-reviewer` v1)
-from the catalogue's single agent definitions, each with its pinned `slug` and
-`agent_version` and `extends: {agent: reviewer-base, version: 1}`. Materialisation
-therefore creates `reviewer-base` before the children and resolves each child's
-`parent_version_id`; the base blueprint is never bound to a graph node. The bundle
-carries the shared reviewer role, work, evidence, scope, safety and
-`reviewer-verdict-contract` snippets through the base, the Python stack preset and
-scoped migration safety guidance on the Python reviewer, and the TypeScript/Vue
-stack preset on the TypeScript/Vue reviewer. It declares no connector requirement,
-no secret reference and no MCP server, and ships no telemetry or hosted endpoint.
+The collection pins the non-executable `reviewer-base` v1 blueprint first and then
+the review pipeline template. The template's review node references
+`python-reviewer` v1 by `agent_slug`/`agent_version` (the same library-agent
+reference the Starter Factory recipes use), so the base-first chain materialises
+from the catalogue and the node binds the Python reviewer; the template also
+embeds the `vue-typescript-reviewer` v1 definition (with `extends: {agent:
+reviewer-base, version: 1}`) so the collection installs both reviewers without an
+unreferenced agent pin emitting a second, disconnected agent node in the review
+pipeline. Because the bound reviewer is a slug/version reference rather than an
+`agent_index` into an embedded agent, a fresh organisation can also create a
+pipeline straight from the standalone template
+(`POST /api/v1/libraries/{id}/create-pipeline`); that standalone path leaves the
+node unbound, exactly as the Starter Factory recipes do, and creates no orphaned
+child agent without its base. Materialisation of the collection creates
+`reviewer-base` before the children and resolves each child's `parent_version_id`;
+the base blueprint is never bound to a graph node. The bundle carries the shared
+reviewer role, work, evidence, scope, safety and `reviewer-verdict-contract`
+snippets through the base, the Python stack preset and scoped migration safety
+guidance on the Python reviewer, and the TypeScript/Vue stack preset on the
+TypeScript/Vue reviewer. It declares no connector requirement, no secret reference
+and no MCP server, and ships no telemetry or hosted endpoint.
 
 The review node binds the Python reviewer by default. Because one template cannot
 choose Python or TypeScript/Vue for the repository automatically, both reviewers
 are installed and the collection and template carry a documented `reviewer_picker`
 mapping: `python` maps to `python-reviewer` v1 and `typescript-vue` maps to
-`vue-typescript-reviewer` v1. The operator switches the node's agent to the
-TypeScript/Vue reviewer in the pipeline editor (the installed agent is already
-available in the picker); no API edit is needed. Install is idempotent per
-(organisation, collection, version), and the installed agents and versions are
-ordinary editable rows and the catalogue agent primitives remain copyable.
-Preflight validates a bundle-internal parent (an earlier bundle agent that a later
-bundle agent extends) against the earlier agent's validated plan without writing,
-so a fresh organisation sees the collection as installable; a child extending a
-missing, unpublished or wrong-kind parent is still refused. Each planned parent is
-keyed on the slug install will actually assign in the target organisation
-(including the `-2`/`-3` suffix when an existing agent already holds the declared
-slug), so a colliding declared slug resolves the child exactly as install does.
+`vue-typescript-reviewer` v1. The pipeline editor offers no agent switcher for a
+bound `sandbox_agent` node (the picker only binds an unbound `agent` node), so
+repointing an installed review pipeline to the TypeScript/Vue reviewer is a graph
+edit: set the node's `agent_id` to the installed `vue-typescript-reviewer` through
+`PATCH /api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}` (or
+`PUT /api/v1/pipelines/{pipeline_id}/graph` / the MCP `update_pipeline_graph`
+tool). Install is idempotent per (organisation, collection, version), and the
+installed agents and versions are ordinary editable rows and the catalogue agent
+primitives remain copyable. Preflight validates a bundle-internal parent (an
+earlier bundle agent that a later bundle agent extends) against the earlier
+agent's validated plan without writing, so a fresh organisation sees the
+collection as installable; a child extending a missing, unpublished or wrong-kind
+parent is still refused. Each planned parent is keyed on the slug install will
+actually assign in the target organisation (including the `-2`/`-3` suffix when an
+existing agent already holds the declared slug), so a colliding declared slug
+resolves the child exactly as install does.
+
+Backing claim: this pack is the reviewer-only slice backed by the FAR-3705
+per-target evidence — `python-reviewer` and `vue-typescript-reviewer` each passed
+the paired A/B gate individually. It is not a claim that the full six-agent roster
+is publishable: that baseline stays not publishable until the implementer and fixer
+targets pass, and this pack changes none of their definitions, thresholds or
+evidence.
 
 ## Permissions and interactive versus unattended runs
 

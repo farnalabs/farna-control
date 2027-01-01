@@ -14,6 +14,7 @@ import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from farna.api.routes.library import _bind_template_agent_slugs, _build_pipeline_from_template
 from farna.core import agent_version_transfer as transfer
 from farna.core.graph_validator import GraphValidator
 from farna.core.library_service import _BUILTIN_BY_SLUG, copy_to_adapt
@@ -182,25 +183,35 @@ class TestReviewerStarterCatalogue:
             picker = content["reviewer_picker"]
             assert picker["default"] == expected["default"]
             assert picker["choices"] == expected["choices"]
-            assert "agent picker" in picker["note"]
+            assert "repoint" in picker["note"]
 
     @pytest.mark.parametrize("slug", _REVIEWER_SLUGS)
-    def test_template_embedded_reviewer_matches_the_catalogue_agent_definition(self, slug: str) -> None:
-        """Seed drift: template agents are derived from the agent primitives."""
-        primitive = _reviewer_agent(slug)
-        content = primitive.content_json or {}
-        embedded = next(agent for agent in _template().content_json["agents"] if agent.get("slug") == slug)
+    def test_catalogue_reviewers_carry_the_contract_shape(self, slug: str) -> None:
+        """Seed drift: both reviewer agents extend reviewer-base with the contract settings."""
+        content = _reviewer_agent(slug).content_json or {}
+        assert content["slug"] == slug
+        assert content["agent_version"] == 1
+        assert content["agent_version_status"] == "published"
+        assert content["is_executable"] is True
+        assert content["kind"] == "harness"
+        assert content["extends"] == {"agent": "reviewer-base", "version": 1}
+        assert content["agent_commands"] == ["opencode run --model {{ model }}"]
+        assert content["required_environment_capabilities"] == ["harness:opencodev1"]
+
+    def test_template_references_the_python_reviewer_and_embeds_the_vue_reviewer(self) -> None:
+        """Seed drift: the template's embedded reviewer copy is derived from the primitive."""
+        content = _template().content_json
+        node = content["graph_nodes"][0]
+        assert (node["agent_slug"], node["agent_version"]) == ("python-reviewer", 1)
+        assert "agent_index" not in node
+        embedded_slugs = [agent["slug"] for agent in content["agents"]]
+        assert embedded_slugs == ["vue-typescript-reviewer"]
+        primitive = _reviewer_agent("vue-typescript-reviewer")
+        primitive_content = primitive.content_json or {}
+        embedded = content["agents"][0]
         assert embedded["name"] == primitive.name
         assert embedded["description"] == primitive.description
-        assert {key: embedded[key] for key in content} == content
-        assert embedded["slug"] == slug
-        assert embedded["agent_version"] == 1
-        assert embedded["agent_version_status"] == "published"
-        assert embedded["is_executable"] is True
-        assert embedded["kind"] == "harness"
-        assert embedded["extends"] == {"agent": "reviewer-base", "version": 1}
-        assert embedded["agent_commands"] == ["opencode run --model {{ model }}"]
-        assert embedded["required_environment_capabilities"] == ["harness:opencodev1"]
+        assert {key: embedded[key] for key in primitive_content} == primitive_content
 
     def test_base_and_children_carry_the_expected_shared_snippets(self) -> None:
         base_content = _reviewer_agent("reviewer-base").content_json or {}
@@ -246,8 +257,10 @@ class TestReviewerStarterCatalogue:
         assert len(nodes) == 1
         node = nodes[0]
         assert node["node_type"] == "sandbox_agent"
-        assert node["agent_index"] == 0
-        assert content["agents"][0]["slug"] == "python-reviewer"
+        assert [agent["slug"] for agent in content["agents"]] == ["vue-typescript-reviewer"]
+        assert node["agent_slug"] == "python-reviewer"
+        assert node["agent_version"] == 1
+        assert "agent_index" not in node
         assert node["template_id"] == "opencode"
         assert node["timeout_seconds"] == 1200
         assert node["timeout_seconds"] <= 3300
@@ -331,6 +344,35 @@ class TestReviewerStarterInstall:
                 secret_use_allowed=True,
                 secret_use_actor=_admin_actor(),
             )
+
+    async def test_standalone_template_create_pipeline_leaves_the_node_unbound(
+        self,
+        session: AsyncSession,
+        registry: None,
+    ) -> None:
+        """A fresh org creating a pipeline straight from the template must not hit the
+        reviewer's base-blueprint parent: the template references the reviewer by
+        slug/version (the Starter Factory recipe shape), so create-pipeline leaves the
+        node unbound instead of materialising an orphan child whose base is absent."""
+        await seed_model_backend(session)
+        name, _description, graph_nodes, edges, _agent_count, edge_count = _build_pipeline_from_template(_template(), None, None)
+        assert name == "Reviewer Starter Review Pipeline"
+        assert not edges
+        assert edge_count == 0
+        bound = await _bind_template_agent_slugs(session, ORG_ID, graph_nodes, account_id=ACCOUNT_ID)
+        assert bound == 0
+        node = graph_nodes[0]
+        assert node["node_type"] == "sandbox_agent"
+        assert not node.get("agent_id")
+        assert node["template_id"] == "opencode"
+        assert node["read_only"] is True
+        validation = await GraphValidator().validate_definition(
+            {"nodes": graph_nodes, "edges": []},
+            session,
+            pipeline_name=name,
+            org_id=ORG_ID,
+        )
+        assert validation.is_valid, [(issue.code, issue.message) for issue in validation.issues if issue.severity == "error"]
 
     async def test_install_materialises_reviewers_with_parent_links_and_valid_pipeline(
         self,

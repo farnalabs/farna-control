@@ -2996,11 +2996,13 @@ _REVIEWER_STARTER_COLLECTION_DESCRIPTION = (
     "This is the reviewer-only slice, not a full implementer or fixer roster."
 )
 _REVIEWER_STARTER_TEMPLATE_DESCRIPTION = (
-    "Review a change with the Reviewer Starter reviewers. The review node binds the Python reviewer by default; both "
-    "the Python and TypeScript/Vue reviewers are installed and mapped in the reviewer picker so a TypeScript/Vue "
-    "repository can switch the node to the TypeScript/Vue reviewer. The reviewer returns the structured verdict from "
+    "Review a change with the Reviewer Starter reviewers. The review node references the Python reviewer by default; "
+    "the Reviewer Starter collection installs both the Python and TypeScript/Vue reviewers so a TypeScript/Vue "
+    "repository can repoint the node to the TypeScript/Vue reviewer. The reviewer returns the structured verdict from "
     "the reviewer contract and never edits the code under review."
 )
+_REVIEWER_STARTER_COLLECTION_TAGS = ["library_collection", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW, "python", "typescript", "vue"]
+_REVIEWER_STARTER_TEMPLATE_TAGS = ["pipeline_template", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW]
 
 
 def _reviewer_starter_picker() -> dict[str, Any]:
@@ -3010,7 +3012,7 @@ def _reviewer_starter_picker() -> dict[str, Any]:
             {"stack": "python", "agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
             {"stack": "typescript-vue", "agent_slug": _REVIEWER_STARTER_VUE_SLUG, "agent_version": 1},
         ],
-        "note": ("Both reviewer agents are installed by this bundle. The review node is bound to python-reviewer by default; choose vue-typescript-reviewer in the node's agent picker for a TypeScript/Vue repository."),
+        "note": (f"Both reviewer agents are installed by this collection. The review node binds {_REVIEWER_STARTER_PYTHON_SLUG} by default; for a TypeScript/Vue repository repoint the node to {_REVIEWER_STARTER_VUE_SLUG} in the pipeline graph."),
     }
 
 
@@ -3025,16 +3027,19 @@ def _reviewer_starter_pipeline() -> dict[str, Any]:
         "name": _REVIEWER_STARTER_TEMPLATE_NAME,
         "description": _REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
         "version": "1.0.0",
-        "tags": ["pipeline_template", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW],
-        "agents": [
-            _reviewer_template_agent(_REVIEWER_STARTER_PYTHON_SLUG),
-            _reviewer_template_agent(_REVIEWER_STARTER_VUE_SLUG),
-        ],
+        "tags": list(_REVIEWER_STARTER_TEMPLATE_TAGS),
+        # The review node references python-reviewer by slug/version (the Starter
+        # Factory recipe shape) so a standalone create-pipeline binds nothing and
+        # materialises no orphaned child. The TypeScript/Vue reviewer is embedded so
+        # the collection installs both reviewers without an unreferenced agent pin
+        # emitting a second, disconnected agent node in the review pipeline.
+        "agents": [_reviewer_template_agent(_REVIEWER_STARTER_VUE_SLUG)],
         "graph_nodes": [
             {
                 "id": "review-change",
                 "node_type": "sandbox_agent",
-                "agent_index": 0,
+                "agent_slug": _REVIEWER_STARTER_PYTHON_SLUG,
+                "agent_version": 1,
                 "label": "Review Change",
                 "position": {"x": 50, "y": 100},
                 "agent_prompt": ("Review the change under review and return the structured verdict defined by the reviewer verdict contract.\n\nChange under review:\n{{ input }}"),
@@ -3064,7 +3069,7 @@ _BUILTIN_PRIMITIVES.extend(
             slug=_REVIEWER_STARTER_TEMPLATE_SLUG,
             description=_REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
             content_json=_REVIEWER_STARTER_PIPELINE,
-            tags=["pipeline_template", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW],
+            tags=list(_REVIEWER_STARTER_TEMPLATE_TAGS),
         ),
         _make_native(
             pid="00000000-0000-0000-0000-000000000101",
@@ -3076,7 +3081,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "name": _REVIEWER_STARTER_COLLECTION_NAME,
                 "description": _REVIEWER_STARTER_COLLECTION_DESCRIPTION,
                 "version": "1.0.0",
-                "tags": ["library_collection", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW, "python", "typescript", "vue"],
+                "tags": list(_REVIEWER_STARTER_COLLECTION_TAGS),
                 "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
                 "manifest_pins": [
                     {"slug": _SEED_REVIEWER_BASE, "version": "1.0"},
@@ -3094,7 +3099,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "sandbox_runner", "label": "A sandbox runner for the review step (Bundled Runner or E2B)"},
                 ],
             },
-            tags=["library_collection", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW, "python", "typescript", "vue"],
+            tags=list(_REVIEWER_STARTER_COLLECTION_TAGS),
         ),
     ]
 )
