@@ -27,6 +27,12 @@ RUN_TAGS = (
     "farna:attempt=1",
 )
 PLUGIN_HOST_DEPENDENCY = "@opencode-ai/plugin"
+HEADER_CONTENT_LENGTH = "Content-Length"
+HEADER_CONTENT_TYPE = "Content-Type"
+CONTENT_TYPE_JSON = "application/json"
+FAKE_MODEL_ID = "fake-model"
+FAKE_COMPLETION_ID = "chatcmpl-fake"
+LOOPBACK_HOST = "127.0.0.1"
 
 
 def _read_request_body(handler: BaseHTTPRequestHandler) -> bytes:
@@ -47,7 +53,7 @@ def _read_request_body(handler: BaseHTTPRequestHandler) -> bytes:
             chunks.append(handler.rfile.read(size))
             handler.rfile.read(2)
         return b"".join(chunks)
-    length = int(handler.headers.get("Content-Length", "0"))
+    length = int(handler.headers.get(HEADER_CONTENT_LENGTH, "0"))
     return handler.rfile.read(length)
 
 
@@ -60,14 +66,14 @@ class _ModelHandler(BaseHTTPRequestHandler):
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         data = json.dumps(payload).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header(HEADER_CONTENT_TYPE, CONTENT_TYPE_JSON)
+        self.send_header(HEADER_CONTENT_LENGTH, str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self) -> None:
         if self.path.endswith("/models"):
-            self._send_json(200, {"object": "list", "data": [{"id": "fake-model", "object": "model"}]})
+            self._send_json(200, {"object": "list", "data": [{"id": FAKE_MODEL_ID, "object": "model"}]})
             return
         self._send_json(404, {"error": "not found"})
 
@@ -80,12 +86,12 @@ class _ModelHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
             return
         payload = json.loads(body or b"{}")
-        model = payload.get("model", "fake-model")
+        model = payload.get("model", FAKE_MODEL_ID)
         if not payload.get("stream"):
             self._send_json(
                 200,
                 {
-                    "id": "chatcmpl-fake",
+                    "id": FAKE_COMPLETION_ID,
                     "object": "chat.completion",
                     "created": 1700000000,
                     "model": model,
@@ -95,19 +101,19 @@ class _ModelHandler(BaseHTTPRequestHandler):
             )
             return
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
+        self.send_header(HEADER_CONTENT_TYPE, "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         chunks = [
             {
-                "id": "chatcmpl-fake",
+                "id": FAKE_COMPLETION_ID,
                 "object": "chat.completion.chunk",
                 "created": 1700000000,
                 "model": model,
                 "choices": [{"index": 0, "delta": {"role": "assistant", "content": "pong"}, "finish_reason": None}],
             },
             {
-                "id": "chatcmpl-fake",
+                "id": FAKE_COMPLETION_ID,
                 "object": "chat.completion.chunk",
                 "created": 1700000000,
                 "model": model,
@@ -146,7 +152,7 @@ class _LangfuseHandler(BaseHTTPRequestHandler):
         record = {
             "method": self.command,
             "path": self.path,
-            "content_type": self.headers.get("Content-Type"),
+            "content_type": self.headers.get(HEADER_CONTENT_TYPE),
             "content_encoding": encoding,
             "authorization": self.headers.get("Authorization"),
             "raw_bytes": len(raw),
@@ -158,8 +164,8 @@ class _LangfuseHandler(BaseHTTPRequestHandler):
             server.records.append(record)
         response = b"{}"
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(response)))
+        self.send_header(HEADER_CONTENT_TYPE, CONTENT_TYPE_JSON)
+        self.send_header(HEADER_CONTENT_LENGTH, str(len(response)))
         self.end_headers()
         self.wfile.write(response)
 
@@ -188,7 +194,7 @@ def _stub_server(handler: BaseHTTPRequestHandler) -> _StubServer:
 
 
 def _start_server(handler: type[BaseHTTPRequestHandler]) -> _StubServer:
-    server = _StubServer(("127.0.0.1", 0), handler)
+    server = _StubServer((LOOPBACK_HOST, 0), handler)
     server.lock = threading.Lock()
     server.records = []
     server.requests = []
@@ -199,13 +205,13 @@ def _start_server(handler: type[BaseHTTPRequestHandler]) -> _StubServer:
 
 def _free_port() -> int:
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
+        sock.bind((LOOPBACK_HOST, 0))
         return int(sock.getsockname()[1])
 
 
 def _http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 10.0) -> Any:
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})  # noqa: S310 - loopback smoke endpoints only
+    request = urllib.request.Request(url, data=data, method=method, headers={HEADER_CONTENT_TYPE: CONTENT_TYPE_JSON})  # noqa: S310 - loopback smoke endpoints only
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - loopback smoke endpoints only
         raw = response.read().decode("utf-8")
         return json.loads(raw) if raw else None
@@ -331,15 +337,15 @@ def main() -> int:
                 "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
                 "LANGFUSE_PUBLIC_KEY": "pk-lf-smoke",
                 "LANGFUSE_SECRET_KEY": "sk-lf-smoke",
-                "LANGFUSE_BASE_URL": f"http://127.0.0.1:{langfuse_port}",
+                "LANGFUSE_BASE_URL": f"http://{LOOPBACK_HOST}:{langfuse_port}",
                 "OPENCODE_CONFIG_CONTENT": json.dumps(
                     {
                         "provider": {
                             "fake": {
                                 "npm": "@ai-sdk/openai-compatible",
                                 "name": "Fake",
-                                "options": {"baseURL": f"http://127.0.0.1:{model_port}/v1", "apiKey": "test"},
-                                "models": {"fake-model": {"name": "fake-model"}},
+                                "options": {"baseURL": f"http://{LOOPBACK_HOST}:{model_port}/v1", "apiKey": "test"},
+                                "models": {FAKE_MODEL_ID: {"name": FAKE_MODEL_ID}},
                             }
                         },
                         "model": "fake/fake-model",
@@ -351,13 +357,13 @@ def main() -> int:
         port = _free_port()
         with out_path.open("wb") as stdout_file, err_path.open("wb") as stderr_file:
             process = subprocess.Popen(
-                ["opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port)],
+                ["opencode", "serve", "--hostname", LOOPBACK_HOST, "--port", str(port)],
                 cwd=str(project),
                 env=environment,
                 stdout=stdout_file,
                 stderr=stderr_file,
             )
-        base_url = f"http://127.0.0.1:{port}"
+        base_url = f"http://{LOOPBACK_HOST}:{port}"
         ready_deadline = time.monotonic() + 45.0
         while time.monotonic() < ready_deadline:
             if process.poll() is not None:
@@ -375,7 +381,7 @@ def main() -> int:
             f"{base_url}/session/{session_id}/message",
             method="POST",
             body={
-                "model": {"providerID": "fake", "modelID": "fake-model"},
+                "model": {"providerID": "fake", "modelID": FAKE_MODEL_ID},
                 "parts": [{"type": "text", "text": "Reply with pong"}],
             },
             timeout=60.0,
