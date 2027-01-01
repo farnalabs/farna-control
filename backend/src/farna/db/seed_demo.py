@@ -1484,8 +1484,13 @@ async def _create_demo_agent(
     this savepoint and the seed adopts the winner row.
     """
     slug = await generate_unique_agent_slug(session, org_id=org.id, name=name)
+    from farna.db.crud.workspace import ensure_default_workspace
+
+    workspace = await ensure_default_workspace(session, org_id=org.id, created_by=account.id)
     agent = Agent(
         organisation_id=org.id,
+        workspace_id=workspace.id,
+        visibility="org",
         name=name,
         slug=slug,
         description=str(spec["description"]),
@@ -2040,10 +2045,14 @@ async def _seed_demo_model_backends(
         ("Demo Stub Fast", "Demo Stub Fast", "custom", "demo-stub-fast"),
         ("Demo Stub Accurate", "Demo Stub Accurate", "custom", "demo-stub-accurate"),
     )
+    from farna.db.crud.workspace import ensure_default_workspace
+
+    workspace = await ensure_default_workspace(session, org_id=org.id, created_by=account.id)
     for name, display_name, provider, model_id in model_specs:
         recover_stmt = select(ModelBackend).where(ModelBackend.organisation_id == org.id, ModelBackend.name == name)
         existing = (await session.execute(recover_stmt)).scalar_one_or_none()
         values = {
+            "workspace_id": workspace.id,
             "display_name": display_name,
             "provider": provider,
             "model_id": model_id,
@@ -2084,10 +2093,14 @@ async def _seed_demo_connectors(
         ("Demo GitHub (read-only)", "github"),
         ("Demo Linear (read-only)", "linear"),
     )
+    from farna.db.crud.workspace import ensure_default_workspace
+
+    workspace = await ensure_default_workspace(session, org_id=org.id, created_by=account.id)
     for name, connector_type_id in connector_specs:
         recover_stmt = select(ConnectorInstance).where(ConnectorInstance.organisation_id == org.id, ConnectorInstance.name == name)
         existing = (await session.execute(recover_stmt)).scalar_one_or_none()
         values = {
+            "workspace_id": workspace.id,
             "connector_type_id": connector_type_id,
             "credentials_ciphertext": b"demo-read-only",
             "config_json": {"demo": True, "read_only": True},
@@ -3206,8 +3219,13 @@ async def _create_demo_schema(
     committed only rolls back this insert.
     """
     name = spec["name"]
+    from farna.db.crud.workspace import ensure_default_workspace
+
+    workspace = await ensure_default_workspace(session, org_id=org.id, created_by=account.id)
     schema = Schema(
         organisation_id=org.id,
+        workspace_id=workspace.id,
+        visibility="org",
         name=name,
         account_id=account.id,
         description=spec["description"],

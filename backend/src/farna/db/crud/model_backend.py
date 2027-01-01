@@ -47,6 +47,7 @@ async def create_model_backend(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     display_name: str,
     provider: str,
@@ -68,6 +69,7 @@ async def create_model_backend(
 
     mb = ModelBackend(
         organisation_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         display_name=display_name,
         provider=provider,
@@ -113,6 +115,7 @@ async def list_model_backends(
     cursor: str | None = None,
     excluded_tiers: list[str] | None = None,
     team_id: uuid.UUID | None = None,
+    workspace_id: uuid.UUID | None = None,
 ) -> PageResult[ModelBackend]:
     if excluded_tiers is None:
         excluded_tiers = ["in_dev"]
@@ -122,6 +125,8 @@ async def list_model_backends(
     # rows (no owner team) stay visible, matching ``team_scope_clause``.
     if team_id is not None:
         base = base.where(team_scope_clause(ModelBackend.owner_team_id, team_id))
+    if workspace_id is not None:
+        base = base.where(ModelBackend.workspace_id == workspace_id)
     if excluded_tiers:
         base = base.where(~ModelBackend.tier.in_(excluded_tiers))
     if cursor is not None:
@@ -147,6 +152,8 @@ async def list_model_backends(
         total_query = select(func.count()).select_from(ModelBackend).where(ModelBackend.organisation_id == org_id)
         if team_id is not None:
             total_query = total_query.where(team_scope_clause(ModelBackend.owner_team_id, team_id))
+        if workspace_id is not None:
+            total_query = total_query.where(ModelBackend.workspace_id == workspace_id)
         if excluded_tiers:
             total_query = total_query.where(~ModelBackend.tier.in_(excluded_tiers))
         total = (await session.execute(total_query)).scalar_one()
@@ -156,6 +163,8 @@ async def list_model_backends(
         items_stmt = select(ModelBackend).where(ModelBackend.organisation_id == org_id).order_by(ModelBackend.created_at.desc()).offset(offset).limit(page_size)
         if team_id is not None:
             items_stmt = items_stmt.where(team_scope_clause(ModelBackend.owner_team_id, team_id))
+        if workspace_id is not None:
+            items_stmt = items_stmt.where(ModelBackend.workspace_id == workspace_id)
         if excluded_tiers:
             items_stmt = items_stmt.where(~ModelBackend.tier.in_(excluded_tiers))
         items = list((await session.execute(items_stmt)).scalars())

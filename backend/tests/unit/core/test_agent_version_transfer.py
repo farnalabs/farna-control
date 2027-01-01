@@ -42,6 +42,7 @@ from farna.settings import get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
+    WORKSPACE_ID,
     create_test_engine,
     seed_agent,
     seed_mcp_server,
@@ -1144,6 +1145,7 @@ async def test_create_agent_defaults_kind_to_inline(session: AsyncSession) -> No
     agent = await create_agent(
         session,
         org_id=ORG_ID,
+        workspace_id=WORKSPACE_ID,
         name="Default Kind",
         account_id=ACCOUNT_ID,
         prompt_template="pt",
@@ -1160,7 +1162,7 @@ async def test_materialize_import_end_to_end_copies_versioned_agent(registry: No
     from tests.unit.api.farna_agents_db import ACCOUNT_ID as TEST_ACCOUNT_ID
     from tests.unit.api.farna_agents_db import ORG_ID as TEST_ORG_ID
 
-    tables = [*_TABLES, "workspaces", "pipeline_edges", "library_primitives", "teams", "connector_instances"]
+    tables = [*_TABLES, "pipeline_edges", "library_primitives", "teams", "connector_instances"]
     test_engine = create_async_engine("sqlite+aiosqlite://", echo=False)
     try:
         async with test_engine.begin() as conn:

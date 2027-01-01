@@ -151,6 +151,18 @@ class _ImportContext:
     overrides: _ImportOverrides = field(default_factory=_ImportOverrides)
     secret_use_allowed: bool = False
     secret_use_actor: SecretUseActor | None = None
+    workspace_id: uuid.UUID | None = None
+
+
+async def _import_workspace_id(ctx: _ImportContext) -> uuid.UUID:
+    workspace_id = ctx.workspace_id
+    if workspace_id is None:
+        from farna.db.crud.workspace import ensure_default_workspace
+
+        workspace = await ensure_default_workspace(ctx.session, org_id=ctx.org_id, created_by=ctx.created_by)
+        workspace_id = workspace.id
+        object.__setattr__(ctx, "workspace_id", workspace_id)
+    return workspace_id
 
 
 # ---------------------------------------------------------------------------
@@ -2329,6 +2341,7 @@ async def _create_schema_with_retry(
                 return await create_schema(
                     ctx.session,
                     org_id=ctx.org_id,
+                    workspace_id=await _import_workspace_id(ctx),
                     name=sname,
                     account_id=ctx.created_by,
                     description=sd.get("description"),
@@ -2756,6 +2769,8 @@ async def _create_agent_with_retry(
 ) -> Agent:
     """Create an agent, retrying with a suffixed name on IntegrityError collision."""
     aname = agent_args["name"]
+    if "workspace_id" not in agent_args:
+        agent_args["workspace_id"] = await _import_workspace_id(ctx)
     attempt_a = 0
     while True:
         try:

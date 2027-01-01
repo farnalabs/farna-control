@@ -1,10 +1,11 @@
 """Shared constants and helpers for MCP tool unit tests."""
 
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 API_KEY = "mk_testprefix_testsecretkey1234567890abc"
 FERNET_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
@@ -34,8 +35,11 @@ class AuthContext:
         _ctx_auth_token.set(API_KEY)
         _ctx_auth_type.set("api_key")
         _ctx_user_id.set(USER_ID)
+        self._workspace_open_patcher = patch("farna.db.crud.workspace.require_workspace_open", new=AsyncMock())
+        self._workspace_open_patcher.start()
 
     def teardown_method(self) -> None:
+        self._workspace_open_patcher.stop()
         from farna.api.mcp_server import (
             _ctx_auth_token,
             _ctx_auth_type,

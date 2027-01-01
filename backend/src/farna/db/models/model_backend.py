@@ -45,3 +45,4 @@ class ModelBackend(OrgScoped):
     fallback_backend_ids: Mapped[list[uuid.UUID] | None] = mapped_column(JSONB_COL, nullable=True)
     account_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
     tier: Mapped[str] = mapped_column(String(20), nullable=False, server_default="native")
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)

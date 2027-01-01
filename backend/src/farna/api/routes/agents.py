@@ -61,6 +61,7 @@ from farna.db.crud.agent_runner_binding import (
 )
 from farna.db.crud.agent_version import FROZEN_CONTENT_FIELDS, agent_names_by_id
 from farna.db.crud.parameter_schema import get_owned_schema
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.model_backend import ModelBackend
@@ -113,6 +114,7 @@ def _resolve_prompt_template(agent: Any, version: str) -> str | None:
 
 class AgentCreate(BaseModel):
     name: str = Field(min_length=1)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this agent belongs to (required).")
     description: str | None = None
     is_executable: bool = True
     input_schema_id: uuid.UUID
@@ -220,6 +222,9 @@ class AgentResponse(BaseModel):
     schema_profile: str | None = None
     kind: str = "inline_llm"
     slug: str | None = None
+    visibility: str = "org"
+    owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
     current_version_id: uuid.UUID | None = None
     current_version_no: int | None = None
     current_version_status: str | None = None
@@ -736,6 +741,7 @@ async def list_agents_endpoint(
     page_size: int = Query(default=20, ge=1, le=100),
     catalogue_only: bool = Query(default=False),
     kind: str | None = Query(default=None),
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     # FAR-681 QA: any-credential so declarative apply can resolve agent
     # name-refs with an mk_ org API key (the other five apply-moved list
@@ -752,6 +758,14 @@ async def list_agents_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_credential_scope_for_principal(session, principal)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
             if kind is None:
                 result = await list_agents(
                     session,
@@ -759,6 +773,7 @@ async def list_agents_endpoint(
                     page=page,
                     page_size=page_size,
                     catalogue_only=catalogue_only,
+                    workspace_id=workspace_id,
                 )
             else:
                 result = await list_agents_by_kind(
@@ -768,6 +783,7 @@ async def list_agents_endpoint(
                     page=page,
                     page_size=page_size,
                     catalogue_only=catalogue_only,
+                    workspace_id=workspace_id,
                 )
             metadata = await _agent_version_metadata(session, result.items, org_id=principal.organisation_id)
     except ProgrammingError:
@@ -831,10 +847,18 @@ async def create_agent_endpoint(
     # gate the pipeline graph gets (an Agent's prompt/commands never pass
     # through the graph validator, only through here / the linked pipeline).
     _validate_agent_git_content(prompt_template=req.prompt_template, agent_commands=req.agent_commands)
+    workspace_id = require_workspace_id(req.workspace_id)
     response: AgentResponse
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             input_ver = req.input_schema_version or "latest"
             output_ver = req.output_schema_version or "latest"
             parameter_schema_id = await _resolve_parameter_schema_ref(
@@ -845,6 +869,7 @@ async def create_agent_endpoint(
             agent = await create_agent(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 account_id=principal.account_id,
                 input_schema_id=req.input_schema_id,

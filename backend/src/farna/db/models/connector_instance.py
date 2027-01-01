@@ -50,3 +50,4 @@ class ConnectorInstance(SoftDeleteMixin, OrgScoped):
     created_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey(_FK_ACCOUNTS_ID, ondelete=_ONDELETE_SET_NULL))
     updated_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey(_FK_ACCOUNTS_ID, ondelete=_ONDELETE_SET_NULL))
     deleted_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey(_FK_ACCOUNTS_ID, ondelete=_ONDELETE_SET_NULL))
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)

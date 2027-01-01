@@ -40,6 +40,7 @@ _AGENT_ID = uuid.uuid4()
 _SCHEMA_ID = uuid.uuid4()
 _BACKEND_ID = uuid.uuid4()
 _CHECK_ID = uuid.uuid4()
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _PROG = ProgrammingError("s", {}, Exception())
@@ -87,6 +88,9 @@ def _make_agent() -> MagicMock:
     a.schema_profile = None
     a.kind = "inline_llm"
     a.slug = None
+    a.visibility = "org"
+    a.owner_team_id = None
+    a.workspace_id = _WORKSPACE_ID
     a.current_version_id = None
     a.prompt_always_visible = False
     a.account_id = _USER_ID
@@ -99,6 +103,7 @@ def _make_agent() -> MagicMock:
 
 _AGENT_BODY = {
     "name": "Test Agent",
+    "workspace_id": str(_WORKSPACE_ID),
     "description": "A test agent for unit tests",
     "input_schema_id": str(_SCHEMA_ID),
     "input_schema_version": "1.0",
@@ -116,6 +121,12 @@ _UPDATE_BODY = {
 }
 
 _PREFIX = "farna.api.routes.agents."
+
+
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Generator[None, None, None]:
+    with patch(f"{_PREFIX}require_workspace_open", new_callable=AsyncMock):
+        yield
 
 
 def _make_session() -> AsyncMock:

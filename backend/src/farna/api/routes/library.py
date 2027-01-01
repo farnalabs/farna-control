@@ -3156,9 +3156,15 @@ async def _materialise_template_agent(
     output_schema_id = _template_agent_schema_uuid(entry.get("output_schema_id"), slug=slug, field="output_schema_id")
     input_schema_version = _template_agent_schema_version(input_schema_id, entry.get("input_schema_version"))
     output_schema_version = _template_agent_schema_version(output_schema_id, entry.get("output_schema_version"))
+    workspace = await ensure_default_workspace(
+        session,
+        org_id=org_id,
+        created_by=account_id,
+    )
     agent = await create_agent(
         session,
         org_id=org_id,
+        workspace_id=workspace.id,
         account_id=account_id,
         name=primitive_name,
         prompt_template=prompt_template,

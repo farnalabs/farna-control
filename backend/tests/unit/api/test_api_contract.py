@@ -529,6 +529,7 @@ class TestConnectorEndpointSchemas:
         connector.status = "connected"
         connector.visibility = "org"
         connector.owner_team_id = None
+        connector.workspace_id = uuid.uuid4()
         connector.tier = "native"
         connector.created_at = _NOW
         connector.updated_at = _NOW
@@ -542,11 +543,13 @@ class TestConnectorEndpointSchemas:
             patch("farna.api.routes.connectors._encrypt", return_value=b"encrypted"),
             patch("farna.api.routes.connectors.set_rls_org"),
             patch("farna.api.routes.connectors.set_rls_user_context"),
+            patch("farna.api.routes.connectors.require_workspace_open", new=AsyncMock()),
         ):
             resp = client.post(
                 "/api/v1/connectors",
                 json={
                     "name": "Test",
+                    "workspace_id": str(connector.workspace_id),
                     "connector_type_id": "filesystem",
                     "credentials": "test-credentials",
                     "config_json": {},

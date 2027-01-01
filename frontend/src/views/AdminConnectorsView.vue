@@ -352,6 +352,7 @@ import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import type { components } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
@@ -867,7 +868,7 @@ async function createConnector() {
   formError.value = null
   try {
     const { data, error: err } = await api.POST('/api/v1/connectors', {
-      body: buildCreateBody(),
+      body: { ...buildCreateBody(), workspace_id: await resolveDefaultWorkspaceId() },
     })
     if (err) {
       formError.value = formatApiError(err)

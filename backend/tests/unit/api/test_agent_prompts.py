@@ -26,6 +26,7 @@ _AGENT_ID = uuid.uuid4()
 _SCHEMA_ID = uuid.uuid4()
 _BACKEND_ID = uuid.uuid4()
 _CHECK_ID = uuid.uuid4()
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -73,6 +74,9 @@ def _make_agent() -> MagicMock:
     a.schema_profile = None
     a.kind = "inline_llm"
     a.slug = None
+    a.visibility = "org"
+    a.owner_team_id = None
+    a.workspace_id = _WORKSPACE_ID
     a.current_version_id = None
     a.created_by = _USER_ID
     a.created_at = _NOW

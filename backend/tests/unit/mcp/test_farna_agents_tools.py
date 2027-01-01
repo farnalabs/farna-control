@@ -23,6 +23,7 @@ from farna.settings import get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
+    WORKSPACE_ID,
     create_test_engine,
     seed_agent,
     seed_mcp_server,
@@ -185,16 +186,22 @@ async def test_agent_version_tools_end_to_end(engine: AsyncEngine, mcp_env: Any,
     factory = mcp_env
     async with factory() as session, session.begin():
         await _seed_agent(session)
-    created_agent = await create_agent(name="MCP Harness", prompt_template="Prompt", kind="harness", slug="mcp-harness")
+    created_agent = await create_agent(
+        name="MCP Harness",
+        prompt_template="Prompt",
+        workspace_id=str(WORKSPACE_ID),
+        kind="harness",
+        slug="mcp-harness",
+    )
     assert created_agent["name"] == "MCP Harness"
-    no_slug_agent = await create_agent(name="No Slug MCP", prompt_template="Prompt")
+    no_slug_agent = await create_agent(name="No Slug MCP", prompt_template="Prompt", workspace_id=str(WORKSPACE_ID))
     assert no_slug_agent["name"] == "No Slug MCP"
     all_agents = await list_agents()
     assert all_agents["total"] >= 1
     listed_agents = await list_agents(kind="harness")
     assert any(item["name"] == "MCP Harness" for item in listed_agents["data"])
-    assert (await create_agent(name="Bad", prompt_template="P", kind="bogus"))["error"] == "validation_failed"
-    assert (await create_agent(name="Bad", prompt_template="P", slug="Bad Slug"))["error"] == "validation_failed"
+    assert (await create_agent(name="Bad", prompt_template="P", workspace_id=str(WORKSPACE_ID), kind="bogus"))["error"] == "validation_failed"
+    assert (await create_agent(name="Bad", prompt_template="P", workspace_id=str(WORKSPACE_ID), slug="Bad Slug"))["error"] == "validation_failed"
     assert (await list_agents(kind="bogus"))["error"] == "validation_failed"
     harness_agent = next(item for item in listed_agents["data"] if item["name"] == "MCP Harness")
 

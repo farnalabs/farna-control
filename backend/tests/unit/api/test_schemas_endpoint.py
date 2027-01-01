@@ -23,6 +23,7 @@ _SCHEMA_PATCH_PREFIX = "farna.api.routes.schemas."
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _SCHEMA_ID = uuid.uuid4()
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -47,6 +48,9 @@ def _make_schema() -> MagicMock:
     s.created_by = s.account_id
     s.created_at = _NOW
     s.updated_at = _NOW
+    s.visibility = "org"
+    s.owner_team_id = None
+    s.workspace_id = _WORKSPACE_ID
     return s
 
 
@@ -106,7 +110,8 @@ def client() -> Generator[TestClient, None, None]:
     # FAR-2729: the schema-version routes gate features through the
     # any-credential plan context; override it to the same plan stub.
     app.dependency_overrides[get_plan_context_any_credential] = lambda: mock_plan
-    yield TestClient(app)
+    with patch("farna.api.routes.schemas.require_workspace_open", new_callable=AsyncMock):
+        yield TestClient(app)
     app.dependency_overrides.clear()
 
 
@@ -141,7 +146,7 @@ def _schema_crud_cases() -> list[dict[str, object]]:
             "id": "create",
             "method": "POST",
             "url": "/api/v1/schemas",
-            "body": {"name": "Test Schema"},
+            "body": {"name": "Test Schema", "workspace_id": str(_WORKSPACE_ID)},
             "patches": [("create_schema", _make_schema())],
             "expected_status": 201,
         },
@@ -849,7 +854,7 @@ def test_create_schema_integrity_error_returns_409(client: TestClient) -> None:
         ),
         patch("farna.api.routes.schemas.set_rls_org"),
     ):
-        resp = client.post("/api/v1/schemas", json={"name": "Dup"})
+        resp = client.post("/api/v1/schemas", json={"name": "Dup", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 409
     assert resp.json()["detail"] == "A schema with this name already exists."
 
@@ -915,7 +920,7 @@ def test_create_schema_auto_creates_latest_placeholder_version(client: TestClien
     """Creating a schema seeds a 'latest' placeholder version (version_number 0)."""
     schema = _make_schema()
 
-    async def _fake_create_schema(session, *, org_id, name, account_id, description=None, abstract_name=None):
+    async def _fake_create_schema(session, *, org_id, workspace_id, name, account_id, description=None, abstract_name=None):
         return schema
 
     placeholder_versions: list[MagicMock] = []
@@ -933,7 +938,7 @@ def test_create_schema_auto_creates_latest_placeholder_version(client: TestClien
         patch("farna.api.routes.schemas.set_rls_org"),
         patch("farna.api.routes.schemas.SchemaVersionModel", side_effect=_fake_schema_version_model),
     ):
-        resp = client.post("/api/v1/schemas", json={"name": "Explicit Version Schema"})
+        resp = client.post("/api/v1/schemas", json={"name": "Explicit Version Schema", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
     mock_create.assert_awaited_once()
 
@@ -967,7 +972,7 @@ def test_create_schema_with_valid_initial_definition_seeds_latest_version(client
     schema = _make_schema()
     initial = {"type": "object", "properties": {"name": {"type": "string"}}}
 
-    async def _fake_create_schema(session, *, org_id, name, account_id, description=None, abstract_name=None):
+    async def _fake_create_schema(session, *, org_id, workspace_id, name, account_id, description=None, abstract_name=None):
         return schema
 
     placeholder_versions: list[MagicMock] = []
@@ -984,7 +989,7 @@ def test_create_schema_with_valid_initial_definition_seeds_latest_version(client
         patch("farna.api.routes.schemas.set_rls_org"),
         patch("farna.api.routes.schemas.SchemaVersionModel", side_effect=_fake_schema_version_model),
     ):
-        resp = client.post("/api/v1/schemas", json={"name": "Initialized Schema", "definition_json": initial})
+        resp = client.post("/api/v1/schemas", json={"name": "Initialized Schema", "definition_json": initial, "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
     assert len(placeholder_versions) == 1
     assert placeholder_versions[0].version == "latest"
@@ -1011,7 +1016,7 @@ def test_create_schema_with_explicit_empty_definition_is_preserved(client: TestC
         patch("farna.api.routes.schemas.set_rls_org"),
         patch("farna.api.routes.schemas.SchemaVersionModel", side_effect=_fake_schema_version_model),
     ):
-        resp = client.post("/api/v1/schemas", json={"name": "Empty Schema", "definition_json": {}})
+        resp = client.post("/api/v1/schemas", json={"name": "Empty Schema", "definition_json": {}, "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
     assert not placeholder_versions[0].definition_json
 
@@ -1053,6 +1058,47 @@ def test_validate_schema_integrity_error_create_returns_409(client: TestClient) 
         ),
         patch("farna.api.routes.schemas.set_rls_org"),
     ):
-        resp = client.post("/api/v1/schemas", json={"name": "Duplicate"})
+        resp = client.post("/api/v1/schemas", json={"name": "Duplicate", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 409
     assert "already exists" in resp.json()["detail"]
+
+
+def test_create_schema_requires_workspace_id(client: TestClient) -> None:
+    with patch("farna.api.routes.schemas.create_schema", new_callable=AsyncMock) as create:
+        resp = client.post("/api/v1/schemas", json={"name": "No workspace"})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create.assert_not_awaited()
+
+
+def test_create_schema_forwards_workspace_and_validates_open(client: TestClient) -> None:
+    schema = _make_schema()
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.schemas.require_workspace_open", open_mock),
+        patch("farna.api.routes.schemas.create_schema", new_callable=AsyncMock, return_value=schema) as create,
+        patch("farna.api.routes.schemas.set_rls_org"),
+    ):
+        resp = client.post("/api/v1/schemas", json={"name": "Scoped", "workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_schemas_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    from farna.db.crud.base import PageResult
+
+    page = PageResult(items=[_make_schema()], total=1, page=1, page_size=20)
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.schemas.require_workspace_open", open_mock),
+        patch("farna.api.routes.schemas.list_schemas", new_callable=AsyncMock, return_value=page) as list_mock,
+        patch("farna.api.routes.schemas.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/schemas", params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID

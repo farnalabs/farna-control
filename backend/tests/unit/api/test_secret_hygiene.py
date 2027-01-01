@@ -29,7 +29,7 @@ from farna.core.health import (
     _check_redis,
 )
 from farna.settings import Settings, get_settings
-from tests.unit.mcp.helpers import AuthContext, make_session_context
+from tests.unit.mcp.helpers import WORKSPACE_ID, AuthContext, make_session_context
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +69,7 @@ class TestCreateAgentNoLeak(AuthContext):
         result = await create_agent(
             name="test-agent",
             prompt_template="You are a test agent.",
+            workspace_id=str(WORKSPACE_ID),
         )
 
         assert result["error"] == "server_error"

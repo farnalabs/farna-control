@@ -977,6 +977,7 @@ class ApplyExecutor:
             config,
             pipelines_list=pipelines_list,
             wants_pipelines=wants_pipelines,
+            workspace_lookup_enabled=wants_pipelines or bool(config.entities.schemas) or bool(config.entities.model_backends) or bool(config.entities.agents),
             agents_list=agents_list,
             needs_users=needs_users,
             needs_checks=needs_checks,
@@ -1027,6 +1028,7 @@ class ApplyExecutor:
         *,
         pipelines_list: list[dict[str, Any]],
         wants_pipelines: bool,
+        workspace_lookup_enabled: bool,
         agents_list: list[dict[str, Any]],
         needs_users: bool,
         needs_checks: bool,
@@ -1084,7 +1086,7 @@ class ApplyExecutor:
             enabled=needs_environment_profiles,
         )
         workspace_ids_by_name, workspace_ids_by_id, workspaces_error = self._fetch_workspace_lookup(
-            enabled=wants_pipelines,
+            enabled=workspace_lookup_enabled,
         )
 
         ambiguous_agent_names = _duplicate_name_counts(agents_list)
@@ -1288,7 +1290,7 @@ class ApplyExecutor:
         try:
             entity = _find(entities[KIND_SCHEMA], entry["name"])
             assert isinstance(entity, SchemaEntity)
-            schema_id = self._create_schema(entity) if status == "created" else self._update_schema(entity, current_entities[KIND_SCHEMA][entity.name])
+            schema_id = self._create_schema(entity, resolve_entity_workspace_id(entity, current_entities)) if status == "created" else self._update_schema(entity, current_entities[KIND_SCHEMA][entity.name])
             existing_versions = {v["version"] for v in current_entities[KIND_SCHEMA][entity.name].get("versions") or []} if status == "updated" else set()
             self._apply_schema_versions(entity, schema_id, existing_versions, report)
         except (ApplyHttpError, httpx.HTTPError, KeyError, ValueError) as exc:
@@ -1297,12 +1299,13 @@ class ApplyExecutor:
             report[status].remove(entry)
             report["failed"].append({"kind": KIND_SCHEMA, "name": entry["name"], "error": message})
 
-    def _create_schema(self, entity: SchemaEntity) -> Any:
+    def _create_schema(self, entity: SchemaEntity, workspace_id: str) -> Any:
         """POST a new schema and return its server id."""
         response = self._post(
             _PATH_SCHEMAS,
             {
                 "name": entity.name,
+                "workspace_id": workspace_id,
                 "description": entity.description,
                 "abstract_name": entity.abstract_name,
             },
@@ -1389,7 +1392,7 @@ class ApplyExecutor:
         try:
             entity = _find(entities[KIND_BACKEND], entry["name"])
             assert isinstance(entity, ModelBackendEntity)
-            backend_id = self._create_backend(entity, resolved_api_keys) if status == "created" else self._update_backend(entity, current_entities[KIND_BACKEND][entity.name], resolved_api_keys)
+            backend_id = self._create_backend(entity, resolved_api_keys, resolve_entity_workspace_id(entity, current_entities)) if status == "created" else self._update_backend(entity, current_entities[KIND_BACKEND][entity.name], resolved_api_keys)
             health_error = self._verify_backend_health(backend_id, entity.name)
         except (ApplyHttpError, httpx.HTTPError, KeyError, ValueError) as exc:
             message = _failure_message(exc)
@@ -1409,7 +1412,7 @@ class ApplyExecutor:
                     }
                 )
 
-    def _create_backend(self, entity: ModelBackendEntity, resolved_api_keys: dict[str, str]) -> Any:
+    def _create_backend(self, entity: ModelBackendEntity, resolved_api_keys: dict[str, str], workspace_id: str) -> Any:
         """POST a new model backend and return its server id.
 
         A declared endpoint travels with the create (FAR-2105), in the FAR-2046
@@ -1419,6 +1422,7 @@ class ApplyExecutor:
         """
         payload: dict[str, Any] = {
             "name": entity.name,
+            "workspace_id": workspace_id,
             "display_name": entity.display_name,
             "provider": entity.provider,
             "model_id": entity.model_id,
@@ -1758,11 +1762,30 @@ def _find(
     raise KeyError(msg)
 
 
+def resolve_entity_workspace_id(entity: Any, current_entities: dict[str, Any]) -> str:
+    from farna.cli.apply.models import ApplyEntityResolutionError
+
+    raw = getattr(entity, "workspace", None)
+    declared = raw.strip() if isinstance(raw, str) and raw.strip() else "Default"
+    workspaces_error = current_entities.get("workspaces_error")
+    if workspaces_error:
+        raise ApplyEntityResolutionError(f"cannot resolve workspace {declared!r}: {workspaces_error}")
+    by_name = current_entities.get("workspace_ids_by_name") or {}
+    by_id = current_entities.get("workspace_ids_by_id") or {}
+    resolved = by_name.get(declared.lower())
+    if resolved is None:
+        resolved = by_id.get(declared.lower())
+    if resolved is None:
+        raise ApplyEntityResolutionError(f"workspace {declared!r} does not resolve to a workspace in this organisation")
+    return str(resolved)
+
+
 __all__ = [
     "AUTH_HEADER",
     "ApplyExecutor",
     "ApplyHttpError",
     "VaultListingError",
     "has_blockers",
+    "resolve_entity_workspace_id",
     "resolve_secret_refs",
 ]

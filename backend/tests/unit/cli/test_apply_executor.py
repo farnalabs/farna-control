@@ -47,6 +47,16 @@ entities:
 _BACKENDS_LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE), "include_in_dev": "true"}
 
 
+@pytest.fixture(autouse=True)
+def _stub_workspace_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace_id = "00000000-0000-0000-0000-0000000000a0"
+    monkeypatch.setattr(
+        ApplyExecutor,
+        "_fetch_workspace_lookup",
+        lambda self, *, enabled: ({"default": workspace_id}, {workspace_id.lower(): workspace_id}, None) if enabled else ({}, {}, None),
+    )
+
+
 def _schema_item(name: str, description: str | None, schema_id: str | None = None) -> dict:
     return {
         "id": schema_id or str(uuid.uuid4()),
@@ -117,6 +127,7 @@ def _mock_current(
         )
     )
     routes["health_post"] = respx.post(re.compile(r"https://api\.test/api/v1/model-backends/[^/]+/health-check")).mock(return_value=httpx.Response(200, json={"status": "ok", "detail": None, "checked_at": "2026-01-01T00:00:00Z"}))
+    routes["workspaces_get"] = respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
     return routes
 
 

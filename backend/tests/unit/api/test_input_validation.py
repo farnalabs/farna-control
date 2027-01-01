@@ -23,6 +23,7 @@ from tests.unit.api.mock_session import configure_mock_session
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
@@ -132,12 +133,16 @@ def test_schema_create_valid(client: TestClient) -> None:
     mock_schema.account_id = uuid.uuid4()
     mock_schema.created_at = datetime(2025, 1, 1, tzinfo=UTC)
     mock_schema.updated_at = datetime(2025, 1, 1, tzinfo=UTC)
+    mock_schema.visibility = "org"
+    mock_schema.owner_team_id = None
+    mock_schema.workspace_id = _WORKSPACE_ID
 
     with (
         patch("farna.api.routes.schemas.create_schema", return_value=mock_schema),
         patch("farna.api.routes.schemas.set_rls_org"),
+        patch("farna.api.routes.schemas.require_workspace_open", new=AsyncMock()),
     ):
-        resp = client.post("/api/v1/schemas", json={"name": "Test"})
+        resp = client.post("/api/v1/schemas", json={"name": "Test", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
 
 

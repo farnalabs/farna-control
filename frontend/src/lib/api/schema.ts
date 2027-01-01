@@ -13738,6 +13738,11 @@ export interface components {
         AgentCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this agent belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /**
@@ -14139,6 +14144,15 @@ export interface components {
             kind: string;
             /** Slug */
             slug?: string | null;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Current Version Id */
             current_version_id?: string | null;
             /** Current Version No */
@@ -17344,6 +17358,11 @@ export interface components {
             owner_team_id?: string | null;
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this connector belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Connector Type Id */
             connector_type_id: string;
             /** Credentials */
@@ -17422,6 +17441,8 @@ export interface components {
             visibility: string;
             /** Owner Team Id */
             owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Tier */
             tier: string;
             /**
@@ -21353,6 +21374,11 @@ export interface components {
             owner_team_id?: string | null;
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this model backend belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Display Name */
             display_name: string;
             /** Provider */
@@ -21461,6 +21487,8 @@ export interface components {
             visibility: string;
             /** Owner Team Id */
             owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Tier */
             tier: string;
             /**
@@ -23813,6 +23841,11 @@ export interface components {
         ProfileCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this environment profile belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /**
@@ -23968,6 +24001,8 @@ export interface components {
             owner_team_id?: string | null;
             /** Visibility */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -30363,6 +30398,11 @@ export interface components {
         farna__api__routes__schemas__SchemaCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this schema belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Abstract Name */
@@ -30425,6 +30465,15 @@ export interface components {
             deprecated: boolean;
             /** Deprecated At */
             deprecated_at?: string | null;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
         };
         /** SchemaUpdate */
         farna__api__routes__schemas__SchemaUpdate: {
@@ -38432,6 +38481,7 @@ export interface operations {
                 page_size?: number;
                 catalogue_only?: boolean;
                 kind?: string | null;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -40706,6 +40756,7 @@ export interface operations {
                 page?: number;
                 page_size?: number;
                 folder_id?: string | null;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -41545,6 +41596,7 @@ export interface operations {
                 page_size?: number;
                 /** @description Include in_dev tier items (default excludes them) */
                 include_in_dev?: boolean;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -42678,6 +42730,7 @@ export interface operations {
                 cursor?: string | null;
                 /** @description Include in_dev tier items (default excludes them) */
                 include_in_dev?: boolean;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -56721,6 +56774,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;

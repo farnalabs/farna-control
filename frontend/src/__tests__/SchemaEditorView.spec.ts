@@ -54,6 +54,7 @@ const mockSchemas: SchemaItem[] = [
     updated_at: '2026-01-15T00:00:00Z',
     deprecated: false,
     deprecated_at: null,
+    visibility: 'org',
   },
   {
     id: 'schema-2',
@@ -66,6 +67,7 @@ const mockSchemas: SchemaItem[] = [
     updated_at: '2026-02-10T00:00:00Z',
     deprecated: true,
     deprecated_at: '2026-06-01T00:00:00Z',
+    visibility: 'org',
   },
 ]
 
@@ -78,6 +80,10 @@ vi.mock('../lib/api/client', () => ({
     DELETE: apiDelete,
   },
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
+}))
+
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn().mockResolvedValue('ws-1'),
 }))
 
 vi.mock('../stores/planStore', () => ({

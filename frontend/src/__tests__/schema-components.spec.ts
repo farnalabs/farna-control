@@ -323,6 +323,7 @@ describe('SchemaEditorSidebar', () => {
     updated_at: '2026-01-15T00:00:00Z',
     deprecated: false,
     deprecated_at: null,
+    visibility: 'org',
   }
 
   it('emits select and create', async () => {

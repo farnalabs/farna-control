@@ -17,6 +17,10 @@ vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
 
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn().mockResolvedValue('ws-1'),
+}))
+
 import SchemaInferenceView from '../views/SchemaInferenceView.vue'
 
 type Connector = Pick<
@@ -236,7 +240,7 @@ describe('SchemaInferenceView', () => {
     await nextTick()
 
     expect(apiPostMock).toHaveBeenCalledWith('/api/v1/schemas', {
-      body: { name: 'Inferred from GitHub', description: 'Auto-inferred schema from GitHub (issues, 2 samples)' },
+      body: { name: 'Inferred from GitHub', description: 'Auto-inferred schema from GitHub (issues, 2 samples)', workspace_id: 'ws-1' },
     })
     expect(apiPostMock).toHaveBeenCalledWith('/api/v1/schemas/{schema_id}/versions', {
       params: { path: { schema_id: 'schema-1' } },

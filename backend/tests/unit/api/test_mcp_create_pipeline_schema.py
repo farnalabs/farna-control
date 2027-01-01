@@ -102,6 +102,7 @@ def test_create_agent_param_names_pinned() -> None:
     assert set(schema["properties"]) == {
         "name",
         "prompt_template",
+        "workspace_id",
         "description",
         "model_backend_id",
         "input_schema_id",

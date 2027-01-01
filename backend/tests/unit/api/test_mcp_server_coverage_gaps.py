@@ -147,6 +147,7 @@ from tests.unit.api.mock_session import configure_rls_preamble
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _API_KEY = "mk_testprefix_testsecretkey1234567890abc"
 _NOW = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 
@@ -237,8 +238,11 @@ class _AuthContext:
         self._scope_patcher.start()
         self._session_patcher = patch.object(ms, "_session", return_value=_make_session_context(_mock_session()))
         self._session_patcher.start()
+        self._workspace_open_patcher = patch("farna.db.crud.workspace.require_workspace_open", new=AsyncMock())
+        self._workspace_open_patcher.start()
 
     def teardown_method(self) -> None:
+        self._workspace_open_patcher.stop()
         self._session_patcher.stop()
         self._scope_patcher.stop()
         for var in (
@@ -1291,7 +1295,7 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch("farna.db.crud.agent.create_agent", side_effect=ProgrammingError("s", {}, Exception())),
         ):
-            result = await create_agent(name="a", prompt_template="p")
+            result = await create_agent(name="a", prompt_template="p", workspace_id=str(_WORKSPACE_ID))
         assert result["error"] == "migration_required"
 
     async def test_create_agent_rejects_missing_parameter_schema(self) -> None:
@@ -1301,7 +1305,12 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch("farna.db.crud.parameter_schema.get_schema", new=AsyncMock(return_value=None)),
             patch("farna.db.crud.agent.create_agent", new=AsyncMock()) as mock_create,
         ):
-            result = await create_agent(name="a", prompt_template="p", parameter_schema_id=str(schema_id))
+            result = await create_agent(
+                name="a",
+                prompt_template="p",
+                workspace_id=str(_WORKSPACE_ID),
+                parameter_schema_id=str(schema_id),
+            )
         assert result == {
             "error": "validation_failed",
             "detail": f"Referenced parameter schema not found: {schema_id}",
@@ -1317,7 +1326,12 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch("farna.db.crud.parameter_schema.get_schema", new=AsyncMock(return_value=foreign)),
             patch("farna.db.crud.agent.create_agent", new=AsyncMock()) as mock_create,
         ):
-            result = await create_agent(name="a", prompt_template="p", parameter_schema_id=str(schema_id))
+            result = await create_agent(
+                name="a",
+                prompt_template="p",
+                workspace_id=str(_WORKSPACE_ID),
+                parameter_schema_id=str(schema_id),
+            )
         assert result == {
             "error": "validation_failed",
             "detail": f"Referenced parameter schema not found: {schema_id}",
@@ -1337,7 +1351,12 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch("farna.db.crud.parameter_schema.get_schema", new=AsyncMock(return_value=soft_deleted)),
             patch("farna.db.crud.agent.create_agent", new=AsyncMock()) as mock_create,
         ):
-            result = await create_agent(name="a", prompt_template="p", parameter_schema_id=str(schema_id))
+            result = await create_agent(
+                name="a",
+                prompt_template="p",
+                workspace_id=str(_WORKSPACE_ID),
+                parameter_schema_id=str(schema_id),
+            )
         assert result == {
             "error": "validation_failed",
             "detail": f"Referenced parameter schema not found: {schema_id}",
@@ -1346,13 +1365,25 @@ class TestSimpleToolErrorHandlers(_AuthContext):
 
     async def test_create_agent_binds_valid_parameter_schema(self) -> None:
         schema = SimpleNamespace(id=uuid.uuid4(), organisation_id=_ORG_ID, deleted_at=None)
-        agent = SimpleNamespace(id=uuid.uuid4(), name="a", description=None, is_executable=True, created_at=None)
+        agent = SimpleNamespace(
+            id=uuid.uuid4(),
+            name="a",
+            description=None,
+            is_executable=True,
+            workspace_id=_WORKSPACE_ID,
+            created_at=None,
+        )
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch("farna.db.crud.parameter_schema.get_schema", new=AsyncMock(return_value=schema)),
             patch("farna.db.crud.agent.create_agent", new=AsyncMock(return_value=agent)) as mock_create,
         ):
-            result = await create_agent(name="a", prompt_template="p", parameter_schema_id=str(schema.id))
+            result = await create_agent(
+                name="a",
+                prompt_template="p",
+                workspace_id=str(_WORKSPACE_ID),
+                parameter_schema_id=str(schema.id),
+            )
         assert result["id"] == str(agent.id)
         assert mock_create.await_args is not None
         assert mock_create.await_args.kwargs["parameter_schema_id"] == schema.id
@@ -1407,13 +1438,13 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "db_create_schema", side_effect=SQLAlchemyError("down")),
         ):
-            result = await create_schema(name="s")
+            result = await create_schema(name="s", workspace_id=str(_WORKSPACE_ID))
         assert result["error"] == "database_unavailable"
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "db_create_schema", side_effect=RuntimeError("boom")),
         ):
-            result = await create_schema(name="s")
+            result = await create_schema(name="s", workspace_id=str(_WORKSPACE_ID))
         assert result["error"] == "server_error"
 
     async def test_list_schemas_internal_error(self) -> None:
@@ -1580,7 +1611,13 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", side_effect=ProgrammingError("s", {}, Exception())),
         ):
-            result = await create_model_backend(name="n", display_name="d", provider="openai", model_id="m")
+            result = await create_model_backend(
+                name="n",
+                display_name="d",
+                provider="openai",
+                model_id="m",
+                workspace_id=str(_WORKSPACE_ID),
+            )
         assert result["error"] == "migration_required"
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
@@ -1588,7 +1625,13 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", side_effect=RuntimeError("boom")),
         ):
-            result = await create_model_backend(name="n", display_name="d", provider="openai", model_id="m")
+            result = await create_model_backend(
+                name="n",
+                display_name="d",
+                provider="openai",
+                model_id="m",
+                workspace_id=str(_WORKSPACE_ID),
+            )
         assert result["error"] == "server_error"
 
     async def test_create_model_backend_stores_pending_setup_and_returns_stored_status(self) -> None:
@@ -1601,6 +1644,7 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             model_id="m",
             status="pending_setup",
             visibility="org",
+            workspace_id=_WORKSPACE_ID,
         )
         create_mock = AsyncMock(return_value=stored)
         with (
@@ -1616,7 +1660,13 @@ class TestSimpleToolErrorHandlers(_AuthContext):
         ):
             session_cm.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
             session_cm.return_value.__aexit__ = AsyncMock(return_value=False)
-            result = await create_model_backend(name="n", display_name="d", provider="openai", model_id="m")
+            result = await create_model_backend(
+                name="n",
+                display_name="d",
+                provider="openai",
+                model_id="m",
+                workspace_id=str(_WORKSPACE_ID),
+            )
         assert create_mock.await_args.kwargs["status"] == "pending_setup"
         assert result["status"] == "pending_setup"
 
@@ -1626,7 +1676,13 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "db_create_model_backend") as mock_db_create,
         ):
-            result = await create_model_backend(name="n", display_name="d", provider="stub", model_id="stub")
+            result = await create_model_backend(
+                name="n",
+                display_name="d",
+                provider="stub",
+                model_id="stub",
+                workspace_id=str(_WORKSPACE_ID),
+            )
         assert result["error"] == "validation_error"
         assert result["field"] == "provider"
         assert "stub" in result["detail"]
@@ -1639,7 +1695,13 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "db_create_model_backend") as mock_db_create,
         ):
-            result = await create_model_backend(name="n", display_name="d", provider="not-a-provider", model_id="m")
+            result = await create_model_backend(
+                name="n",
+                display_name="d",
+                provider="not-a-provider",
+                model_id="m",
+                workspace_id=str(_WORKSPACE_ID),
+            )
         assert result["error"] == "validation_error"
         assert "Unknown model backend provider" in result["detail"]
         mock_db_create.assert_not_called()
@@ -1664,7 +1726,13 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch("farna.api.mcp_server._ctx_org_id_val", return_value=uuid.uuid4()),
             patch("farna.api.mcp_server._ctx_user_id_val", return_value=uuid.uuid4()),
         ):
-            result = await create_model_backend(name="n", display_name="d", provider="openai", model_id="m")
+            result = await create_model_backend(
+                name="n",
+                display_name="d",
+                provider="openai",
+                model_id="m",
+                workspace_id=str(_WORKSPACE_ID),
+            )
         assert result["status"] == "pending_setup"
 
     async def test_delete_pipeline_internal_error(self) -> None:
@@ -1731,7 +1799,12 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "get_settings", side_effect=RuntimeError("boom")),
         ):
-            result = await create_connector(name="c", connector_type_id="t", credentials="x")
+            result = await create_connector(
+                name="c",
+                connector_type_id="t",
+                credentials="x",
+                workspace_id=str(_WORKSPACE_ID),
+            )
         assert result["error"] == "server_error"
 
 

@@ -38,6 +38,7 @@ async def create_connector_instance(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     connector_type_id: str,
     account_id: uuid.UUID,
@@ -50,6 +51,7 @@ async def create_connector_instance(
 ) -> ConnectorInstance:
     ci = ConnectorInstance(
         organisation_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         connector_type_id=connector_type_id,
         account_id=account_id,
@@ -73,7 +75,8 @@ async def get_connector_instance(session: AsyncSession, connector_id: uuid.UUID)
 def _connector_instance_filters(
     organisation_id: uuid.UUID | None,
     team_id: uuid.UUID | None,
-    excluded_tiers: list[str],
+    excluded_tiers: list[str] | None,
+    workspace_id: uuid.UUID | None = None,
 ) -> list[ColumnElement[bool]]:
     """Build the WHERE predicates shared by every connector list statement.
 
@@ -88,6 +91,8 @@ def _connector_instance_filters(
         filters.append(ConnectorInstance.organisation_id == organisation_id)
     if team_id is not None:
         filters.append(team_scope_clause(ConnectorInstance.owner_team_id, team_id))
+    if workspace_id is not None:
+        filters.append(ConnectorInstance.workspace_id == workspace_id)
     if excluded_tiers:
         filters.append(~ConnectorInstance.tier.in_(excluded_tiers))
     return filters
@@ -102,10 +107,11 @@ async def list_connector_instances(
     cursor: str | None = None,
     excluded_tiers: list[str] | None = None,
     team_id: uuid.UUID | None = None,
+    workspace_id: uuid.UUID | None = None,
 ) -> PageResult[ConnectorInstance]:
     if excluded_tiers is None:
         excluded_tiers = ["in_dev"]
-    filters = _connector_instance_filters(organisation_id, team_id, excluded_tiers)
+    filters = _connector_instance_filters(organisation_id, team_id, excluded_tiers, workspace_id)
 
     if cursor is not None:
         stmt = select(ConnectorInstance).where(*filters)

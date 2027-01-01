@@ -120,6 +120,11 @@ class SchemaEntity(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=255)
+    workspace: str | None = Field(
+        default=None,
+        max_length=255,
+        description=("Target workspace, declared by workspace NAME (case-insensitive) or UUID. When omitted, apply resolves the organisation's Default workspace. Used on CREATE only; apply cannot move a schema between workspaces."),
+    )
     description: str | None = Field(default=None, max_length=2000)
     abstract_name: str | None = None
     versions: list[ApplyVersionSpec] = Field(default_factory=list)
@@ -183,6 +188,11 @@ class ModelBackendEntity(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=255)
+    workspace: str | None = Field(
+        default=None,
+        max_length=255,
+        description=("Target workspace, declared by workspace NAME (case-insensitive) or UUID. When omitted, apply resolves the organisation's Default workspace. Used on CREATE only; apply cannot move a model backend between workspaces."),
+    )
     display_name: str = Field(min_length=1, max_length=255)
     provider: str = Field(min_length=1, max_length=128)
     model_id: str = Field(min_length=1, max_length=128)
@@ -1721,6 +1731,11 @@ class AgentEntity(BaseModel):
 
     slug: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=255)
+    workspace: str | None = Field(
+        default=None,
+        max_length=255,
+        description=("Target workspace, declared by workspace NAME (case-insensitive) or UUID. When omitted, apply resolves the organisation's Default workspace. Used on CREATE only; apply cannot move an agent between workspaces."),
+    )
     description: str = Field(min_length=1, max_length=2000)
     kind: Literal["inline_llm", "harness"] = "inline_llm"
     is_executable: bool = True

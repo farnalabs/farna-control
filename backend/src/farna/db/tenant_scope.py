@@ -280,7 +280,7 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("directory_check_runs", TenantScope.ORG_GLOBAL, justification="A directory check covers the whole organisation; only org admins read its findings."),
     TableScope("sso_providers", TenantScope.ORG_GLOBAL, justification="SSO provider configuration is org-level identity config: one identity provider per organisation, read during login before any team is known (ADR 070 §6)."),
     # ── org_global: organisation configuration and shared catalogues ────────
-    TableScope("agents", TenantScope.ORG_GLOBAL, justification="Agent definitions are org-wide reusable resources; ADR 070 defers them to Phase 2 because a team-owned pipeline may bind an org-visible agent, so the scope cannot flip first."),
+    TableScope("agents", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("agent_versions", TenantScope.ORG_GLOBAL, justification="Agent versions are immutable children of an org-wide agent identity; ADR 070 defers agents to Phase 2, so the versions follow the same scope."),
     TableScope("agent_version_snippets", TenantScope.ORG_GLOBAL, justification="Snippet references of an agent version are children of an org-wide agent version and carry no team column of their own."),
     TableScope("agent_version_files", TenantScope.ORG_GLOBAL, justification="File resources of an agent version are children of an org-wide agent version and carry no team column of their own."),
@@ -293,7 +293,7 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("snippet_tags", TenantScope.ORG_GLOBAL, justification="Snippet-tag links attach an org-wide tag to an org-wide snippet; the join row follows both parents' declared org-wide scope."),
     TableScope("tags", TenantScope.ORG_GLOBAL, justification="Tags are the org-wide snippet filter vocabulary shared across the snippet library, so a per-team tag would fragment one library query."),
     TableScope("secrets", TenantScope.ORG_GLOBAL, justification="Secrets are org-level credentials; ADR 070 Phase 2 requires the binding-visibility pattern before any flip, since a team pipeline binding an invisible secret is a correctness problem."),
-    TableScope("schemas", TenantScope.ORG_GLOBAL, justification="Schemas are org-wide reusable definitions; ADR 070 defers schemas and parameters to Phase 2 alongside the secrets and agents product calls."),
+    TableScope("schemas", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("schema_versions", TenantScope.ORG_GLOBAL, justification="Schema versions are children of an org-wide schema definition, so a team predicate on the child would contradict its parent's declared scope (Phase 2)."),
     TableScope("schema_folders", TenantScope.ORG_GLOBAL, justification="Schema folders are org-level navigation for the schema list; the tree is browsed by every team and account_id records the creator only (Phase 2 with schemas)."),
     TableScope("parameter_schemas", TenantScope.ORG_GLOBAL, justification="Parameter schemas are org-wide reusable definitions, deferred with schemas to ADR 070 Phase 2; every pipeline in the org may reference one."),

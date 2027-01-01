@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { useApi } from '../composables/useApi'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import type { components } from '../lib/api/schema'
 
 // Wire shapes for environment-profile writes, taken from the generated OpenAPI
@@ -86,7 +87,7 @@ export const useEnvironmentProfilesStore = defineStore('environmentProfiles', ()
     isSaving.value = true
     error.value = null
     try {
-      const created = await post<EnvironmentProfile>('/api/v1/environment-profiles', data)
+      const created = await post<EnvironmentProfile>('/api/v1/environment-profiles', { ...data, workspace_id: await resolveDefaultWorkspaceId() })
       profiles.value.push({
         id: created.id,
         name: created.name,

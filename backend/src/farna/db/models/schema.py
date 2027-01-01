@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from farna.db.models.base import JSONB_COL, OrgScoped
@@ -29,7 +29,11 @@ class SchemaFolder(OrgScoped):
 
 class Schema(OrgScoped):
     __tablename__ = "schemas"
-    __table_args__ = (UniqueConstraint("organisation_id", "name", name="uq_schemas_organisation_name"),)
+    __table_args__ = (
+        CheckConstraint("visibility IN ('org', 'team')", name="ck_schemas_visibility"),
+        CheckConstraint("visibility = 'org' OR owner_team_id IS NOT NULL", name="ck_schemas_team_owner"),
+        UniqueConstraint("organisation_id", "name", name="uq_schemas_organisation_name"),
+    )
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(2000))
@@ -40,6 +44,9 @@ class Schema(OrgScoped):
     deprecated: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     deprecated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     system: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    visibility: Mapped[str] = mapped_column(String(10), nullable=False, server_default="org")
+    owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), nullable=True, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     folder: Mapped["SchemaFolder | None"] = relationship("SchemaFolder")
 

@@ -27,6 +27,7 @@ from farna.settings import Settings, get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
+    WORKSPACE_ID,
     create_test_engine,
     seed_model_backend,
     seed_schema,
@@ -126,6 +127,7 @@ def _create_harness_agent(client: TestClient, engine: AsyncEngine, *, slug: str 
         "/api/v1/agents",
         json={
             "name": "Reviewer",
+            "workspace_id": str(WORKSPACE_ID),
             "description": "Reviews changes.",
             "kind": "harness",
             "slug": slug,
@@ -392,6 +394,7 @@ def test_agent_version_validation_and_conflict_errors(api: tuple[TestClient, Asy
         "/api/v1/agents",
         json={
             "name": "Inline",
+            "workspace_id": str(WORKSPACE_ID),
             "description": "Inline agent",
             "kind": "inline_llm",
             "slug": "inline-agent",
@@ -447,6 +450,7 @@ def test_duplicate_agent_slug_returns_clear_409(api: tuple[TestClient, AsyncEngi
     schema_id, backend_id = _seed_schema_and_backend(engine)
     body = {
         "name": "Duplicate Slug Agent",
+        "workspace_id": str(WORKSPACE_ID),
         "description": "First",
         "kind": "harness",
         "slug": "dupe-slug",

@@ -39,6 +39,7 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _SCHEMA_ID = uuid.uuid4()
 _FOLDER_ID = uuid.uuid4()
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _PROG = ProgrammingError("s", {}, Exception())
@@ -47,6 +48,12 @@ _INTEGRITY = IntegrityError("s", {}, Exception())
 _RUNTIME = RuntimeError("kaboom")
 
 _PREFIX = "farna.api.routes.schemas."
+
+
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Generator[None, None, None]:
+    with patch(f"{_PREFIX}require_workspace_open", new_callable=AsyncMock):
+        yield
 
 
 def _make_settings() -> Settings:
@@ -72,6 +79,9 @@ def _make_schema() -> MagicMock:
     s.updated_at = _NOW
     s.deprecated = False
     s.deprecated_at = None
+    s.visibility = "org"
+    s.owner_team_id = None
+    s.workspace_id = _WORKSPACE_ID
     return s
 
 
@@ -211,7 +221,7 @@ def test_create_schema_assert_error_matrix(client: tuple[TestClient, AsyncMock])
         http,
         method="post",
         url="/api/v1/schemas",
-        json_body={"name": "New Schema"},
+        json_body={"name": "New Schema", "workspace_id": str(_WORKSPACE_ID)},
         patch_target="create_schema",
         expected={(_INTEGRITY, 409), (_PROG, 501), (_SQL, 503), (_RUNTIME, 500)},
     )

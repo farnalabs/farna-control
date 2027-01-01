@@ -40,6 +40,7 @@ from farna.settings import Settings
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-00000000c001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-00000000c002")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-00000000c003")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-00000000c005")
 _NODE_ID = str(uuid.UUID("00000000-0000-0000-0000-00000000c004"))
 
 _TABLES = {
@@ -65,6 +66,7 @@ _TABLES = {
     "secrets",
     "snapshot_schema_pins",
     "teams",
+    "workspaces",
 }
 
 
@@ -119,6 +121,16 @@ async def engine() -> AsyncGenerator[AsyncEngine, None]:
         await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
         org = Base.metadata.tables["organisations"]
         account = Base.metadata.tables["accounts"]
+        workspace = Base.metadata.tables["workspaces"]
+        await conn.execute(
+            workspace.insert().values(
+                id=_WORKSPACE_ID,
+                organisation_id=_ORG_ID,
+                name="Default",
+                visibility="org",
+                created_by=_ACCOUNT_ID,
+            )
+        )
         await conn.execute(org.insert().values(id=_ORG_ID, name="Secret Use Surfaces", slug="secret-use-surfaces", settings_json={}))
         await conn.execute(
             account.insert().values(
@@ -311,6 +323,7 @@ async def test_environment_profile_secret_use_create_update_and_delivery(
 ) -> None:
     create_body = {
         "name": "secret-profile",
+        "workspace_id": str(_WORKSPACE_ID),
         "provider_type": "local_docker",
         "image_ref": "img:1",
         "network_policy": "outbound",
@@ -659,6 +672,7 @@ async def test_environment_profile_persistence_and_workspace_delivery_fields_are
 ) -> None:
     create_body = {
         "name": "secret-profile-delivery",
+        "workspace_id": str(_WORKSPACE_ID),
         "provider_type": "local_docker",
         "image_ref": "img:1",
         "network_policy": "outbound",
@@ -695,6 +709,7 @@ async def test_pipeline_patch_none_to_profile_requires_secret_use(
         "/api/v1/environment-profiles",
         json={
             "name": "none-to-profile",
+            "workspace_id": str(_WORKSPACE_ID),
             "provider_type": "local_docker",
             "image_ref": "img:1",
             "network_policy": "outbound",

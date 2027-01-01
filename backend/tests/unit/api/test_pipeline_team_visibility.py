@@ -662,6 +662,7 @@ def _connector_instance_row(*, visibility: str, owner_team_id: uuid.UUID | None)
     ci.status = "active"
     ci.visibility = visibility
     ci.owner_team_id = owner_team_id
+    ci.workspace_id = uuid.uuid4()
     ci.tier = "native"
     ci.created_at = _NOW
     ci.updated_at = _NOW

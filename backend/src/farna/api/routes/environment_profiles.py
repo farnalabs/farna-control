@@ -85,6 +85,7 @@ from farna.db.crud.environment_profile import (
     update_environment_profile,
 )
 from farna.db.crud.team_scope import team_blind_org_scope
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -164,6 +165,7 @@ def _is_local_provider_type(provider_type: str | None) -> bool:
 
 class ProfileCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this environment profile belongs to (required).")
     description: str | None = Field(None, max_length=2000)
     provider_type: str = Field(
         ...,
@@ -224,6 +226,7 @@ class ProfileResponse(BaseModel):
     status: str
     owner_team_id: uuid.UUID | None = None
     visibility: str
+    workspace_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -255,6 +258,7 @@ def _to_response(p: EnvironmentProfile) -> ProfileResponse:
         status=p.status,
         owner_team_id=p.owner_team_id,
         visibility=p.visibility,
+        workspace_id=p.workspace_id,
         created_at=p.created_at,
         updated_at=p.updated_at,
     )
@@ -265,6 +269,7 @@ def _to_response(p: EnvironmentProfile) -> ProfileResponse:
 async def list_profiles(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("environment_profile.list"),
 ) -> ProfileListResponse:
@@ -273,6 +278,14 @@ async def list_profiles(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
             # FAR-1784: when air-gap mode is on, only in-perimeter substrates are
             # listed. The allowlist rides the CRUD query (before pagination) so
             # ``total`` and the page agree; ``None`` off-mode leaves the listing
@@ -283,6 +296,7 @@ async def list_profiles(
                 page=page,
                 page_size=page_size,
                 provider_types=air_gap_provider_type_filter(),
+                workspace_id=workspace_id,
             )
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_LIST_PROFILES)
@@ -324,10 +338,18 @@ async def create_profile(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_PROFILE_CREATE_PERMISSION),
 ) -> ProfileResponse:
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             # FAR-3279: a `local` profile is OS-sandboxed only — it must declare
             # config_json.sandbox.engine = "mxc" (and no unsupported control).
             # An OMITTED network_policy for a local profile is DENY, never the
@@ -374,6 +396,7 @@ async def create_profile(
             profile = await create_environment_profile(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 account_id=principal.account_id,
                 description=req.description,

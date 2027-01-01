@@ -80,6 +80,7 @@ async def create_agent(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     account_id: uuid.UUID,
     prompt_template: str,
@@ -114,6 +115,8 @@ async def create_agent(
     def _build_agent(candidate_slug: str) -> Agent:
         return Agent(
             organisation_id=org_id,
+            workspace_id=workspace_id,
+            visibility="org",
             name=name,
             slug=candidate_slug,
             account_id=account_id,
@@ -203,6 +206,7 @@ async def list_agents(
     page_size: int = 20,
     cursor: str | None = None,
     catalogue_only: bool = False,
+    workspace_id: uuid.UUID | None = None,
 ) -> PageResult[Agent]:
     # FAR-2686: carry an explicit organisation predicate so the agent list is
     # never scoped by row-level security alone. ``organisation_id`` is NOT NULL
@@ -211,6 +215,8 @@ async def list_agents(
     # closes the BYPASSRLS / misconfigured-RLS hole. ``org_id`` is REQUIRED so a
     # future caller cannot fall back to the RLS-only shape.
     predicates = [Agent.organisation_id == org_id, Agent.deleted_at.is_(None)]
+    if workspace_id is not None:
+        predicates.append(Agent.workspace_id == workspace_id)
     if kind is not None:
         predicates.append(Agent.kind == kind)
     if catalogue_only:

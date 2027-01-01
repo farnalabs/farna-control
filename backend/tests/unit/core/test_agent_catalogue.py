@@ -170,12 +170,14 @@ async def test_create_agent_from_catalogue_bundle_uses_shared_crud_with_provenan
     bundle = _bundle("runtime-repository")
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
     returned = SimpleNamespace(id=uuid.uuid4())
     create = AsyncMock(return_value=returned)
     with patch.object(agent_catalogue, "create_agent", create):
         result = await create_agent_from_catalogue_bundle(
             AsyncMock(),
             org_id=org_id,
+            workspace_id=workspace_id,
             account_id=account_id,
             bundle=bundle,
         )

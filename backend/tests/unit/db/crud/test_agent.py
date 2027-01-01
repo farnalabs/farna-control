@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.base import PageResult
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _AGENT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 
@@ -72,6 +73,7 @@ class TestCreateAgent:
             result = await create_agent(
                 mock_session,
                 org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 name="planner",
                 account_id=_ACCOUNT_ID,
                 prompt_template="hello",
@@ -99,6 +101,7 @@ class TestCreateAgent:
             await create_agent(
                 mock_session,
                 org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 name="planner",
                 account_id=_ACCOUNT_ID,
                 prompt_template="hello",

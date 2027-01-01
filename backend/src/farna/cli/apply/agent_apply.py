@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure
+from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure, resolve_entity_workspace_id
 from farna.cli.apply.models import (
     AgentEntity,
     AgentVersionEntity,
@@ -725,13 +725,14 @@ def build_desired_views(
     return desired, blocked
 
 
-def _rest_create_payload(agent: AgentEntity, derived: dict[str, Any]) -> dict[str, Any]:
+def _rest_create_payload(agent: AgentEntity, derived: dict[str, Any], workspace_id: str) -> dict[str, Any]:
     prompt_template = agent.prompt_template if agent.prompt_template is not None else derived.get(_PROMPT_TEMPLATE)
     model_backend_id = agent.model_backend_id if agent.model_backend_id is not None else derived.get(_MODEL_BACKEND_ID)
     input_schema_id = agent.input_schema_id if agent.input_schema_id is not None else derived.get(_INPUT_SCHEMA_ID)
     output_schema_id = agent.output_schema_id if agent.output_schema_id is not None else derived.get(_OUTPUT_SCHEMA_ID)
     payload: dict[str, Any] = {
         "name": agent.name,
+        "workspace_id": workspace_id,
         _DESCRIPTION: agent.description,
         "is_executable": agent.is_executable,
         "kind": agent.kind,
@@ -757,10 +758,11 @@ def _rest_create_payload(agent: AgentEntity, derived: dict[str, Any]) -> dict[st
     return payload
 
 
-def _mcp_create_arguments(agent: AgentEntity, derived: dict[str, Any]) -> dict[str, Any]:
+def _mcp_create_arguments(agent: AgentEntity, derived: dict[str, Any], workspace_id: str) -> dict[str, Any]:
     prompt_template = agent.prompt_template if agent.prompt_template is not None else derived.get(_PROMPT_TEMPLATE)
     arguments: dict[str, Any] = {
         "name": agent.name,
+        "workspace_id": workspace_id,
         _PROMPT_TEMPLATE: "" if prompt_template is None else str(prompt_template),
         _DESCRIPTION: agent.description,
         "kind": agent.kind,
@@ -802,7 +804,7 @@ def _unsupported_mcp_identity_fields(agent: AgentEntity, derived: dict[str, Any]
     return fields
 
 
-def _mcp_create_identity(executor: ApplyExecutor, agent: AgentEntity, derived: dict[str, Any]) -> dict[str, Any]:
+def _mcp_create_identity(executor: ApplyExecutor, agent: AgentEntity, derived: dict[str, Any], workspace_id: str) -> dict[str, Any]:
     unsupported = _unsupported_mcp_identity_fields(agent, derived)
     if unsupported:
         msg = f"agent {agent.slug!r} declares identity fields not supported by the MCP create_agent fallback: {unsupported}"
@@ -812,7 +814,7 @@ def _mcp_create_identity(executor: ApplyExecutor, agent: AgentEntity, derived: d
         if missing:
             msg = f"agent {agent.slug!r} cannot be created: missing inline identity fields {missing}"
             raise ValueError(msg)
-    result = executor.call_mcp_tool("create_agent", _mcp_create_arguments(agent, derived))
+    result = executor.call_mcp_tool("create_agent", _mcp_create_arguments(agent, derived, workspace_id))
     if "id" not in result:
         msg = f"MCP create_agent for {agent.slug!r} returned no agent id"
         raise ValueError(msg)
@@ -823,16 +825,16 @@ def _mcp_create_identity(executor: ApplyExecutor, agent: AgentEntity, derived: d
     }
 
 
-def _create_agent_identity(executor: ApplyExecutor, agent: AgentEntity) -> dict[str, Any]:
+def _create_agent_identity(executor: ApplyExecutor, agent: AgentEntity, workspace_id: str) -> dict[str, Any]:
     missing, derived = _identity_create_missing(agent)
     if not missing:
         try:
-            return executor._post("/agents", _rest_create_payload(agent, derived))
+            return executor._post("/agents", _rest_create_payload(agent, derived, workspace_id))
         except ApplyHttpError as exc:
             if exc.status_code not in (401, 403):
                 raise
-            return _mcp_create_identity(executor, agent, derived)
-    return _mcp_create_identity(executor, agent, derived)
+            return _mcp_create_identity(executor, agent, derived, workspace_id)
+    return _mcp_create_identity(executor, agent, derived, workspace_id)
 
 
 def _version_record(response: dict[str, Any], agent_kind: str) -> dict[str, Any]:
@@ -922,7 +924,7 @@ def _apply_one_agent(  # NOSONAR S3776 - one agent apply orchestration step over
 ) -> str:
     current_agents: dict[str, dict[str, Any]] = current_entities.setdefault(KIND_AGENT, {})
     if status == STATUS_CREATED:
-        response = _create_agent_identity(executor, agent)
+        response = _create_agent_identity(executor, agent, resolve_entity_workspace_id(agent, current_entities))
         agent_id = str(response["id"])
         current_agent: dict[str, Any] = {
             "id": agent_id,

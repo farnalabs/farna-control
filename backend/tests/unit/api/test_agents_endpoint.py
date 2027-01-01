@@ -22,6 +22,7 @@ _AGENT_ID = uuid.uuid4()
 _SCHEMA_ID = uuid.uuid4()
 _BACKEND_ID = uuid.uuid4()
 _PARAM_SCHEMA_ID = uuid.uuid4()
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -32,6 +33,12 @@ def _make_settings() -> Settings:
         fernet_key=_VALID_32,
         admin_password="testpass",
     )
+
+
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Generator[None, None, None]:
+    with patch("farna.api.routes.agents.require_workspace_open", new_callable=AsyncMock):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +76,9 @@ def _make_agent() -> MagicMock:
     a.schema_profile = None
     a.kind = "inline_llm"
     a.slug = None
+    a.visibility = "org"
+    a.owner_team_id = None
+    a.workspace_id = _WORKSPACE_ID
     a.current_version_id = None
     a.created_at = _NOW
     a.updated_at = _NOW
@@ -92,6 +102,7 @@ _PATCH_REQUIRED = {"required_environment_capabilities": [], "template_id": None}
 
 _AGENT_BODY = {
     "name": "Test Agent",
+    "workspace_id": str(_WORKSPACE_ID),
     "description": "A test agent for unit tests",
     "input_schema_id": str(_SCHEMA_ID),
     "input_schema_version": "1.0",
@@ -307,6 +318,8 @@ def _agent_with_parameter_schema(parameter_schema_id: uuid.UUID | None) -> Any:
         parameter_schema_id=parameter_schema_id,
         kind="inline_llm",
         slug=None,
+        visibility="org",
+        workspace_id=_WORKSPACE_ID,
         current_version_id=None,
         prompt_version_history=[],
         created_at=_NOW,
@@ -1151,3 +1164,42 @@ def test_agent_response_coerces_version_metadata_types() -> None:
         agent.current_version_parent_agent_name = value
         response = AgentResponse.model_validate(agent)
         assert response.current_version_parent_agent_name == expected
+
+
+def test_create_agent_requires_workspace_id(client: TestClient) -> None:
+    body = {key: value for key, value in _AGENT_BODY.items() if key != "workspace_id"}
+    with patch(f"{_AGENT_PATCH_PREFIX}create_agent", new_callable=AsyncMock) as create:
+        resp = client.post("/api/v1/agents", json=body)
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create.assert_not_awaited()
+
+
+def test_create_agent_forwards_workspace_and_validates_open(client: TestClient) -> None:
+    open_mock = AsyncMock()
+    with (
+        patch(f"{_AGENT_PATCH_PREFIX}require_workspace_open", new=open_mock),
+        patch(f"{_AGENT_PATCH_PREFIX}create_agent", new_callable=AsyncMock, return_value=_make_agent()) as create,
+        patch(f"{_AGENT_PATCH_PREFIX}set_rls_org"),
+    ):
+        resp = client.post("/api/v1/agents", json=_AGENT_BODY)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_agents_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    page_result = MagicMock(items=[_make_agent()], total=1, page=1, page_size=20)
+    open_mock = AsyncMock()
+    with (
+        patch(f"{_AGENT_PATCH_PREFIX}require_workspace_open", new=open_mock),
+        patch(f"{_AGENT_PATCH_PREFIX}list_agents", new=AsyncMock(return_value=page_result)) as list_mock,
+        patch(f"{_AGENT_PATCH_PREFIX}set_rls_org"),
+    ):
+        resp = client.get("/api/v1/agents", params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID

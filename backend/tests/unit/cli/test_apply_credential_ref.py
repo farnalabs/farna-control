@@ -64,6 +64,7 @@ def _mock_backends(backends: list[dict]) -> dict:
     routes["backends_get"] = respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": backends, "total": len(backends), "page": 1, "page_size": PAGE_SIZE})
     routes["backends_post"] = respx.post("https://api.test/api/v1/model-backends").respond(json=_backend_item("openai", "openai"))
     routes["health"] = respx.post(re.compile(r"https://api\.test/api/v1/model-backends/[^/]+/health-check")).respond(json={"status": "ok"})
+    routes["workspaces_get"] = respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
     return routes
 
 

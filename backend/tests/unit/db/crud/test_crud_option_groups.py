@@ -98,6 +98,7 @@ class TestLibraryPrimitiveRequiredOptions:
 def _model_backend_kwargs(**overrides: Any) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "org_id": uuid.uuid4(),
+        "workspace_id": uuid.uuid4(),
         "name": "backend",
         "display_name": "Backend",
         "provider": "openai",
@@ -139,6 +140,7 @@ class TestGroupedCrudUnknownOptions:
         kwargs: dict[str, Any] = {
             "session": None,
             "org_id": uuid.uuid4(),
+            "workspace_id": uuid.uuid4(),
             "name": "planner",
             "account_id": uuid.uuid4(),
             "prompt_template": "prompt",
@@ -151,6 +153,7 @@ class TestGroupedCrudUnknownOptions:
         kwargs: dict[str, Any] = {
             "session": None,
             "org_id": uuid.uuid4(),
+            "workspace_id": uuid.uuid4(),
             "name": "backend",
             "display_name": "Backend",
             "provider": "openai",
@@ -166,6 +169,7 @@ class TestGroupedCrudUnknownOptions:
         kwargs: dict[str, Any] = {
             "session": None,
             "org_id": uuid.uuid4(),
+            "workspace_id": uuid.uuid4(),
             "name": "profile",
             "account_id": uuid.uuid4(),
             "provider_type": "docker",
@@ -180,6 +184,7 @@ class TestGroupedCrudUnknownOptions:
         await create_environment_profile(
             session,
             org_id=uuid.uuid4(),
+            workspace_id=uuid.uuid4(),
             name="profile",
             account_id=uuid.uuid4(),
             provider_type="docker",

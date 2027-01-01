@@ -39,6 +39,7 @@ from farna.api.mcp_server import (
 from farna.api.mcp_tools._patch_surface import (
     _check_agent_tool_scope,
     _ctx_org_id_val,
+    _ctx_role_val,
     _ctx_user_id_val,
     _log,
     _parse_uuid_param,
@@ -83,6 +84,7 @@ async def _parameter_schema_binding_error(
 async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch validates and authorizes one documented agent field contract
     name: str,
     prompt_template: str,
+    workspace_id: str | None = None,
     description: str | None = None,
     model_backend_id: str | None = None,
     input_schema_id: str | None = None,
@@ -141,6 +143,11 @@ async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch v
         parsed_template_id, template_err = _parse_optional_uuid(template_id, "template_id")
         if template_err is not None:
             return template_err
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
+        if parsed_workspace_id is None:
+            return {"error": "workspace_required", "detail": "workspace_id is required"}
         if kind is not None and kind not in ("inline_llm", "harness"):
             return {"error": "validation_failed", "field": "kind", "detail": "kind must be inline_llm or harness"}
         if slug is not None:
@@ -152,8 +159,16 @@ async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch v
                 return {"error": "validation_failed", "field": "slug", "detail": str(exc)}
 
         from farna.db.crud.agent import create_agent as db_create_agent
+        from farna.db.crud.workspace import require_workspace_open
 
         async with _session(org_id) as s:
+            await require_workspace_open(
+                s,
+                workspace_id=parsed_workspace_id,
+                org_id=org_id,
+                account_id=account_id,
+                org_role=_ctx_role_val(),
+            )
             # FAR-3313: a non-null parameter schema must exist in this org (and
             # not be soft-deleted) before it can be bound; refuse clearly rather
             # than surfacing a raw FK/tenant-trigger violation.
@@ -168,6 +183,7 @@ async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch v
             agent = await db_create_agent(
                 s,
                 org_id=org_id,
+                workspace_id=parsed_workspace_id,
                 name=name,
                 account_id=account_id,
                 is_executable=is_executable,
@@ -193,6 +209,7 @@ async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch v
             "name": agent.name,
             "description": agent.description,
             "is_executable": agent.is_executable,
+            "workspace_id": str(agent.workspace_id) if agent.workspace_id else None,
             "created_at": agent.created_at.isoformat() if agent.created_at else None,
         }
     except MCPAuthorizationError as exc:
@@ -215,6 +232,7 @@ def _agent_item(a: Any) -> dict[str, Any]:
         "model_backend_id": str(a.model_backend_id) if a.model_backend_id else None,
         "input_schema_id": str(a.input_schema_id) if a.input_schema_id else None,
         "output_schema_id": str(a.output_schema_id) if a.output_schema_id else None,
+        "workspace_id": str(a.workspace_id) if a.workspace_id else None,
         "created_at": a.created_at.isoformat() if a.created_at else None,
     }
 
@@ -228,6 +246,7 @@ async def list_agents(
     cursor: str | None = None,
     limit: int = 20,
     kind: str | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
@@ -235,19 +254,31 @@ async def list_agents(
         _check_agent_tool_scope("list_agents")
         if kind is not None and kind not in ("inline_llm", "harness"):
             return {"error": "validation_failed", "field": "kind", "detail": "kind must be inline_llm or harness"}
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
 
         from farna.db.crud.agent import list_agents as db_list_agents
+        from farna.db.crud.workspace import require_workspace_open
 
         org_id = _ctx_org_id_val()
         lim = max(1, min(limit, 100))
 
         async with _session(org_id) as s:
+            if parsed_workspace_id is not None:
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
             if kind is None:
-                result = await db_list_agents(s, org_id=org_id, cursor=cursor, page_size=lim)
+                result = await db_list_agents(s, org_id=org_id, cursor=cursor, page_size=lim, workspace_id=parsed_workspace_id)
             else:
                 from farna.db.crud.agent_query import list_agents_by_kind
 
-                result = await list_agents_by_kind(s, org_id=org_id, kind=kind, page=1, page_size=lim, cursor=cursor)
+                result = await list_agents_by_kind(s, org_id=org_id, kind=kind, page=1, page_size=lim, cursor=cursor, workspace_id=parsed_workspace_id)
 
         return {
             "data": [_agent_item(a) for a in result.items],
@@ -288,6 +319,9 @@ def _agent_to_dict(agent: Agent) -> dict[str, Any]:
         "token_budget": agent.token_budget,
         "max_input_length": agent.max_input_length,
         "agent_commands": agent.agent_commands,
+        "visibility": agent.visibility,
+        "owner_team_id": str(agent.owner_team_id) if agent.owner_team_id else None,
+        "workspace_id": str(agent.workspace_id) if agent.workspace_id else None,
         "created_at": agent.created_at.isoformat() if agent.created_at else None,
         "updated_at": agent.updated_at.isoformat() if agent.updated_at else None,
     }

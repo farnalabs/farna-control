@@ -271,6 +271,7 @@ def _mock_core(
         respx.get(f"{_BASE}/api/v1/mcp-servers", params=_LIST_PARAMS).respond(json={"items": mcp_servers, "total": len(mcp_servers), "page": 1, "page_size": PAGE_SIZE})
     if parameter_schemas is not None:
         respx.get(f"{_BASE}/api/v1/parameter-schemas", params=_LIST_PARAMS).respond(json={"items": parameter_schemas, "total": len(parameter_schemas), "page": 1, "page_size": PAGE_SIZE})
+    _mock_workspaces()
 
 
 def _mock_secret_permissions(permissions: list[str] | None = None) -> None:
@@ -1696,9 +1697,9 @@ entities:
         with httpx.Client() as client:
             executor = ApplyExecutor(_BASE, "key", client=client)
             with pytest.raises(ValueError, match="cannot be created"):
-                agent_apply._create_agent_identity(executor, inline_config.entities.agents[0])
+                agent_apply._create_agent_identity(executor, inline_config.entities.agents[0], str(uuid.uuid4()))
             with pytest.raises(ValueError, match="returned no agent id"):
-                agent_apply._create_agent_identity(executor, harness_config.entities.agents[0])
+                agent_apply._create_agent_identity(executor, harness_config.entities.agents[0], str(uuid.uuid4()))
 
     def test_apply_version_direct_conflicts_and_archived(self) -> None:
         from farna.cli.apply import agent_apply

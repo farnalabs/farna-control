@@ -62,6 +62,8 @@ class Agent(SoftDeleteMixin, OrgScoped):
             "kind IS NOT NULL AND kind IN (" + ", ".join(repr(value) for value in AGENT_KINDS) + ")",
             name="ck_agents_kind",
         ),
+        CheckConstraint("visibility IN ('org', 'team')", name="ck_agents_visibility"),
+        CheckConstraint("visibility = 'org' OR owner_team_id IS NOT NULL", name="ck_agents_team_owner"),
         Index("uq_agents_id_organisation_id", "id", "organisation_id", unique=True),
         Index(
             "uq_agents_org_slug_live",
@@ -103,3 +105,6 @@ class Agent(SoftDeleteMixin, OrgScoped):
     slug: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)
     kind: Mapped[str | None] = mapped_column(String(20), nullable=True, server_default="inline_llm", default="inline_llm")
     current_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True, default=None, index=True)
+    visibility: Mapped[str] = mapped_column(String(10), nullable=False, server_default="org")
+    owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), nullable=True, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)

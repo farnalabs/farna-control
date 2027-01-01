@@ -29,6 +29,7 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _BACKEND_ID = uuid.uuid4()
 _FALLBACK_ID = uuid.uuid4()
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -54,6 +55,7 @@ def _make_backend(credentials_ciphertext: bytes = b"encrypted", tier: str = "nat
     mb.visibility = "org"
     mb.status = "active"
     mb.owner_team_id = None
+    mb.workspace_id = _WORKSPACE_ID
     mb.tier = tier
     mb.fallback_backend_ids = None
     mb.account_id = uuid.uuid4()
@@ -61,6 +63,12 @@ def _make_backend(credentials_ciphertext: bytes = b"encrypted", tier: str = "nat
     mb.updated_at = _NOW
     mb.validation_level = None
     return mb
+
+
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Generator[None, None, None]:
+    with patch("farna.api.routes.model_backends.require_workspace_open", new_callable=AsyncMock):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -261,6 +269,7 @@ def test_list_model_backends_survives_secrets_backend_construction_failure(clien
 
 _CREATE_BODY = {
     "name": "Test Backend",
+    "workspace_id": str(_WORKSPACE_ID),
     "display_name": "GPT-4",
     "provider": "openai",
     "model_id": "gpt-4",
@@ -1019,6 +1028,7 @@ def test_create_model_backend_programming_error_returns_501(client: TestClient) 
             "/api/v1/model-backends",
             json={
                 "name": "x",
+                "workspace_id": str(_WORKSPACE_ID),
                 "display_name": "x",
                 "provider": "openai",
                 "model_id": "gpt-4",
@@ -1193,6 +1203,7 @@ def test_create_model_backend_sqlalchemy_error_returns_503(client: TestClient) -
             "/api/v1/model-backends",
             json={
                 "name": "x",
+                "workspace_id": str(_WORKSPACE_ID),
                 "display_name": "x",
                 "provider": "openai",
                 "model_id": "gpt-4",
@@ -1314,6 +1325,7 @@ def test_create_model_backend_exception_returns_500(client: TestClient) -> None:
             "/api/v1/model-backends",
             json={
                 "name": "x",
+                "workspace_id": str(_WORKSPACE_ID),
                 "display_name": "x",
                 "provider": "openai",
                 "model_id": "gpt-4",
@@ -1380,6 +1392,7 @@ def test_create_model_backend_integrity_error_returns_409(client: TestClient) ->
             "/api/v1/model-backends",
             json={
                 "name": "x",
+                "workspace_id": str(_WORKSPACE_ID),
                 "display_name": "x",
                 "provider": "openai",
                 "model_id": "gpt-4",
@@ -2555,3 +2568,45 @@ def test_create_model_backend_starts_with_zero_pipeline_count(client: TestClient
         resp = client.post("/api/v1/model-backends", json=_CREATE_BODY)
     assert resp.status_code == 201
     assert resp.json()["pipeline_count"] == 0
+
+
+def test_create_model_backend_requires_workspace_id(client: TestClient) -> None:
+    body = {key: value for key, value in _CREATE_BODY.items() if key != "workspace_id"}
+    with patch("farna.api.routes.model_backends.create_model_backend", new_callable=AsyncMock) as create:
+        resp = client.post("/api/v1/model-backends", json=body)
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create.assert_not_awaited()
+
+
+def test_create_model_backend_forwards_workspace_and_validates_open(client: TestClient) -> None:
+    backend = _make_backend()
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.model_backends.require_workspace_open", new=open_mock),
+        patch("farna.api.routes.model_backends.create_model_backend", new_callable=AsyncMock, return_value=backend) as create,
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/model-backends", json=_CREATE_BODY)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_model_backends_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    page_result = MagicMock(items=[_make_backend()], total=1, page=1, page_size=20)
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.model_backends.require_workspace_open", new=open_mock),
+        patch("farna.api.routes.model_backends.list_model_backends", new=AsyncMock(return_value=page_result)) as list_mock,
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+    ):
+        resp = client.get("/api/v1/model-backends", params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID

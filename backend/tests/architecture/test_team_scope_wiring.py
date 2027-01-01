@@ -272,6 +272,8 @@ class TestTeamScopeWiring:
         """
         expected = {
             "pipelines",
+            "agents",
+            "schemas",
             "connector_instances",
             "model_backends",
             "environment_profiles",

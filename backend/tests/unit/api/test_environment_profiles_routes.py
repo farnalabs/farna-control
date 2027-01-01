@@ -42,6 +42,7 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _PROFILE_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _TEAM_A = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _TEAM_B = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 
 _ROUTES = "farna.api.routes.environment_profiles"
 
@@ -88,11 +89,18 @@ def _fake_profile(**overrides: Any) -> MagicMock:
     p.status = overrides.get("status", "active")
     p.visibility = overrides.get("visibility", "org")
     p.owner_team_id = overrides.get("owner_team_id")
+    p.workspace_id = overrides.get("workspace_id", _WORKSPACE_ID)
     p.is_active = overrides.get("is_active", True)
     p.created_by = overrides.get("created_by", _USER_ID)
     p.created_at = overrides.get("created_at", datetime(2026, 1, 1, tzinfo=UTC))
     p.updated_at = overrides.get("updated_at", datetime(2026, 1, 1, tzinfo=UTC))
     return p
+
+
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Generator[None, None, None]:
+    with patch(f"{_ROUTES}.require_workspace_open", new_callable=AsyncMock):
+        yield
 
 
 @pytest.fixture
@@ -345,6 +353,7 @@ class TestCreateProfile:
 
     PAYLOAD: ClassVar[dict[str, Any]] = {
         "name": "new-env",
+        "workspace_id": str(_WORKSPACE_ID),
         "provider_type": "e2b",
         "image_ref": "ubuntu:22.04",
         "capabilities": ["docker", "gpu"],
@@ -414,7 +423,7 @@ class TestCreateProfile:
         new vocabulary member is exercised here automatically.
         """
         fake = _fake_profile(provider_type=provider_type)
-        payload: dict[str, object] = {"name": "typed", "provider_type": provider_type}
+        payload: dict[str, object] = {"name": "typed", "workspace_id": str(_WORKSPACE_ID), "provider_type": provider_type}
         if provider_type == "local":
             # FAR-3279: a local profile is OS-sandboxed only and must declare its sandbox engine.
             payload["config_json"] = {"sandbox": {"engine": "mxc"}}
@@ -434,7 +443,7 @@ class TestCreateProfile:
             patch(f"{_ROUTES}.set_rls_org"),
         ):
             mock_create.return_value = fake
-            resp = client.post(self.URL, json={"name": "local-default-deny", "provider_type": "local", "config_json": {"sandbox": {"engine": "mxc"}}})
+            resp = client.post(self.URL, json={"name": "local-default-deny", "workspace_id": str(_WORKSPACE_ID), "provider_type": "local", "config_json": {"sandbox": {"engine": "mxc"}}})
         assert resp.status_code == 201
         assert mock_create.call_args.kwargs["network_policy"] == "none"
 
@@ -447,7 +456,7 @@ class TestCreateProfile:
             mock_create.return_value = fake
             resp = client.post(
                 self.URL,
-                json={"name": "local-outbound-opt-in", "provider_type": "local", "config_json": {"sandbox": {"engine": "mxc"}}, "network_policy": "outbound"},
+                json={"name": "local-outbound-opt-in", "workspace_id": str(_WORKSPACE_ID), "provider_type": "local", "config_json": {"sandbox": {"engine": "mxc"}}, "network_policy": "outbound"},
             )
         assert resp.status_code == 201
         assert mock_create.call_args.kwargs["network_policy"] == "outbound"
@@ -468,7 +477,7 @@ class TestCreateProfile:
             patch(f"{_ROUTES}.set_rls_org"),
         ):
             mock_create.side_effect = IntegrityError("mock", "mock", "mock")
-            resp = client.post(self.URL, json={"name": "dup", "provider_type": "e2b"})
+            resp = client.post(self.URL, json={"name": "dup", "workspace_id": str(_WORKSPACE_ID), "provider_type": "e2b"})
         assert resp.status_code == 409
         assert "already exists" in resp.json()["detail"]
 
@@ -480,7 +489,7 @@ class TestCreateProfile:
             patch(f"{_ROUTES}.create_environment_profile", new_callable=AsyncMock, side_effect=ValueError("locked")),
             patch(f"{_ROUTES}.set_rls_org"),
         ):
-            resp = client.post(self.URL, json={"name": "runner", "provider_type": "runner_docker", "persistence_policy": persistence})
+            resp = client.post(self.URL, json={"name": "runner", "workspace_id": str(_WORKSPACE_ID), "provider_type": "runner_docker", "persistence_policy": persistence})
         assert resp.status_code == 422
 
     def test_create_profile_invalid_workspace_network_returns_422(self, client: TestClient) -> None:
@@ -496,7 +505,7 @@ class TestCreateProfile:
         ):
             resp = client.post(
                 self.URL,
-                json={"name": "runner", "provider_type": "runner_docker", "config_json": {"workspace_network": "host"}},
+                json={"name": "runner", "workspace_id": str(_WORKSPACE_ID), "provider_type": "runner_docker", "config_json": {"workspace_network": "host"}},
             )
         assert resp.status_code == 422
         assert "workspace_network" in resp.json()["detail"]
@@ -1987,7 +1996,7 @@ class TestCreateOwnerTeamValidation:
     """POST /api/v1/environment-profiles must run the shared create validator."""
 
     URL = "/api/v1/environment-profiles"
-    _PAYLOAD: ClassVar[dict[str, Any]] = {"name": "owned", "provider_type": "e2b"}
+    _PAYLOAD: ClassVar[dict[str, Any]] = {"name": "owned", "workspace_id": str(_WORKSPACE_ID), "provider_type": "e2b"}
 
     def test_non_admin_cannot_create_for_a_team_they_do_not_belong_to(self) -> None:
         session = _team_scope_session(member_of=set(), existing_teams={_FOREIGN_TEAM})
@@ -2151,3 +2160,45 @@ class TestUpdateOwnerTeamValidation:
         assert resp.status_code == 422, resp.text
         assert _BINDING_MISMATCH in resp.json()["detail"]
         mock_update.assert_not_called()
+
+
+def test_create_profile_requires_workspace_id(client: TestClient) -> None:
+    payload = {"name": "no-workspace", "provider_type": "local_docker"}
+    with patch(f"{_ROUTES}.create_environment_profile", new_callable=AsyncMock) as create:
+        resp = client.post("/api/v1/environment-profiles", json=payload)
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create.assert_not_awaited()
+
+
+def test_create_profile_forwards_workspace_and_validates_open(client: TestClient) -> None:
+    fake = _fake_profile(name="scoped-profile")
+    open_mock = AsyncMock()
+    with (
+        patch(f"{_ROUTES}.require_workspace_open", new=open_mock),
+        patch(f"{_ROUTES}.create_environment_profile", new_callable=AsyncMock, return_value=fake) as create,
+        patch(f"{_ROUTES}.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/environment-profiles",
+            json={"name": "scoped-profile", "workspace_id": str(_WORKSPACE_ID), "provider_type": "local_docker"},
+        )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_profiles_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    open_mock = AsyncMock()
+    with (
+        patch(f"{_ROUTES}.require_workspace_open", new=open_mock),
+        patch(f"{_ROUTES}.list_environment_profiles", new_callable=AsyncMock, return_value=PageResult(items=[], total=0, page=1, page_size=20)) as list_mock,
+        patch(f"{_ROUTES}.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/environment-profiles", params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID

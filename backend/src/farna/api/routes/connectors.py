@@ -81,6 +81,7 @@ from farna.db.crud.connector_instance import (
     update_connector_instance,
 )
 from farna.db.crud.team_scope import pipelines_binding_connector
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings, get_settings
@@ -351,6 +352,7 @@ def _reconcile_rest_credentials(existing: Any, incoming_credentials: str, settin
 
 class ConnectorCreate(TeamVisibilityMixin):
     name: str = Field(..., min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this connector belongs to (required).")
     connector_type_id: str = Field(..., min_length=1, max_length=128)
     # Literal credentials, or a ``secretref://<key>`` vault reference the
     # SERVER resolves at write time (FAR-1640).
@@ -383,6 +385,7 @@ class ConnectorResponse(BaseModel):
     status: str
     visibility: str
     owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
     tier: str
     created_at: datetime
     updated_at: datetime
@@ -448,6 +451,7 @@ def _to_response(ci: Any) -> ConnectorResponse:
         status=ci.status,
         visibility=ci.visibility,
         owner_team_id=ci.owner_team_id,
+        workspace_id=ci.workspace_id,
         tier=ci.tier,
         created_at=ci.created_at,
         updated_at=ci.updated_at,
@@ -485,6 +489,7 @@ async def list_connectors_endpoint(
     page_size: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(default=None),
     include_in_dev: bool = Query(default=False, description="Include in_dev tier items (default excludes them)"),
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
 ) -> ConnectorListResponse:
@@ -495,12 +500,21 @@ async def list_connectors_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
             result = await list_connector_instances(
                 session,
                 page=page,
                 page_size=page_size,
                 cursor=cursor,
                 excluded_tiers=[] if include_in_dev else None,
+                workspace_id=workspace_id,
             )
     except ValueError as exc:
         # Only a supplied cursor the keyset paginator refuses is a client
@@ -745,13 +759,22 @@ async def _create_connector_tx(
     Returns the response model built inside the transaction (FAR-1792): a
     mutation response is never serialized from a just-committed ORM object.
     """
+    workspace_id = require_workspace_id(req.workspace_id)
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         await validate_owner_team_for_create(session, principal, req.owner_team_id)
+        await require_workspace_open(
+            session,
+            workspace_id=workspace_id,
+            org_id=principal.organisation_id,
+            account_id=principal.account_id,
+            org_role=principal.org_role,
+        )
         ci = await create_connector_instance(
             session,
             org_id=principal.organisation_id,
+            workspace_id=workspace_id,
             name=req.name,
             connector_type_id=req.connector_type_id,
             account_id=principal.account_id,
@@ -819,6 +842,7 @@ async def create_connector_endpoint(
     principal: TenantPrincipal = require_permission("connector.create"),
     settings: Settings = Depends(get_settings),
 ) -> ConnectorResponse:
+    require_workspace_id(req.workspace_id)
     # FAR-1640: resolve a secretref:// vault reference under
     # the caller's org context BEFORE any verification/encryption — the token
     # verification and REST payload checks run against the RESOLVED credential.

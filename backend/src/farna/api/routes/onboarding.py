@@ -222,9 +222,15 @@ async def seed_examples(
                 detail=("Cannot seed example primitives: no AI model backend is configured for this org. Configure an AI model backend first, then seed the examples again."),
             )
 
+        workspace = await ensure_default_workspace(
+            session,
+            org_id=principal.organisation_id,
+            created_by=principal.account_id,
+        )
         truth_schema = await create_schema(
             session,
             org_id=principal.organisation_id,
+            workspace_id=workspace.id,
             name=_TRUTH_CLASSIFIER_NAME,
             account_id=principal.account_id,
             description="Classifies statements as TRUE, FALSE, or UNDETERMINED.",
@@ -253,6 +259,7 @@ async def seed_examples(
         statement_schema = await create_schema(
             session,
             org_id=principal.organisation_id,
+            workspace_id=workspace.id,
             name="Statement Input",
             account_id=principal.account_id,
             description="Input schema containing a single statement string.",
@@ -278,6 +285,7 @@ async def seed_examples(
         agent = await create_agent(
             session,
             org_id=principal.organisation_id,
+            workspace_id=workspace.id,
             name=_TRUTH_CLASSIFIER_NAME,
             account_id=principal.account_id,
             is_executable=True,
@@ -290,11 +298,6 @@ async def seed_examples(
         )
         agent_id = agent.id
 
-        workspace = await ensure_default_workspace(
-            session,
-            org_id=principal.organisation_id,
-            created_by=principal.account_id,
-        )
         pipeline = await create_pipeline(
             session,
             org_id=principal.organisation_id,
@@ -358,18 +361,18 @@ async def create_starter_pipeline(
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
 
-        schema = await create_schema(
-            session,
-            org_id=principal.organisation_id,
-            name="Starter Pipeline Schema",
-            account_id=principal.account_id,
-            description="Auto-generated schema for the SDLC starter pipeline.",
-        )
-
         workspace = await ensure_default_workspace(
             session,
             org_id=principal.organisation_id,
             created_by=principal.account_id,
+        )
+        schema = await create_schema(
+            session,
+            org_id=principal.organisation_id,
+            workspace_id=workspace.id,
+            name="Starter Pipeline Schema",
+            account_id=principal.account_id,
+            description="Auto-generated schema for the SDLC starter pipeline.",
         )
         pipeline = await create_pipeline(
             session,

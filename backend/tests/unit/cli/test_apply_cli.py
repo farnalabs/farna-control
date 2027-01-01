@@ -102,6 +102,7 @@ class TestDryRun:
         monkeypatch.setenv("FARNA_CONTROL_API_KEY", "key")
         monkeypatch.setenv("SK", "v")
         respx.get("https://api.test/api/v1/schemas", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+        respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
         respx.get("https://api.test/api/v1/model-backends", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
         group = click.Group("test")
         register_apply(group)
@@ -119,6 +120,7 @@ class TestDryRun:
         monkeypatch.setenv("FARNA_CONTROL_API_KEY", "key")
         monkeypatch.setenv("SK", "v")
         respx.get("https://api.test/api/v1/schemas", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+        respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
         respx.get("https://api.test/api/v1/model-backends", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
         group = click.Group("test")
         register_apply(group)
@@ -135,6 +137,7 @@ class TestBlockedExitCode:
         monkeypatch.setenv("FARNA_CONTROL_URL", "https://api.test")
         monkeypatch.setenv("FARNA_CONTROL_API_KEY", "key")
         respx.get("https://api.test/api/v1/schemas", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+        respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
         respx.get(
             "https://api.test/api/v1/model-backends",
             params={"page": "1", "page_size": "100", "include_in_dev": "true"},
@@ -160,6 +163,7 @@ class TestOutputFormats:
         monkeypatch.setenv("FARNA_CONTROL_API_KEY", "key")
         monkeypatch.setenv("SK", "v")
         respx.get("https://api.test/api/v1/schemas", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+        respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
         respx.get(
             "https://api.test/api/v1/model-backends",
             params={"page": "1", "page_size": "100", "include_in_dev": "true"},
