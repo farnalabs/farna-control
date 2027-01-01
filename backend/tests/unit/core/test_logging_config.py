@@ -30,7 +30,7 @@ from farna.core.logging_config import (
 )
 
 # Captured before any unit fixture replaces the module attribute with the guard.
-_REAL_GET_UNATTRIBUTED_SESSION_FACTORY = logging_config_module._get_unattributed_session_factory
+_REAL_GET_UNATTRIBUTED_SESSION_FACTORY = getattr(logging_config_module, "_get_unattributed_session_factory", None)
 
 
 def test_redact_sensitive_flat() -> None:
@@ -1247,6 +1247,7 @@ def test_get_unattributed_session_factory_delegates_to_dependency_factory(
 
     sentinel = object()
     monkeypatch.setattr(deps_mod, "get_or_create_system_session_factory", lambda: sentinel)
+    assert _REAL_GET_UNATTRIBUTED_SESSION_FACTORY is not None
     assert _REAL_GET_UNATTRIBUTED_SESSION_FACTORY() is sentinel
 
 
