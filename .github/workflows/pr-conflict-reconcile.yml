@@ -251,7 +251,7 @@ jobs:
             echo "| Dispatched to Branch Fixer | $DISPATCH_COUNT |"
             echo "| Notified (human — manual-delivery) | $NOTIFY_COUNT |"
             echo "| Deferred to Batch Merge | $DEFERRED_COUNT |"
-            echo "| Approved conflicts not deferrable here | $NOT_DEFERRABLE_COUNT |"
+            echo "| (breakdown) approved conflicts not deferrable here | $NOT_DEFERRABLE_COUNT |"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -266,7 +266,7 @@ jobs:
           if [ "$NOT_DEFERRABLE_COUNT" -gt 0 ]; then
             echo "### Approved conflicts NOT deferrable to Batch Merge (hold label, non-main base, or stack root):" >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "Batch Merge cannot own these (it skips hold-labelled PRs and conflicting stack members, including a stack root another open PR is based on), so they are handled by this workflow's dispatch or notify path." >> "$GITHUB_STEP_SUMMARY"
+            echo "Batch Merge cannot own these (it skips hold-labelled PRs and conflicting stack members, including a stack root another open PR is based on): the held ones go to the notify path and the rest to dispatch, except cant-autofix PRs which are skipped." >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "$NOT_DEFERRABLE" | jq -r '.[] | "- PR #" + (.number | tostring) + " (`" + .headRefName + "`)"' >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
