@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "7208dafa7dc96ecd9be6c6eba7a33f4279a7fbfc",
-  "batch_head_sha": "e0e7e428fcde8dcab6d48ebcc40f3cdb5a1d0e26",
+  "batch_head_sha": "01ccdc4896b0439a5fb1ac9066e7fdf1b8b6b536",
   "batch_id": "1798759531-9a6d47c7",
   "branch": "batch/1798759531-9a6d47c7",
   "checkpointed_at": "2026-12-31T23:25:44Z",
@@ -333,9 +333,18 @@
       "group_total": 9,
       "partial": false,
       "sha": "e0e7e428fcde8dcab6d48ebcc40f3cdb5a1d0e26"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 4,
+      "group_key": "file:tests/architecture/test_brand_consistency.py",
+      "group_total": 9,
+      "partial": false,
+      "sha": "01ccdc4896b0439a5fb1ac9066e7fdf1b8b6b536"
     }
   ],
-  "repair_commit": "e0e7e428fcde8dcab6d48ebcc40f3cdb5a1d0e26",
+  "repair_commit": "01ccdc4896b0439a5fb1ac9066e7fdf1b8b6b536",
   "repair_progress": {
     "groups": [
       {
@@ -581,12 +590,13 @@
     "groups_done": [
       "file:backend/tests/architecture/test_brand_consistency.py",
       "file:backend/tests/integration/test_tool_event_ingest.py",
-      "file:backend/tests/unit/db/test_bootstrap_role.py"
+      "file:backend/tests/unit/db/test_bootstrap_role.py",
+      "file:tests/architecture/test_brand_consistency.py"
     ],
     "run_id": 53057314670
   },
   "run_id": 53057314670,
-  "updated_at": "2027-01-01T00:22:11Z",
+  "updated_at": "2027-01-01T00:23:12Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5049,
   "version": 1
