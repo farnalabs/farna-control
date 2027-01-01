@@ -20,6 +20,7 @@ async def create_composite_template(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     account_id: uuid.UUID,
     name: str,
     sub_pipeline_graph_json: dict[str, Any],
@@ -32,6 +33,8 @@ async def create_composite_template(
 ) -> CompositeTemplate:
     template = CompositeTemplate(
         organisation_id=org_id,
+        workspace_id=workspace_id,
+        visibility="org",
         account_id=account_id,
         name=name,
         description=description,
@@ -63,11 +66,14 @@ async def list_composite_templates(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> PageResult[CompositeTemplate]:
     offset = (page - 1) * page_size
     base_filter = CompositeTemplate.organisation_id == org_id
+    if workspace_id is not None:
+        base_filter = base_filter & (CompositeTemplate.workspace_id == workspace_id)
     try:
         total = (await session.execute(select(func.count()).select_from(CompositeTemplate).where(base_filter, CompositeTemplate.deleted_at.is_(None)))).scalar_one()
     except ProgrammingError:
