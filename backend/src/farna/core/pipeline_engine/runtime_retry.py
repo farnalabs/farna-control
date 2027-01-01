@@ -86,6 +86,9 @@ _BACKOFF_CAP_SECONDS = 300.0
 #   * FAR-592 D6 Local-tier refusal — a deterministic config fault (the profile
 #     opt-in cannot change mid-run); re-executing the node body would re-hit
 #     the same refusal, so it is terminal here too.
+#   * FAR-3357 floor refusal — an absent policy-floor component is a
+#     deterministic deployment fault; re-executing the node body would re-hit
+#     the same refusal, so it is terminal here too.
 _NEVER_RETRYABLE_NAMES: frozenset[str] = frozenset(
     {
         "ScriptFailedError",
@@ -99,6 +102,7 @@ _NEVER_RETRYABLE_NAMES: frozenset[str] = frozenset(
         "RunawayRunError",
         "GraphInterrupt",
         "SandboxTierRefusedError",
+        "FloorComponentAbsentError",
     }
 )
 
@@ -119,11 +123,14 @@ def _is_never_retryable(exc: BaseException) -> bool:
 # Control-flow terminal faults that MUST reach the run-level terminal path and
 # must NEVER be absorbed by a compensation edge (which would continue the run).
 # These are run-lifecycle signals — operator cancel, HITL interrupt, check-block,
-# superseded, output-rejected, runaway — not node-body execution faults. The
-# script-execution terminal faults (``Script*Error``) are deliberately excluded:
-# a script that failed exactly-once is a genuine TERMINAL node failure a
-# compensation edge may continue from, so they stay compensable (FAR-438 review
-# MAJOR — a control-flow fault must re-raise instead of running compensation).
+# superseded, output-rejected, runaway — plus deterministic refusals
+# (SandboxTierRefusedError, FloorComponentAbsentError) that must terminate the
+# run with their named code rather than continue. They are not node-body
+# execution faults. The script-execution terminal faults (``Script*Error``) are
+# deliberately excluded: a script that failed exactly-once is a genuine
+# TERMINAL node failure a compensation edge may continue from, so they stay
+# compensable (FAR-438 review MAJOR — a control-flow fault must re-raise
+# instead of running compensation).
 _CONTROL_FLOW_NO_COMPENSATION_NAMES: frozenset[str] = frozenset(
     {
         "CheckBlockedError",
@@ -134,6 +141,7 @@ _CONTROL_FLOW_NO_COMPENSATION_NAMES: frozenset[str] = frozenset(
         "NodeCancelledError",
         "GraphInterrupt",
         "SandboxTierRefusedError",
+        "FloorComponentAbsentError",
     }
 )
 
@@ -532,7 +540,8 @@ async def _handle_compensation(ctx: _RetryContext, state: dict[str, Any], exc: B
     compensated marker) and ``False`` if no compensation applies (caller
     should re-raise the original exception). Control-flow terminal faults
     (RunCancelledError / GraphInterrupt / CheckBlockedError /
-    SupersededNodeError / OutputRejectedError / RunawayRunError) bypass
+    SupersededNodeError / OutputRejectedError / RunawayRunError /
+    SandboxTierRefusedError / FloorComponentAbsentError) bypass
     compensation entirely and re-raise so the executor can terminalize
     the run as designed.
     """

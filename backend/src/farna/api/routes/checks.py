@@ -76,6 +76,7 @@ from farna.core.check_engine.coverage_gap import (
 )
 from farna.core.check_engine.policy_gate import (
     PolicyGateBindingViolationError,
+    is_policy_gate_weakening,
     validate_binding,
 )
 from farna.core.check_engine.suite_run import (
@@ -136,7 +137,7 @@ _PERMISSION_GATE_EDIT = "gate.edit"
 _PERMISSION_GATE_RAISE = "gate.enforcement.raise"
 _PERMISSION_GATE_WEAKEN = "gate.enforcement.weaken"
 _CHECK_TYPE_PATTERN = r"^(model_judge|regex|json_schema|custom_function|guardrail|human_set)$"
-_POLICY_GATE_ACTION_PATTERN = r"^(warn|block)$"
+_POLICY_GATE_ACTION_PATTERN = r"^(warn|escalate|block)$"
 # FAR-939 chunk 12 — gate evaluation-mode vocabulary (migration 0316 CHECK).
 _POLICY_GATE_EVALUATION_MODE_PATTERN = r"^(automatic|human)$"
 _MSG_CHECK_SUITE_NOT_FOUND = "Check suite not found"
@@ -664,8 +665,10 @@ async def create_policy_gate(
     path. With ``evaluation_mode`` omitted, a fresh create defaults to
     ``automatic``.
 
-    The gate inherits the check's edit permission — no separate permission
-    check is performed (criterion 14).
+    Requires ``gate.create``; creating a ``block`` or ``escalate`` gate
+    additionally requires ``gate.enforcement.raise`` (both enforced inside the
+    handler, above the route's check-definition update floor). Creating a
+    ``warn`` gate needs only ``gate.create``.
 
     ``validate_binding`` is called to verify the gate-to-check binding is
     valid (cross-tenancy, guardrail-typed, suite-scoped, node_id mismatch).
@@ -679,6 +682,8 @@ async def create_policy_gate(
     (SQLSTATE 57014) → 503.
     """
     _require_gate_action_permission(principal, permission=_PERMISSION_GATE_CREATE)
+    if req.action in {"block", "escalate"}:
+        _require_gate_action_permission(principal, permission=_PERMISSION_GATE_RAISE)
 
     try:
         async with session.begin():
@@ -842,12 +847,17 @@ def _resolve_gate_update_reason(
     req: PolicyGateUpdateRequest,
     principal: TenantPrincipal,
 ) -> str | None:
-    """Enforce the weaken/raise permission and resolve the stored reason."""
+    """Enforce the weaken/raise permission and resolve the stored reason.
+
+    Enforcement order is warn < escalate < block FAR-1694 S5: a move to a
+    higher rank needs ``gate.enforcement.raise``; a move to a lower rank needs
+    ``gate.enforcement.weaken`` AND a non-blank audit reason.
+    """
     if previous_action != req.action:
-        permission = _PERMISSION_GATE_WEAKEN if previous_action == "block" else _PERMISSION_GATE_RAISE
-        _require_gate_action_permission(principal, permission=permission)
-        if previous_action == "block" and req.action == "warn":
+        if is_policy_gate_weakening(previous_action, req.action):
+            _require_gate_action_permission(principal, permission=_PERMISSION_GATE_WEAKEN)
             return _assert_gate_reason(req.reason)
+        _require_gate_action_permission(principal, permission=_PERMISSION_GATE_RAISE)
     return (req.reason or "").strip() or None
 
 
@@ -941,8 +951,10 @@ async def update_policy_gate(
 ) -> PolicyGateResponse:
     """Update a PolicyGate's action (operator or admin).
 
-    The gate inherits the check's edit permission — no separate permission
-    check is performed (criterion 14).
+    Requires ``gate.edit``; a transition that raises enforcement order
+    (``warn < escalate < block``) additionally requires
+    ``gate.enforcement.raise``, while a weakening transition requires the
+    admin-only ``gate.enforcement.weaken`` plus a non-blank reason.
 
     Version increments on each edit (1→2→3).  ``pre_version_raw`` captures
     ALL currently-mutable fields as ``{"action": <value>,

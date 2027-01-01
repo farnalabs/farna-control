@@ -14,6 +14,11 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from farna.connectors.credential_issuance import (
+    agent_identities_for_nodes,
+    agent_identity_for_node,
+    connector_credential_class,
+)
 from farna.core.composite_engine.expander import (
     ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION,
     ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD,
@@ -912,22 +917,46 @@ async def _load_reference_models(
     return (connectors_by_id, schema_models_by_id, backends_by_id)
 
 
-def _build_connector_bindings(nodes: list[dict[str, Any]], connectors_by_id: dict[uuid.UUID, ConnectorInstance]) -> list[dict[str, Any]]:
+def _build_connector_bindings(
+    nodes: list[dict[str, Any]],
+    connectors_by_id: dict[uuid.UUID, ConnectorInstance],
+    *,
+    organisation_id: uuid.UUID | None = None,
+    pipeline_id: uuid.UUID | None = None,
+    agent_version_by_node: dict[str, AgentVersion] | None = None,
+) -> list[dict[str, Any]]:
     connector_bindings: list[dict[str, Any]] = []
+    versions = agent_version_by_node or {}
+    identities = (
+        agent_identities_for_nodes(
+            organisation_id=organisation_id,
+            pipeline_id=pipeline_id,
+            nodes=nodes,
+            agent_versions_by_node=versions,
+        )
+        if organisation_id is not None and pipeline_id is not None
+        else {}
+    )
     for node in nodes:
         binding = node.get("connector_binding")
         if binding is None:
             continue
         connector_id = uuid.UUID(str(binding["instance_id"]))
         connector = connectors_by_id.get(connector_id)
-        connector_bindings.append(
-            {
-                "node_id": str(node["id"]),
-                "connector_instance_id": str(connector_id),
-                "connector_type": (connector.connector_type_id if connector is not None else binding.get("type")),
-                "instance_name": connector.name if connector is not None else None,
-            }
-        )
+        connector_type = connector.connector_type_id if connector is not None else binding.get("type")
+        entry: dict[str, Any] = {
+            "node_id": str(node["id"]),
+            "connector_instance_id": str(connector_id),
+            "connector_type": connector_type,
+            "instance_name": connector.name if connector is not None else None,
+            "credential_class": connector_credential_class(
+                connector_type,
+                connector.config_json if connector is not None else None,
+            ),
+        }
+        if node.get("id") is not None and str(node["id"]) in identities:
+            entry["agent_identity"] = identities[str(node["id"])].to_dict()
+        connector_bindings.append(entry)
     return connector_bindings
 
 
@@ -1605,6 +1634,14 @@ def _build_agent_pin_entries(source: _SnapshotSource) -> dict[str, dict[str, Any
             "mcp_servers": _version_mcp_pins(resolved),
             "node_addendum_hash": _node_addendum_hash(node, version),
         }
+        org_id = getattr(source.pipeline, "organisation_id", None)
+        if org_id is not None and getattr(source.pipeline, "id", None) is not None:
+            entries[node_id]["agent_identity"] = agent_identity_for_node(
+                organisation_id=org_id,
+                pipeline_id=source.pipeline.id,
+                node_id=node_id,
+                agent_version=str(version.id),
+            ).to_dict()
     return entries
 
 
@@ -1657,7 +1694,13 @@ async def _insert_snapshot_once(
     snapshot_version = await _next_snapshot_version(session, pipeline.id)
     attempt_state.version_read_completed = True
 
-    connector_bindings = _build_connector_bindings(source.nodes, source.connectors_by_id)
+    connector_bindings = _build_connector_bindings(
+        source.nodes,
+        source.connectors_by_id,
+        organisation_id=pipeline.organisation_id,
+        pipeline_id=pipeline.id,
+        agent_version_by_node=source.agent_version_by_node,
+    )
     schema_pins = _build_schema_pins(source.agents, source.schema_models_by_id, source.agent_versions)
     prompt_pins, model_backend_pins = _build_prompt_and_backend_pins(source.agents, source.backends_by_id, source.agent_versions)
     agent_pin_entries = _build_agent_pin_entries(source)

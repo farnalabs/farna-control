@@ -507,7 +507,7 @@ Additive revisions in apply order on this branch:
 |---|---|
 | `0392_node_environment_profile_pins` | Add `pipeline_snapshots.environment_profile_pins_json` (per-node runner pins) |
 | `0399_farna_agent_schema` | Snippet/folder/version/tag, `agent_versions` and child reference tables, Agent identity columns, RLS, immutability triggers |
-| `0400_workspace_rules` | Workspace rules support |
+| `0400_workspace_rules` | Instance rules support |
 | `0401_farna_agent_backfill` | Backfill every Agent to a published inline v1, collision-safe slugs, set `current_version_id` |
 | `0402_agent_version_purge_triggers` | Purge-aware immutability triggers (hard-delete/uninstall path) |
 | `0393_snapshot_agent_pins` | `snapshot_agent_pins` table (`agent_version` FK RESTRICT, snapshot FK CASCADE) |

@@ -160,12 +160,19 @@ has its transport and bundle id; its implementation content and revision are
 URL userinfo, query strings and fragments, the values of secret-named
 arguments, and `-u` and `-p` values other than a port mapping, script path, flag
 or runner package name, so it cannot be used to confirm a guessed secret there; URL paths are
-included. The tool-definition digest is `reported` because Farna receives it from
+included. A URL whose prefix before a `?` or `#` reads as a valid host with a
+port and whose query or fragment contains an `@` is excluded whole, because
+that prefix cannot be distinguished from userinfo whose password contains the
+delimiter; this also excludes some harmless host-and-port URLs whose query string or
+fragment contains an `@`. The tool-definition digest is `reported` because Farna receives it from
 whoever submits the tool observation, and it dates from when the agent version
 was published, not from the run. Endpoints, commands, arguments, headers and
 environment values are not recorded. A node with no pinned version, or whose
 bundle cannot be verified against its published digest, is `not_observed` with a
-reason. Use of a skill or server, and anything configured by the sandbox image,
+reason. When a version's stored resolved metadata does not match its published
+resolved digest, the node's MCP server ids, transports and tool-definition
+digests are recorded as unavailable and the rest of the node is kept; a version
+with no resolved digest is not checked. Use of a skill or server, and anything configured by the sandbox image,
 workspace repository or node commands, is recorded as not observed. Snapshots
 minted before this record have an empty configuration on the slot and are
 rendered and verified unchanged.

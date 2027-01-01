@@ -44,7 +44,7 @@ import json
 import logging
 import uuid
 from collections.abc import Coroutine
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from langchain_core.messages import HumanMessage
 
@@ -63,13 +63,23 @@ from farna.core.check_engine.typed_judge.config import (
     typed_config_questions,
 )
 from farna.core.check_engine.typed_judge.transport import JudgeBackendHandle, judge_questions
+from farna.core.check_engine.typed_judge_backends import (
+    build_decision_model_judge_callable,
+    decision_model_backing,
+)
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
+from farna.credential_redaction import mask_secret_values_in_text
+from farna.util import sanitise_log_value
+
+if TYPE_CHECKING:
+    from farna.core.model_backend_hub import BackendInitialisationError
 
 _log = logging.getLogger(__name__)
 
 __all__ = [
     "BACKEND_INVOKE_TIMEOUT_SECONDS",
     "SYNC_BRIDGE_TIMEOUT_SECONDS",
+    "backend_initialisation_detail",
     "build_model_judge_callable",
     "invoke_backend",
     "resolve_model_judge_callable",
@@ -111,7 +121,9 @@ def _classify_provider_exception(exc: BaseException) -> JudgeErrorCode:
     error taxonomy (the same refusal, whether it happens in a node or a judge).
     Everything else means the judge produced no verdict.
     """
-    if type(exc).__name__ == "BackendNotFoundError":
+    from farna.core.model_backend_hub import BackendNotFoundError
+
+    if isinstance(exc, BackendNotFoundError):
         return JudgeErrorCode.JUDGE_CONFIGURATION
     from farna.core.pipeline_engine.model_backend_errors import non_retryable_provider_code
 
@@ -260,6 +272,26 @@ def _build_judge_prompt(config: dict[str, Any], content: Any) -> str:
     return f"Evaluate the following output and return JSON with keys passed (bool), score (float 0-1), detail (str).\n\n{guidance_block}Output:\n{content}"
 
 
+def backend_initialisation_detail(exc: BackendInitialisationError) -> str:
+    name = f" ({exc.backend_name!r})" if exc.backend_name else ""
+    problem = "its credentials could not be resolved or decrypted" if exc.credentials_failed else "hub initialisation failed"
+    reason = sanitise_log_value(mask_secret_values_in_text(exc.reason))
+    return f"model_judge check's model backend {exc.backend_id}{name} could not be initialised: {problem} ({reason}); fix the backend's credentials or configuration"
+
+
+def _backend_initialisation_error(
+    backend_id: uuid.UUID,
+    identity: JudgeIdentity,
+    exc: BackendInitialisationError,
+) -> JudgeExecutionError:
+    detail = backend_initialisation_detail(exc)
+    _log.error(
+        "model_judge.backend_initialisation_failed",
+        extra={"model_backend_id": str(backend_id), "detail": detail},
+    )
+    return JudgeExecutionError(JudgeErrorCode.JUDGE_CONFIGURATION, detail, judge=identity)
+
+
 def _backend_not_found_error(
     backend_id: uuid.UUID,
     identity: JudgeIdentity,
@@ -299,8 +331,12 @@ def _backend_failure(
     exc: BaseException,
 ) -> JudgeExecutionError:
     """Map a failed backend call onto the judge error vocabulary."""
-    from farna.core.model_backend_hub import BackendNotFoundError
+    from farna.core.model_backend_hub import BackendInitialisationError, BackendNotFoundError
 
+    # Check the subclass first: BackendInitialisationError subclasses
+    # BackendNotFoundError, and its message carries the init-failure cause.
+    if isinstance(exc, BackendInitialisationError):
+        return _backend_initialisation_error(backend_id, identity, exc)
     if isinstance(exc, BackendNotFoundError):
         return _backend_not_found_error(backend_id, identity)
     return _provider_failure(backend_id, identity, exc)
@@ -436,6 +472,12 @@ async def _ajudge_typed(
             _timeout_detail(),
             judge=_typed_identity(backend_id),
         ) from exc
+    except JudgeExecutionError:
+        raise
+    except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
+        raise
+    except Exception as exc:
+        raise _backend_failure(backend_id, _typed_identity(backend_id), exc) from exc
     handle = _backend_handle(backend, backend_id)
     per_question, per_definition = judge_timeout_seconds(config)
     try:
@@ -447,6 +489,10 @@ async def _ajudge_typed(
             identity=_typed_identity(backend_id),
             per_question_seconds=per_question,
             per_definition_seconds=per_definition,
+            # This transport is ALWAYS a model backend, so its verdict is
+            # model self-reported regardless of what the stored config's
+            # backing declares. Stored config never decides provenance; the
+            # hosted decision-model adapter stamps its own calibrated kind.
             confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
         )
     except JudgeExecutionError:
@@ -576,7 +622,11 @@ def resolve_model_judge_callable(check_def: CheckDefDTO) -> ModelJudgeCallable |
     """Resolve the model judge callable for an check definition, if configured."""
     if check_def.check_type != CheckType.MODEL_JUDGE:
         return None
-    backend_id = _judge_backend_id(dict(check_def.config or {}))
+    config = dict(check_def.config or {})
+    dm_backing = decision_model_backing(config)
+    if dm_backing is not None:
+        return build_decision_model_judge_callable(dm_backing, org_id=check_def.org_id)
+    backend_id = _judge_backend_id(config)
     if not backend_id:
         return None
     from farna.core.pipeline_engine.decorator import get_model_backend_hub

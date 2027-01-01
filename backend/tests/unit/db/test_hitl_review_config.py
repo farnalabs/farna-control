@@ -19,6 +19,8 @@ from farna.db.crud.hitl_review_config import (
     hitl_review_exists_but_unresolved,
     human_only_denial,
     human_only_effective,
+    is_escalation_review_id,
+    is_gate_like_review_id,
     make_review_id,
     normalize_gate_description,
     parse_hitl_review_id,
@@ -111,6 +113,48 @@ class TestParseHitlReviewId:
     def test_rejects_three_segments(self) -> None:
         # Node ids are UUIDs (no underscores); three segments is ambiguous.
         assert parse_hitl_review_id("hitl_review_a_b_c") is None
+
+
+class TestEscalationReviewIdRecognition:
+    """FAR-1694 D7: escalation review ids are gate-like ids (real HITL gates
+    with a claim row), recognised by prefix because they have no edge topology."""
+
+    def test_recognizes_guardrail_escalation_ids(self) -> None:
+        assert is_escalation_review_id("guardrail_escalation_n1_abc123") is True
+        assert is_gate_like_review_id("guardrail_escalation_n1_abc123") is True
+
+    def test_recognizes_policy_gate_escalation_ids(self) -> None:
+        assert is_escalation_review_id("policy_gate_escalation_node_n1_abc123") is True
+        assert is_escalation_review_id("policy_gate_escalation_post_n1_abc123") is True
+        assert is_gate_like_review_id("policy_gate_escalation_post_n1_abc123") is True
+
+    def test_rejects_non_escalation_ids(self) -> None:
+        assert is_escalation_review_id(_review_id()) is False
+        assert is_escalation_review_id("node-1") is False
+        assert is_escalation_review_id("gate-1") is False
+
+    def test_topology_gate_ids_remain_gate_like(self) -> None:
+        assert is_gate_like_review_id(_review_id()) is True
+        assert is_gate_like_review_id("node-1") is False
+
+    def test_prefixes_match_the_core_generators(self) -> None:
+        """The DB layer may not import core (import-linter), so the literal
+        prefixes are pinned here against the real generators."""
+        from farna.core.check_engine.policy_gate_escalation import (
+            ESCALATION_STAGE_GATE_NODE,
+            ESCALATION_STAGE_POST_NODE,
+            make_policy_gate_escalation_review_id,
+        )
+        from farna.core.guardrails.loop_intercept import make_escalation_review_id
+
+        generated = [
+            make_escalation_review_id("n1"),
+            make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_GATE_NODE),
+            make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_POST_NODE),
+        ]
+        for review_id in generated:
+            assert is_escalation_review_id(review_id) is True
+            assert is_gate_like_review_id(review_id) is True
 
 
 class TestEdgeSourceOrTarget:
@@ -319,6 +363,35 @@ class TestResolveStampedConfigFirst:
         assert result == config
         assert session.execute.await_count == 2
 
+    async def test_stamped_escalation_config_is_returned_for_both_families(self) -> None:
+        """FAR-1694 D7: an escalation review id reads the claim-stamped config
+        in one lookup, exactly like a topology-derived gate id."""
+        for review_id in (
+            "guardrail_escalation_n1_abc123",
+            "policy_gate_escalation_node_n1_abc123",
+            "policy_gate_escalation_post_n1_abc123",
+        ):
+            stamped_config = {"human_only": True, "label": "Escalation"}
+            session = _make_session(claim_row=stamped_config)
+
+            result = await resolve_hitl_review_config(session, run_id=_RUN_ID, review_id=review_id, org_id=_ORG_ID, run=_make_run())
+
+            assert result == stamped_config
+            assert session.execute.await_count == 1
+
+    async def test_unstamped_escalation_config_resolves_none(self) -> None:
+        """A fired escalation with no stamp cannot be resolved from a snapshot
+        graph (there is no edge node) — None, so the fail-closed claim check
+        decides."""
+        for review_id in ("guardrail_escalation_n1_abc123", "policy_gate_escalation_post_n1_abc123"):
+            session = _make_session(snapshot=None, edge=None, claim_row=None)
+
+            result = await resolve_hitl_review_config(session, run_id=_RUN_ID, review_id=review_id, org_id=_ORG_ID, run=_make_run(snapshot_id=None))
+
+            assert result is None
+            # Only the claim-stamp lookup ran (one query), never the run/edge walk.
+            assert session.execute.await_count == 1
+
     async def test_non_review_id_skips_the_claim_stamp_lookup(self) -> None:
         """Manual-node ids never have a claim row — the stamp lookup is
         skipped entirely (submit-manual decisions pay zero extra queries)."""
@@ -462,6 +535,34 @@ class TestHitlReviewExistsButUnresolved:
 
         assert result is False
         assert session.execute.await_count == 0
+
+    async def test_true_when_escalation_claim_row_exists(self) -> None:
+        """FAR-1694 D7: a FIRED escalation review has a claim row; with an
+        unresolvable config the fail-closed check must recognise it."""
+        for review_id in (
+            "guardrail_escalation_n1_abc123",
+            "policy_gate_escalation_node_n1_abc123",
+            "policy_gate_escalation_post_n1_abc123",
+        ):
+            session = _make_session(claim_row=MagicMock())
+
+            result = await hitl_review_exists_but_unresolved(session, run_id=_RUN_ID, review_id=review_id, org_id=_ORG_ID)
+
+            assert result is True
+            assert session.execute.await_count == 1
+
+    async def test_false_when_escalation_claim_row_absent(self) -> None:
+        session = _make_session(claim_row=None)
+
+        result = await hitl_review_exists_but_unresolved(
+            session,
+            run_id=_RUN_ID,
+            review_id="guardrail_escalation_n1_abc123",
+            org_id=_ORG_ID,
+        )
+
+        assert result is False
+        assert session.execute.await_count == 1
 
     async def test_claim_query_filters_run_gate_and_org(self) -> None:
         session = _make_session(claim_row=None)

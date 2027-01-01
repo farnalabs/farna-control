@@ -77,7 +77,7 @@ def test_vocabulary_and_constants_are_imported_from_production() -> None:
 # ---------------------------------------------------------------------------
 def _queue_expiry_block() -> str:
     """The raw queue-expiry SQL text (the ``queue.expired`` supersession)."""
-    source = (_SRC / "core" / "pipeline_execution.py").read_text(encoding="utf-8")
+    source = (_SRC / "core" / "cron_helpers.py").read_text(encoding="utf-8")
     start = source.index("SET status = 'rejected', error_code = 'queue.expired'")
     end = source.index("RETURNING runs.id", start)
     return source[start:end]

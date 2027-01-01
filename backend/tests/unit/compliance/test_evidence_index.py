@@ -65,6 +65,7 @@ from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.models.run import Run
 
 _NEEDED_TABLES = {
@@ -78,6 +79,7 @@ _NEEDED_TABLES = {
     "hitl_claims",
     "audit_events",
     "audit_chain_heads",
+    "release_evidence_records",
 }
 
 _BASE_TIME = datetime(2026, 1, 15, 9, 0, 0, tzinfo=UTC)
@@ -125,7 +127,7 @@ async def _make_account(session: AsyncSession, email: str) -> uuid.UUID:
 
 async def _make_pipeline(session: AsyncSession, org_id: uuid.UUID, name: str, account_id: uuid.UUID) -> uuid.UUID:
     pipeline_id = uuid.uuid4()
-    session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name=name, account_id=account_id))
+    session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name=name, account_id=account_id, workspace_id=uuid.uuid4()))
     await session.flush()
     return pipeline_id
 
@@ -357,6 +359,23 @@ async def _seed_full_org(session: AsyncSession, slug: str = "acme") -> dict[str,
             last_event_hash="f" * 64,
             last_event_id=last_event.id,
             event_count=3,
+        )
+    )
+    session.add(
+        ReleaseEvidenceRecord(
+            organisation_id=org_id,
+            from_ref="v1",
+            to_ref="v2",
+            head_sha="a" * 40,
+            outcome="signed",
+            detail="sign-off accepted",
+            policy="refuse_author",
+            signer_identity="Rae",
+            commit_shas=["a" * 40],
+            tickets=["FAR-1"],
+            pack_size=1,
+            pack_zip=b"x",
+            created_at=_BASE_TIME,
         )
     )
     await session.flush()

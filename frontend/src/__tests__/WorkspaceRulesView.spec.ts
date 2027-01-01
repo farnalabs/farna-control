@@ -216,7 +216,7 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
 
     const loading = wrapper.get('[data-testid="workspace-rules-loading"]')
     expect(loading.find('[aria-busy="true"]').exists()).toBe(true)
-    expect(loading.text()).toBe('Loading workspace rules...')
+    expect(loading.text()).toBe('Loading instance rules...')
 
     resolveRequest(ok(workspaceRules()))
     await flushPromises()

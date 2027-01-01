@@ -481,7 +481,11 @@ def _validate_schema_pin(payload: Any, path: Path) -> dict[str, Any]:
     pinned_at = payload.get("pinned_at")
     if isinstance(pinned_at, bool) or not isinstance(pinned_at, (int, float)):
         raise SchemaPinError(f"schema pin record {path} has non-numeric pinned_at")
-    if not math.isfinite(float(pinned_at)):
+    try:
+        pinned_at_value = float(pinned_at)
+    except OverflowError as exc:
+        raise SchemaPinError(f"schema pin record {path} has pinned_at outside the finite numeric range") from exc
+    if not math.isfinite(pinned_at_value):
         raise SchemaPinError(f"schema pin record {path} has non-finite pinned_at")
     marker_id = payload.get("restore_marker_id")
     if not isinstance(marker_id, str) or _MARKER_ID_RE.fullmatch(marker_id) is None:

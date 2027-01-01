@@ -11,6 +11,7 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from farna.db.crud.pipeline import (
     PipelineHasActiveRunsError,
@@ -121,8 +122,17 @@ class TestCheckPipelineNameAvailable:
 class TestCreatePipeline:
     async def test_creates_without_folder(self) -> None:
         session = _mock_session()
-        pipeline = await create_pipeline(session, org_id=uuid.uuid4(), name="test", account_id=uuid.uuid4())
+        workspace_id = uuid.uuid4()
+        with patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()):
+            pipeline = await create_pipeline(
+                session,
+                org_id=uuid.uuid4(),
+                name="test",
+                account_id=uuid.uuid4(),
+                workspace_id=workspace_id,
+            )
         assert pipeline is not None
+        assert pipeline.workspace_id == workspace_id
         session.add.assert_called_once()
         session.flush.assert_awaited_once()
 
@@ -134,6 +144,7 @@ class TestCreatePipeline:
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 folder_id=uuid.uuid4(),
             )
 
@@ -145,6 +156,7 @@ class TestCreatePipeline:
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 max_concurrent_runs=0,
             )
 
@@ -156,6 +168,7 @@ class TestCreatePipeline:
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 not_a_real_option=True,  # type: ignore[call-arg]
             )
 
@@ -416,3 +429,68 @@ class TestResolveReadSessionFactory:
         session.get_bind.side_effect = InvalidRequestError("no bind", {}, None)
         with pytest.raises(RuntimeError, match="cannot derive"):
             _resolve_read_session_factory(session, None)
+
+
+# ---------------------------------------------------------------------------
+# workspace resolution on create / clone
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_pipeline_with_explicit_workspace_checks_it_is_open() -> None:
+    session = _mock_session()
+    workspace_id = uuid.uuid4()
+    with patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()) as require_open:
+        pipeline = await create_pipeline(
+            session,
+            org_id=uuid.uuid4(),
+            name="explicit-workspace",
+            account_id=uuid.uuid4(),
+            workspace_id=workspace_id,
+            org_role="operator",
+        )
+    require_open.assert_awaited_once()
+    assert require_open.await_args.kwargs["workspace_id"] == workspace_id
+    assert pipeline.workspace_id == workspace_id
+
+
+@pytest.mark.asyncio
+async def test_create_pipeline_without_workspace_raises_workspace_required() -> None:
+    """FAR-3746 / ADR 077 §10: no hidden Default-workspace fallback exists."""
+    session = _mock_session()
+    with pytest.raises(HTTPException) as exc_info:
+        await create_pipeline(
+            session,
+            org_id=uuid.uuid4(),
+            name="missing-workspace",
+            account_id=uuid.uuid4(),
+        )
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.detail["error"] == "workspace_required"
+    session.add.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_offset_list_covers_archived_folder_workspace_team_and_deleted_filters() -> None:
+    count_result = MagicMock()
+    count_result.scalar_one.return_value = 0
+    rows_result = MagicMock()
+    rows_result.scalars.return_value = []
+    session = _mock_session()
+    session.execute = AsyncMock(side_effect=[count_result, rows_result])
+
+    result = await list_pipelines(
+        session,
+        page=1,
+        page_size=20,
+        include_archived=True,
+        include_deleted=True,
+        folder_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        team_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+    )
+
+    assert result.total == 0
+    assert result.has_more is False
+    assert session.execute.await_count == 2

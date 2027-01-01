@@ -77,7 +77,7 @@ describe('AdminAssistantView — save flows', () => {
 
   it('shows the loading skeleton before the config loads', async () => {
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(api.GET).mockImplementation((() => new Promise(() => {})) as never)
     setActivePinia(createPinia())
     const wrapper = mount(AdminAssistantView)
     expect(wrapper.find('.animate-pulse').exists()).toBe(true)

@@ -43,6 +43,7 @@ from farna.db.crud.pipeline_owner import ACCOUNTABILITY_OWNER_FIELDS, validate_a
 from farna.db.crud.pipeline_snapshot import create_snapshot_edit
 from farna.db.crud.run import count_active_runs_for_pipeline, get_dialect_name
 from farna.db.crud.team_scope import team_scope_clause
+from farna.db.crud.workspace import WORKSPACE_REQUIRED_CODE, require_workspace_open
 from farna.db.models.check import Check
 from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
@@ -53,6 +54,7 @@ from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
 from farna.db.pipeline_ownership import restamp_pipeline_children
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
+from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, read_pipeline_queue_priority, validate_queue_priority
 from farna.settings import get_settings
 from farna.util import sanitise_log_value as _sanitise_log_value
 
@@ -287,6 +289,8 @@ class CreatePipelineOptions(TypedDict, total=False):
     description: str | None
     visibility: str
     owner_team_id: uuid.UUID | None
+    workspace_id: uuid.UUID | None
+    org_role: str | None
     max_concurrent_runs: int
     lock_wait_timeout_seconds: int
     node_timeout_seconds: int
@@ -294,6 +298,7 @@ class CreatePipelineOptions(TypedDict, total=False):
     queue_timeout_seconds: int | None
     lost_run_policy: str
     lost_run_requeue_limit: int
+    queue_priority: int
     run_context_defaults: dict[str, Any] | None
     default_autonomy_level: str
     max_autonomy_level: str | None
@@ -322,6 +327,7 @@ async def create_pipeline(
     description = options.get("description")
     visibility = options.get("visibility", "org")
     owner_team_id = options.get("owner_team_id")
+    workspace_id = options.get("workspace_id")
     max_concurrent_runs = options.get("max_concurrent_runs", 5)
     lock_wait_timeout_seconds = options.get("lock_wait_timeout_seconds", 300)
     node_timeout_seconds = options.get("node_timeout_seconds", 300)
@@ -336,6 +342,7 @@ async def create_pipeline(
 
     lost_run_policy = normalize_lost_run_policy(options.get("lost_run_policy", DEFAULT_LOST_RUN_POLICY))
     lost_run_requeue_limit = normalize_lost_run_requeue_limit(options.get("lost_run_requeue_limit", DEFAULT_LOST_RUN_REQUEUE_LIMIT))
+    queue_priority = options.get("queue_priority", QUEUE_PRIORITY_DEFAULT)
     run_context_defaults = options.get("run_context_defaults")
     default_autonomy_level = options.get("default_autonomy_level", "manual_approval")
     max_autonomy_level = options.get("max_autonomy_level")
@@ -359,6 +366,7 @@ async def create_pipeline(
         if folder.scalar_one_or_none() is None:
             raise ValueError(f"Folder not found in this organisation: {folder_id}")
     max_concurrent_runs = validate_max_concurrent_runs(max_concurrent_runs)
+    queue_priority = validate_queue_priority(queue_priority, field="queue_priority")
     threshold = normalize_circuit_breaker_threshold(circuit_breaker_threshold)
     # FAR-1161: fail-closed eligibility check on every owner assignment
     # (HTTPException 422 propagates through the route's handle_db_errors).
@@ -374,6 +382,21 @@ async def create_pipeline(
             visibility=visibility,
             owner_team_id=owner_team_id,
         )
+    # ADR 077 §10: an explicit workspace_id is REQUIRED on create.
+    # There is no hidden active-workspace default — an omitted value is the
+    # same validation error the REST and MCP create surfaces return.
+    if workspace_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": WORKSPACE_REQUIRED_CODE, "detail": "workspace_id is required"},
+        )
+    await require_workspace_open(
+        session,
+        workspace_id=workspace_id,
+        org_id=org_id,
+        account_id=account_id,
+        org_role=options.get("org_role"),
+    )
     pipeline = Pipeline(
         organisation_id=org_id,
         name=name,
@@ -381,9 +404,11 @@ async def create_pipeline(
         description=description,
         visibility=visibility,
         owner_team_id=owner_team_id,
+        workspace_id=workspace_id,
         business_owner_id=business_owner_id,
         reliability_owner_id=reliability_owner_id,
         max_concurrent_runs=max_concurrent_runs,
+        queue_priority=queue_priority,
         lock_wait_timeout_seconds=lock_wait_timeout_seconds,
         node_timeout_seconds=node_timeout_seconds,
         hitl_review_window_seconds=hitl_review_window_seconds,
@@ -569,6 +594,27 @@ async def get_pipeline(
     return result.scalar_one_or_none()
 
 
+async def get_pipeline_for_update(
+    session: AsyncSession,
+    pipeline_id: uuid.UUID,
+    *,
+    organisation_id: uuid.UUID | None = None,
+) -> Pipeline | None:
+    """Fetch one pipeline row ``FOR UPDATE``, serialising per-pipeline writers.
+
+    The row lock blocks any concurrent writer (another evaluator, a manual
+    autonomy change) until the caller's transaction commits, so a decision
+    read under the lock sees the latest committed state. ``populate_existing``
+    forces the identity-map copy to refresh when the same session has already
+    loaded the row.
+    """
+    stmt = select(Pipeline).where(Pipeline.id == pipeline_id, Pipeline.deleted_at.is_(None)).with_for_update().execution_options(populate_existing=True)
+    if organisation_id is not None:
+        stmt = stmt.where(Pipeline.organisation_id == organisation_id)
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
 async def check_pipeline_name_available(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -587,6 +633,28 @@ async def check_pipeline_name_available(
     return result.scalar_one_or_none() is None
 
 
+def _pipeline_list_where_clauses(
+    *,
+    include_archived: bool,
+    folder_id: uuid.UUID | None,
+    workspace_id: uuid.UUID | None,
+    team_id: uuid.UUID | None,
+    organisation_id: uuid.UUID | None,
+) -> list[ColumnElement[bool]]:
+    clauses: list[ColumnElement[bool]] = []
+    if organisation_id is not None:
+        clauses.append(Pipeline.organisation_id == organisation_id)
+    if not include_archived:
+        clauses.append(Pipeline.archived_at.is_(None))
+    if folder_id is not None:
+        clauses.append(Pipeline.folder_id == folder_id)
+    if workspace_id is not None:
+        clauses.append(Pipeline.workspace_id == workspace_id)
+    if team_id is not None:
+        clauses.append(team_scope_clause(Pipeline.owner_team_id, team_id))
+    return clauses
+
+
 async def list_pipelines(
     session: AsyncSession,
     *,
@@ -596,21 +664,13 @@ async def list_pipelines(
     include_archived: bool = False,
     include_deleted: bool = False,
     folder_id: uuid.UUID | None = None,
+    workspace_id: uuid.UUID | None = None,
     team_id: uuid.UUID | None = None,
     organisation_id: uuid.UUID | None = None,
 ) -> PageResult[Pipeline]:
     base = select(Pipeline)
-    if organisation_id is not None:
-        base = base.where(Pipeline.organisation_id == organisation_id)
     base = include_soft_deleted(base) if include_deleted else base.where(Pipeline.deleted_at.is_(None))
-    if not include_archived:
-        base = base.where(Pipeline.archived_at.is_(None))
-    if folder_id is not None:
-        base = base.where(Pipeline.folder_id == folder_id)
-    if team_id is not None:
-        # A team-scoped caller sees its own team's pipelines plus org-level
-        # pipelines (no owner team) — the same boundary the MCP guard applies.
-        base = base.where(team_scope_clause(Pipeline.owner_team_id, team_id))
+    base = base.where(*_pipeline_list_where_clauses(include_archived=include_archived, folder_id=folder_id, workspace_id=workspace_id, team_id=team_id, organisation_id=organisation_id))
 
     if cursor is not None:
         paginator = CursorPaginator()
@@ -633,17 +693,15 @@ async def list_pipelines(
 
     offset = (page - 1) * page_size
     try:
-        count_where: list[ColumnElement[bool]] = []
-        if organisation_id is not None:
-            count_where.append(Pipeline.organisation_id == organisation_id)
+        count_where = _pipeline_list_where_clauses(
+            include_archived=include_archived,
+            folder_id=folder_id,
+            workspace_id=workspace_id,
+            team_id=team_id,
+            organisation_id=organisation_id,
+        )
         if not include_deleted:
             count_where.append(Pipeline.deleted_at.is_(None))
-        if not include_archived:
-            count_where.append(Pipeline.archived_at.is_(None))
-        if folder_id is not None:
-            count_where.append(Pipeline.folder_id == folder_id)
-        if team_id is not None:
-            count_where.append(team_scope_clause(Pipeline.owner_team_id, team_id))
         count_stmt = select(func.count()).select_from(Pipeline).where(*count_where)
         if include_deleted:
             count_stmt = include_soft_deleted(count_stmt)
@@ -829,6 +887,8 @@ async def update_pipeline(
         return None
     if updates.get("max_concurrent_runs") is not None:
         validate_max_concurrent_runs(updates["max_concurrent_runs"])
+    if "queue_priority" in updates:
+        validate_queue_priority(updates["queue_priority"], field="queue_priority")
     updates, previous_threshold, threshold_changing = _validate_circuit_breaker_change(pipeline, updates)
     owner_updates, previous_owners = await _reassign_pipeline_owners(session, pipeline, updates, org_id=org_id)
     old_team_id = pipeline.owner_team_id
@@ -1025,6 +1085,7 @@ class _CloneSourceSnapshot:
     visibility: str
     owner_team_id: uuid.UUID | None
     max_concurrent_runs: int
+    queue_priority: int
     lock_wait_timeout_seconds: int
     node_timeout_seconds: int
     # FAR-1257: nullable per-pipeline review-window override (NULL = inherit
@@ -1046,6 +1107,9 @@ class _CloneSourceSnapshot:
     # tripped state - the clone starts with a fresh, untripped breaker).
     circuit_breaker_threshold: Decimal | None = None
     config_json: dict[str, Any] = dataclass_field(default_factory=dict)
+    # FAR-3678: source workspace (None for legacy stand-ins); an explicit
+    # workspace_id argument on clone_pipeline overrides this target.
+    workspace_id: uuid.UUID | None = None
 
 
 async def clone_pipeline(
@@ -1056,6 +1120,7 @@ async def clone_pipeline(
     account_id: uuid.UUID,
     org_role: str | None = None,
     new_name: str | None = None,
+    workspace_id: uuid.UUID | None = None,
     _read_session_factory: Callable[[], AsyncSession] | None = None,
     _on_step_a_held: Callable[[], Awaitable[None]] | None = None,
     _on_step_a_committed: Callable[[], Awaitable[None]] | None = None,
@@ -1105,6 +1170,15 @@ async def clone_pipeline(
     if _on_step_a_committed is not None:
         await _on_step_a_committed()
 
+    target_workspace_id = workspace_id if workspace_id is not None else snapshot.workspace_id
+    if workspace_id is not None:
+        await require_workspace_open(
+            session,
+            workspace_id=workspace_id,
+            org_id=org_id,
+            account_id=account_id,
+            org_role=org_role,
+        )
     cloned = await _clone_pipeline_config(
         session,
         snapshot,
@@ -1112,6 +1186,7 @@ async def clone_pipeline(
         account_id=account_id,
         pipeline_id=pipeline_id,
         new_name=new_name,
+        workspace_id=target_workspace_id,
     )
     edge_count = await _clone_edges(
         session,
@@ -1151,6 +1226,7 @@ async def _clone_pipeline_config(
     account_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     new_name: str | None,
+    workspace_id: uuid.UUID | None = None,
 ) -> Pipeline:
     """Build and flush the cloned ``Pipeline`` row from the plain-data snapshot.
 
@@ -1183,7 +1259,9 @@ async def _clone_pipeline_config(
         description=snapshot.description,
         visibility=snapshot.visibility,
         owner_team_id=snapshot.owner_team_id,
+        workspace_id=workspace_id,
         max_concurrent_runs=snapshot.max_concurrent_runs,
+        queue_priority=snapshot.queue_priority,
         lock_wait_timeout_seconds=snapshot.lock_wait_timeout_seconds,
         node_timeout_seconds=snapshot.node_timeout_seconds,
         hitl_review_window_seconds=snapshot.hitl_review_window_seconds,
@@ -1671,7 +1749,9 @@ async def _read_clone_source_snapshot(
                 description=source.description,
                 visibility=source.visibility,
                 owner_team_id=source.owner_team_id,
+                workspace_id=getattr(source, "workspace_id", None),
                 max_concurrent_runs=source.max_concurrent_runs,
+                queue_priority=read_pipeline_queue_priority(source),
                 lock_wait_timeout_seconds=source.lock_wait_timeout_seconds,
                 node_timeout_seconds=source.node_timeout_seconds,
                 config_json=copy.deepcopy(source_config) if source_config is not None else {},
@@ -1884,7 +1964,7 @@ def graph_update_audit_payload(
 # ``farna.db`` -> ``farna.api``, so neither layer may own the other's copy;
 # a duplicate on either side would let an edit silently desynchronise the key.
 
-_POLICY_GATE_ACTIONS = ("warn", "block")
+_POLICY_GATE_ACTIONS = ("warn", "escalate", "block")
 
 
 def _iter_declared_policy_gates(nodes: list[dict[str, Any]]) -> list[tuple[str, str, str]]:

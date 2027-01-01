@@ -256,7 +256,7 @@ describe('OnboardingModelStep', () => {
     expect(postMock).not.toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', expect.anything())
   })
 
-  it('shows the list error when the backend list succeeds without a payload', async () => {
+  it('treats a backend list response with no payload as no configured backends', async () => {
     getMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/model-backends/presets') return { data: presets, error: undefined }
       if (url === '/api/v1/model-backends') return { data: undefined, error: undefined }
@@ -265,8 +265,8 @@ describe('OnboardingModelStep', () => {
     const wrapper = mountStep()
     await settle()
 
-    expect(wrapper.find('[data-testid="first-run-wizard-model-list-error"]').exists()).toBe(true)
-    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+    expect(wrapper.find('[data-testid="first-run-wizard-model-list-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
   })
 
   it('shows a loading state while the backend list loads', async () => {
@@ -281,6 +281,28 @@ describe('OnboardingModelStep', () => {
     await nextTick()
 
     expect(wrapper.find('[data-testid="first-run-wizard-model-loading"]').exists()).toBe(true)
+  })
+
+  it('uses an eligible backend that only appears on a later page', async () => {
+    mockApi({})
+    const firstPage = Array.from({ length: 100 }, (_, index) =>
+      backend({ id: `ineligible-${index}`, has_credentials: false }),
+    )
+    const secondPage = [backend({ id: 'backend-page-2', display_name: 'Page Two Model' })]
+    getMock.mockImplementation(async (url: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (url === '/api/v1/model-backends/presets') return { data: presets, error: undefined }
+      if (url === '/api/v1/model-backends') {
+        const page = options?.params?.query?.page
+        return { data: { items: page === 2 ? secondPage : firstPage, total: 101 }, error: undefined }
+      }
+      return { data: null, error: undefined }
+    })
+    mountStep()
+    await settle()
+
+    expect(postMock).toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', {
+      params: { path: { backend_id: 'backend-page-2' } },
+    })
   })
 
   it('retries after a backend list error', async () => {

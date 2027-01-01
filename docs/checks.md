@@ -89,7 +89,9 @@ with:
 
 At run time the engine looks up the set and runs **every** assertion. The check
 passes only if all assertions pass; the `detail` lists any failing assertion
-names. A `block` behavior raises `CheckBlockedError` on failure.
+names. A `block` behavior raises `CheckBlockedError` on failure; an `escalate`
+behavior suspends the run for a human decision instead (see
+[Policy-gate actions](#policy-gate-actions)).
 
 ### Shipped set: `demo_classification` (`v1`)
 A representative agent task: a support-message classification agent emits JSON
@@ -163,7 +165,9 @@ empty left list is a subset of any list and disjoint with any list, and equals
 only an empty right list. A well-defined relation that does not hold produces a
 normal `fail` verdict (`score=0.0`). When the check's `failure_behaviour`
 (equivalently, its policy gate action) is `block`, either outcome raises
-`CheckBlockedError` and blocks the run.
+`CheckBlockedError` and blocks the run; when it is `escalate`, a failing
+evaluation suspends the run for a human decision (see
+[Policy-gate actions](#policy-gate-actions)).
 
 ## Authoring a new human check set
 
@@ -180,15 +184,118 @@ loudly (it never silently passes) – see `run_human_check_set`.
 
 ## Where checks run
 
-* **Post-node checks** – attached to a node via the `checks` table;
-  executed by `CheckEngine.evaluate` in the pipeline executor.
-* **HITL gate checks** – evaluated before an interrupt; see
-  `pipeline_engine/node_runner.py`.
+* **Blocking check barrier** – a node-scoped automatic check with
+  `failure_behaviour: block` is evaluated inside the graph, before any of its
+  routes can start. Graph compilation inserts one node-level automated
+  check-barrier gate node between the node and EVERY forwarding route: plain
+  successors, HITL gates, conditional/LLM/loop branches and router decisions
+  all leave the barrier, so no path can bypass the block check or skip it
+  through a gate condition. A HITL gate on the same node keeps its remaining
+  (non-block) checks; the block check is owned by the barrier and evaluated
+  once per node execution (multiple gates or conditional routes from that
+  execution share the single evaluation), and re-evaluated on each loop
+  iteration that re-runs the node. The barrier is check-only and never
+  interrupts: it raises `CheckBlockedError` on failure in every autonomy level
+  (including `fully_autonomous`) and otherwise lets every route proceed with no
+  human decision. A converging target with any barrier-ancestor incoming path
+  waits until all active incoming paths finish (conditional alternatives that
+  are not taken are treated as skipped rather than blocking), so a failing
+  barrier cannot let a join start early. Loop back-edges are not part of that
+  single-run wait: a loop target or looping join re-enters through its loop
+  counter, and a barrier-affected join revisited by a loop re-arms for each
+  iteration rather than suppressing later ones. Each iteration re-evaluates its
+  own paths, so a conditional branch taken in one iteration and skipped in a
+  later one does not suppress that later join. A loop's default-exit path into
+  a converging target is waited for: choosing the loop-back branch does not
+  mark the exit path skipped, so the target runs once the loop exits rather
+  than mid-loop, and a failing barrier on any iteration stops it. Once that
+  loop has exited, its completed exit path stays satisfied if the converging
+  target is later revisited by another loop, so the target still re-arms per
+  iteration. The block check is not evaluated again post-node.
+* **Post-node checks** – warn and observation checks attached to a node via the
+  `checks` table remain evaluated after the node completes, by
+  `CheckEngine.evaluate` in the pipeline executor.
+* **HITL gate checks** – non-block gate checks are evaluated before an
+  interrupt; see `pipeline_engine/node_hitl.py`.
 * **Feedback checks** – ad-hoc checks via `CheckEngine.standalone_evaluate`.
+
+What a blocking gate guarantees: it stops every node downstream of it (its
+successors and everything reachable only through them) from starting, and the
+run ends `check_failed` with `check.blocked`. It does not quiesce concurrent
+sibling branches that are already running, does not undo side effects already
+issued by any node, and does not affect other runs or pipelines.
 
 `model_judge` checks require a resolved judge callable (a *different* model backend
 than the one under test, where possible). `human_set` checks require no model –
 they are pure Python.
+
+## Reading the authored values a run gave an agent (FAR-1397)
+
+A check must compare an agent's work against the same authored value the agent
+received (ADR 055 §6), captured for the run. The reference is the run's frozen
+snapshot, never a live parameter set or live pipeline graph, so editing either
+after the run cannot change what a check reads.
+
+- `GET /api/v1/runs/{run_id}/authored-values` returns `run_id`, `pipeline_id`,
+  `snapshot_id`, `snapshot_version`, `provenance` (`"run_snapshot"`) and
+  `nodes` keyed by graph node id, each carrying `agent_id`,
+  `parameter_schema_id`, `parameter_set_id` and `resolved_values`. It requires
+  the viewer-level `run.status` permission (JWT or org API key) and applies the
+  same org/team scope clamp as run detail. The MCP tool
+  `get_run_authored_values` returns the same shape under `run.status`.
+- Values come from `pipeline_snapshots.parameter_bindings_json` (the canonical
+  frozen bindings record), falling back to the frozen graph node's
+  `_resolved_parameters` for older snapshots. Credential-shaped keys and values
+  are masked on every read, as they are on a graph read.
+- Snapshot detail (REST and the MCP snapshot resource) exposes the same frozen
+  bindings as a masked `parameter_bindings_json` field; the historic snapshot
+  graph strips `_resolved_parameters` entirely.
+- The composed/rendered prompt is deliberately not persisted: it embeds
+  resolved values, run input, prior outputs and potentially credential-bearing
+  context. The frozen authored values are the authoritative instruction record;
+  `POST /api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal` reconstructs the
+  prompt from the frozen configuration and observed run data.
+
+## Policy-gate actions
+
+A Policy Gate bound to a check takes one of three actions, ordered by
+enforcement rank `warn < escalate < block`:
+
+* `warn` logs the failed result and the run continues.
+* `escalate` suspends the run for a human decision. A failed check governed by
+  an `escalate` gate parks the run in `awaiting_human` through the same HITL
+  interrupt and review machinery as a HITL gate: gate-node checks interrupt
+  from the gate node, and standalone post-node checks route through the shared
+  interrupt handler. Approving records the decision on Evidence and the audit
+  trail (`policy_gate.escalation_approved`) and grants a one-shot exemption for
+  that run, node, gate and check, so the re-check is skipped; rejecting
+  (`policy_gate.escalation_rejected`) fails closed as `check_failed` with
+  `error_code=check.blocked` (the historical alias `eval_blocked` resolves to
+  the same code); an undecided gate expires through the normal HITL review
+  window. A human evaluation-mode gate configured with `escalate` routes a
+  rejection into a human escalation review instead of a terminal block.
+  `escalate` is a routing transition, not a terminal resolution:
+  `policy_gate_decisions.resolved_action` carries `escalate`, decision
+  reconciliation flags routing vs terminal rows, and the evidence surfaces
+  still list escalate rows while the terminal severity fold ignores them.
+* `block` fails closed: a failed check raises `CheckBlockedError` and
+  terminalizes the run as `check_failed` / `check.blocked`.
+
+Creating a gate with `block` or `escalate` where none existed, or moving to a
+higher rank (`warn -> escalate`, `warn -> block`, `escalate -> block`), requires
+`gate.enforcement.raise`. Moving to a lower rank (`block -> escalate`,
+`block -> warn`, `escalate -> warn`) requires the admin-only
+`gate.enforcement.weaken` permission and a non-blank reason; the check editor
+asks for that reason whenever an existing gate is weakened. The REST
+policy-gate write, the MCP check tools, the graph `policy_gate.action` field
+and `farna-control apply` all accept `escalate`.
+
+Guardrails use a related five-action vocabulary (`observe`, `warn`, `escalate`,
+`block`, `redact`). In a hosted `sandbox_agent` loop an `escalate` guardrail
+refuses the `before` tool call and suspends the run for a human decision, an
+`after`-direction escalate is downgraded to `warn`, and at a synchronous seam
+with no suspension primitive (ingestion / output capture) a direct `escalate`
+action fails closed like `block`; see `docs/product-map/configure/guardrails.md`.
 
 ## Managed check input corpus (`CheckDataset` / `CheckCase`) – FAR-375 Phase 2
 

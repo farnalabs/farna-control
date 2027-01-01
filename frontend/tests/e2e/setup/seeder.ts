@@ -1,5 +1,9 @@
 ﻿import { getBaseUrl, getTestEnv, type TestEnv } from './env'
-import { bindPipelineEnvironmentProfile, ensureLocalBindingProfile } from './realstack-api'
+import {
+  bindPipelineEnvironmentProfile,
+  ensureLocalBindingProfile,
+  resolveDefaultWorkspaceId,
+} from './realstack-api'
 
 export interface SeedContext {
   pipelineId?: string
@@ -81,6 +85,7 @@ async function createPipeline(
   apiBase: string,
   token: string,
 ): Promise<ApiPipeline> {
+  const workspaceId = await resolveDefaultWorkspaceId(apiBase, token)
   const res = await fetch(apiBase + '/api/v1/pipelines', {
     method: 'POST',
     headers: authHeaders(token),
@@ -88,6 +93,7 @@ async function createPipeline(
       name: 'E2E Test Pipeline',
       description: 'Automatically created by E2E test seeder',
       visibility: 'org',
+      workspace_id: workspaceId,
     }),
     signal: AbortSignal.timeout(15000),
   })

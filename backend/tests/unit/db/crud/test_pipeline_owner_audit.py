@@ -143,12 +143,14 @@ class TestCreatePipelineOwners:
         with (
             patch("farna.db.crud.pipeline.validate_accountability_owner", new=AsyncMock()) as validate,
             patch("farna.db.crud.pipeline.audit_accountability_owner_change", new=AsyncMock()) as audit,
+            patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()),
         ):
             pipeline = await create_pipeline(
                 session,
                 org_id=_ORG_ID,
                 name="owned",
                 account_id=_ACTOR_ID,
+                workspace_id=uuid.uuid4(),
                 business_owner_id=_OWNER_ID,
                 reliability_owner_id=_OTHER_OWNER_ID,
             )
@@ -166,8 +168,9 @@ class TestCreatePipelineOwners:
         with (
             patch("farna.db.crud.pipeline.validate_accountability_owner", new=AsyncMock()) as validate,
             patch("farna.db.crud.pipeline.audit_accountability_owner_change", new=AsyncMock()) as audit,
+            patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()),
         ):
-            await create_pipeline(session, org_id=_ORG_ID, name="unowned", account_id=_ACTOR_ID)
+            await create_pipeline(session, org_id=_ORG_ID, name="unowned", account_id=_ACTOR_ID, workspace_id=uuid.uuid4())
         assert validate.await_count == 2
         audit.assert_not_awaited()
 

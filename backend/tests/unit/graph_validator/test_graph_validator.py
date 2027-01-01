@@ -1347,14 +1347,43 @@ async def test_loop_intercept_malformed_field_is_hard_error():
     assert any(i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED" for i in result.issues)
 
 
-async def test_loop_intercept_empty_patterns_is_warning_not_error():
-    """An empty intercepted_tool_patterns list is valid shape (no error) but
-    warns that nothing will actually be intercepted."""
+async def test_loop_intercept_removed_patterns_field_is_hard_error():
+    """A removed intercepted_tool_patterns field fails closed at graph-save."""
     graph = {"nodes": [_sandbox_node(loop_intercept={"intercepted_tool_patterns": []})], "edges": []}
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
-    assert result.is_valid
-    assert any(i.code == "SANDBOX_LOOP_INTERCEPT_EMPTY_PATTERNS" for i in result.issues)
-    assert not any(i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED" for i in result.issues)
+    assert not result.is_valid
+    assert any(i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED" for i in result.issues)
+
+
+async def test_loop_intercept_non_dict_error_carries_message_and_node_id():
+    graph = {"nodes": [_sandbox_node(loop_intercept="block")], "edges": []}
+    result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
+    issue = next(i for i in result.issues if i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED")
+    assert issue.message == f"Sandbox agent node '{_UUID_A}' loop_intercept must be an object (or omitted)"
+    assert issue.node_id == _UUID_A
+
+
+async def test_loop_intercept_malformed_field_error_carries_message_and_node_id():
+    graph = {"nodes": [_sandbox_node(loop_intercept={"latency_budget_ms": 0})], "edges": []}
+    result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
+    issue = next(i for i in result.issues if i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED")
+    assert issue.message.startswith(f"Sandbox agent node '{_UUID_A}' loop_intercept: ")
+    assert "latency_budget_ms" in issue.message
+    assert issue.node_id == _UUID_A
+
+
+def test_loop_intercept_lazy_import_failure_surfaces_error(monkeypatch):
+    from farna.core.graph_validator import _check_sandbox_loop_intercept
+
+    monkeypatch.setitem(sys.modules, "farna.core.guardrails.loop_intercept", None)
+    result = ValidationResult()
+    _check_sandbox_loop_intercept({"id": _UUID_A, "loop_intercept": {"enabled": True}}, _UUID_A, result)
+    assert len(result.issues) == 1
+    issue = result.issues[0]
+    assert issue.severity == "error"
+    assert issue.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED"
+    assert issue.message == f"Sandbox agent node '{_UUID_A}' loop_intercept could not be validated"
+    assert issue.node_id == _UUID_A
 
 
 # ---------------------------------------------------------------------------
@@ -1377,13 +1406,16 @@ async def test_sandbox_egress_invalid_value_is_error():
     graph = {"nodes": [_sandbox_node(egress_policy="allow_all")], "edges": []}
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
     assert not result.is_valid
-    assert any(i.code == "SANDBOX_EGRESS_POLICY_INVALID" for i in result.issues)
+    issue = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_POLICY_INVALID")
+    assert issue.node_id == _UUID_A
+    assert "allow_all" in issue.message
+    assert _UUID_A in issue.message
 
 
 async def test_sandbox_egress_selected_with_allowlist_passes():
     """egress_policy='selected' WITH a valid host:port allowlist passes graph
-    validation (FAR-296 Phase 3b-3) — but warns that the allowlist is
-    metadata-only and 'selected' currently denies ALL egress."""
+    validation (FAR-296 Phase 3b-3) — but warns that the allowlist is only
+    applied by the mediated Docker runner."""
     graph = {
         "nodes": [
             _sandbox_node(
@@ -1396,6 +1428,12 @@ async def test_sandbox_egress_selected_with_allowlist_passes():
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
     assert result.is_valid
     assert any(i.code == "SANDBOX_EGRESS_SELECTED_METADATA_ONLY" for i in result.issues)
+    warning = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_SELECTED_METADATA_ONLY")
+    assert warning.node_id == _UUID_A
+    assert _UUID_A in warning.message
+    assert "through the egress mediator on the Docker runner" in warning.message
+    assert "in-sandbox" in warning.message
+    assert "E2B" in warning.message
     assert not any(i.code.startswith("SANDBOX_EGRESS_") and i.severity == "error" for i in result.issues)
 
 
@@ -1414,7 +1452,10 @@ async def test_sandbox_egress_selected_without_allowlist_is_error():
     graph = {"nodes": [_sandbox_node(egress_policy="selected")], "edges": []}
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
     assert not result.is_valid
-    assert any(i.code == "SANDBOX_EGRESS_ALLOWLIST_INVALID" for i in result.issues)
+    issue = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_ALLOWLIST_INVALID")
+    assert issue.node_id == _UUID_A
+    assert _UUID_A in issue.message
+    assert "non-empty" in issue.message
 
 
 async def test_sandbox_egress_allowlist_without_selected_is_error():
@@ -1440,7 +1481,10 @@ async def test_sandbox_egress_invalid_allowlist_entry_is_error():
     }
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
     assert not result.is_valid
-    assert any(i.code == "SANDBOX_EGRESS_ALLOWLIST_INVALID" for i in result.issues)
+    issue = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_ALLOWLIST_INVALID")
+    assert issue.node_id == _UUID_A
+    assert _UUID_A in issue.message
+    assert "port" in issue.message
 
 
 async def test_sandbox_resource_limits_known_keys_pass():

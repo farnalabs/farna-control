@@ -164,7 +164,7 @@ detection work.
 |----------|----------|---------|-------------|
 | `SECRET_KEY` | **Yes** | – | JWT signing key, minimum 32 bytes (256 bits) |
 | `FERNET_KEY` | **Yes** | – | Fernet encryption key, minimum 32 bytes (typically 44 for a standard Fernet key) |
-| `FERNET_KEY_OLD` | No | – | Previous Fernet key for no-downtime rotation; decrypt falls back to this when `FERNET_KEY` is rotated |
+| `FERNET_KEY_OLD` | No | – | Previous Fernet key for no-downtime rotation; decrypt falls back to this when `FERNET_KEY` is rotated, including durable runtime-config overrides persisted in `system_config` |
 | `FARNA_CONTROL_USERS` | For seeding | – | Comma-separated `email:password` (or `email:$2b$...` bcrypt hash) pairs for the initial user seed. This is the fallback bootstrap for public, automated or TLS-proxied installs; the first human account becomes the organisation admin and the instance system administrator regardless of its email, and later accounts keep the legacy rule (`admin` for the literal `admin` address or the seeder's built-in first-party admin address, otherwise `runner`). |
 | `FARNA_CONTROL_FIRST_RUN_SETUP` | No | `false` | Opt-in switch for the browser first-run setup route (`GET /api/v1/setup/status` and `POST /api/v1/setup/admin`), which creates the first administrator at `/setup` while no human account exists. It is an ADDITIONAL AND on top of the route's own gates, never a replacement: the request must arrive from a loopback or RFC1918 private client (a forwarded request is trusted only from the bundled loopback proxy, exactly one hop; a public client, a non-loopback reverse proxy, or a multi-hop forwarded chain answers 403) and must pass the browser-origin/CSRF check. Off by default, so a fresh install bootstraps with `FARNA_CONTROL_USERS` or `farna-control users add <email> --admin`. The bundled native launcher (macOS, Linux and the Windows Beta) sets it to `1` for every single-user native install by writing it into the `config.env` it composes on start (FAR-3080/FAR-3082), never by forcing it into the process environment. That is a default, not a lock: a persisted `config.env` value still wins, and on macOS and Linux an operator's exported `FARNA_CONTROL_FIRST_RUN_SETUP` wins too (the Windows launcher's clean child environment does not forward `FARNA_CONTROL_FIRST_RUN_SETUP`, so set it in `config.env` there). A deployment behind a TLS reverse proxy should use the env seed or CLI instead, since a public/TLS origin is refused. The published Compose release (`deploy/compose/docker-compose.prod.yml`) sets it to `1` as well, while the source-build root `docker-compose.yml` keeps it off (`0`) and seeds `admin:admin`; the Helm chart sets it to `false` and takes the first admin from a Secret (`backend.admin`). |
 | `FARNA_CONTROL_ADMIN_PASSWORD` | No | – | Admin password for single-admin alpha auth (at least one of `FARNA_CONTROL_ADMIN_PASSWORD` or `FARNA_CONTROL_USERS` must be set) |
@@ -325,7 +325,14 @@ Team-tier feature (requires valid `FARNA_CONTROL_LICENSE_KEY`). Configurable via
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_PUBLIC_URL` | For SSO | `http://localhost:8000` | Public-facing URL for OAuth redirects, webhook callbacks, email links |
-| `FARNA_CONTROL_EGRESS_BROKER_URL` | No | `""` (falls back to `FARNA_CONTROL_PUBLIC_URL`) | Container-reachable base URL for the control-plane egress broker proxy that sandbox model calls route through. Set it when workspaces cannot reach the public URL (for example a remote sandbox or an in-cluster Kubernetes service URL). For local Docker workspaces a loopback fallback is rewritten to `http://host.docker.internal:<port>` and broker-enabled workspace containers receive the `host.docker.internal:host-gateway` host mapping, which requires Docker 20.10 or later. |
+| `FARNA_CONTROL_EGRESS_BROKER_URL` | No | `""` (falls back to `FARNA_CONTROL_PUBLIC_URL`) | Provider-agnostic base URL for the control-plane egress broker proxy that sandbox model calls route through. Set it when workspaces cannot reach the public URL (for example a remote sandbox or an in-cluster Kubernetes service URL). For local Docker workspaces a loopback fallback is rewritten to `http://host.docker.internal:<port>` and unmediated broker-enabled workspace containers receive the `host.docker.internal:host-gateway` host mapping, which requires Docker 20.10 or later. A mediated job reaches the broker through the egress mediator instead and does not receive the host gateway mapping. The mediator resolves its broker-origin exemption from this explicit value, then `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER`, then `FARNA_CONTROL_PUBLIC_URL` (with a Docker loopback URL rewritten to `host.docker.internal:<port>`); it must be able to reach that job-facing origin. The broker origin must be plain HTTP: only `POST` requests under `/api/v1/egress/broker/<run_id>/proxy/` and the pinned `GET /api/v1/agent-versions/<uuid>/bundle` fetch are exempt, and `CONNECT` to the broker origin is refused. |
+| `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER` | No | `""` (falls back to `FARNA_CONTROL_EGRESS_BROKER_URL`, then `FARNA_CONTROL_PUBLIC_URL`) | Docker-provider-only broker origin, used ahead of the global URL for `runner_docker`/Docker jobs so compose-internal names such as `http://backend:8000` or `http://farna-control:80` do not leak into E2B or Kubernetes sandboxes. The compose overlays set this on the app and workers and set the global value only on the mediator. |
+| `FARNA_CONTROL_EGRESS_MEDIATION` | No | `required` | Whether broker-enabled Docker jobs must go through the egress mediator. `required` (default) attaches jobs only to the internal mediated network and fails closed with `egress.mediator_unavailable` when the mediator is absent or unhealthy. `unmediated` is the explicit opt-out that keeps the previous unmediated Docker route; a `selected` allowlist is still refused without mediation. Any other value fails closed with `egress.mediation_misconfigured`. A native launcher starts the host-side mediator automatically when the internal network's bridge gateway is bindable on the host; Docker Desktop and remote engines report a VM-side gateway, so the launcher refuses and `farna-control doctor` fails until the mediator runs on the engine. Compose starts it as the `egress-mediator` service. Docker's embedded DNS can still forward lookups from the internal bridge to the host resolver; treat DNS as an unmediated channel and block it at the firewall if required. |
+| `FARNA_CONTROL_EGRESS_BROKER_CONNECT_HOST` | No | unset | Optional host override the mediator uses when connecting to the broker origin (the native launcher sets `127.0.0.1` so the mediator reaches the host API on loopback). Leave unset in compose, where the broker service name resolves normally. |
+| `FARNA_CONTROL_EGRESS_MEDIATED_NETWORK` | No | `farna-runner-mediated` | Name of the deployment-owned internal Docker network for mediated jobs. It is validated with the workspace-network rules; an invalid value fails closed with `egress.mediation_misconfigured`. |
+| `FARNA_CONTROL_EGRESS_MEDIATOR_URL` | No | `http://egress-mediator:3128` | Base URL (must be `http://host:port`) the job receives as `HTTP_PROXY`/`HTTPS_PROXY` for mediated egress and the host probes for mediator health. |
+| `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL` | No | unset (falls back to `FARNA_CONTROL_EGRESS_MEDIATOR_URL`) | Optional host-side base URL probed at `/health` before a mediated container is created and before an egress token is minted. Set it when the job-side mediator URL is not reachable from the control plane. |
+| `FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST` | No | `0.0.0.0` | Listen address used by the egress mediator process (`python -m farna.core.egress_mediator`). The process listens on port `3128`. The compose runner overlays run this process on the app release image for a single-host stack; a remote Docker engine needs a mediator and internal network on that engine (see `docs/operations/bundled-runner-rented-compute.md`). |
 | `FARNA_CONTROL_FRONTEND_URL` | No | `""` | Browser-facing SPA base URL for SSO post-login redirects and MCP OAuth authorize links. Set only for a split-origin deployment (SPA and API on different origins); empty falls back to `FARNA_CONTROL_PUBLIC_URL`, then `http://localhost:5173`. CORS origins are not used for post-login routing. |
 | `FARNA_CONTROL_LAN_ORIGINS` | No | `""` | Comma-separated LAN hostnames added to the loopback Host/Origin allowlist. Only consulted when the API serves the SPA itself (`FARNA_CONTROL_SERVE_SPA=1`, the native single-port path): a Host or Origin outside loopback plus this list is rejected with 403. An empty value keeps the allowlist loopback-only. Docker and Fly deployments are unaffected because nginx terminates the public Host there. These are the only spellings read; there is no legacy alias. |
 | `CORS_ORIGINS` | No | `http://localhost:5173` | Comma-separated allowed CORS origins |
@@ -674,8 +681,8 @@ Route-level rate limiting uses a Redis sliding window (ZADD + ZREMRANGEBYSCORE) 
 | `FARNA_CONTROL_KUBERNETES_NAMESPACE` | No | `modulo` | Namespace the provider creates workspace pods in. |
 | `FARNA_CONTROL_KUBERNETES_SERVICE_ACCOUNT` | No | `default` | ServiceAccount the workspace pods run under. |
 | `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` | No | `2` | Max concurrent local sandbox executions (LocalRuntimeProvider). This is the deployment-wide total: runs workers split it across `SAQ_RUNS_WORKER_COUNT` workers. With `SAQ_RUNS_WORKER_INDEX` set, each worker gets `total // count` plus one for the first `total % count` workers; with no index (identical Compose replicas share one environment) each worker gets the floor `total // count`, so replicas do not exceed the total while the total is at least the worker count. Every worker is clamped to at least 1, so a total below the worker count yields one per worker; lower `SAQ_RUNS_WORKER_COUNT` to reduce it. An invalid value at a resolution rung is skipped in favour of the next source (runtime override, environment, Settings, default 2); the admin runtime-config route rejects non-integers and values below 1. Each worker's bound is an `asyncio.Semaphore` keyed per event loop and per-worker configured limit; production workers run one event loop, so it bounds the worker process as a whole across every provider instance dispatch constructs (each dispatch builds its own provider), not one dispatch. A changed limit gets a fresh semaphore for new executions while executions already holding the old one finish under the old bound, so old and new limits can overlap briefly during a change. Queue wait is not counted against the command timeout (the timeout starts when a slot is acquired), and a queued command can be aborted (`ExecProcess.kill()`) promptly without running or consuming a slot. Every local command runs through the OS sandbox (MXC); there is no unsandboxed fallback. |
-| `FARNA_CONTROL_LOCAL_WORKSPACE_DIR` | No | `~/.farna-control/workspace` (native) / `/var/lib/farna/workspace` (Compose) | Default host workspace folder for the built-in local runner. Created idempotently by the native installers and mounted by Compose; auto-added to the organisation's runner workspace allowlist on first read. A selected workspace must be allowlisted; see `docs/operations/runner-workspace-allowlist.md`. The path resolver reads this environment variable directly (the matching `Settings.local_workspace_dir` field exists for env-contract validation). The native installers persist the resolved value into the data dir's `config.env` and the launcher exports it to the API and SAQ child processes, so a service-managed install (systemd unit / macOS LaunchAgent) uses the same folder the installer created. |
-| `FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR` | No | empty (native) / `${PWD}/local/workspace` (Compose) | Docker-daemon-visible host path of the default workspace folder when it differs from the app-visible path (containerised app). Compose sets it to the same host path the default folder is mounted from; the Docker runner bind-mounts that path while the local runner uses `FARNA_CONTROL_LOCAL_WORKSPACE_DIR`. The default allowlist entry and custom folders under the app-visible default root are translated to this host root (a custom folder outside it is refused with `workspace_host_mapping_unavailable`). Validated syntactically (mirrored by `Settings.local_workspace_host_dir` for env-contract validation; the path resolver reads the environment variable directly). |
+| `FARNA_CONTROL_LOCAL_WORKSPACE_DIR` | No | `~/.farna-control/workspace` (native) / `/var/lib/farna/workspace` (Compose) | Default host run directory for the built-in local runner. Created idempotently by the native installers and mounted by Compose; auto-added to the organisation's run directory allowlist on first read. A selected run directory must be allowlisted; see `docs/operations/runner-workspace-allowlist.md`. The path resolver reads this environment variable directly (the matching `Settings.local_workspace_dir` field exists for env-contract validation). The native installers persist the resolved value into the data dir's `config.env` and the launcher exports it to the API and SAQ child processes, so a service-managed install (systemd unit / macOS LaunchAgent) uses the same folder the installer created. |
+| `FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR` | No | empty (native) / `${PWD}/local/workspace` (Compose) | Docker-daemon-visible host path of the default run directory when it differs from the app-visible path (containerised app). Compose sets it to the same host path the default folder is mounted from; the Docker runner bind-mounts that path while the local runner uses `FARNA_CONTROL_LOCAL_WORKSPACE_DIR`. The default allowlist entry and custom folders under the app-visible default root are translated to this host root (a custom folder outside it is refused with `workspace_host_mapping_unavailable`). Validated syntactically (mirrored by `Settings.local_workspace_host_dir` for env-contract validation; the path resolver reads the environment variable directly). |
 | `E2B_SANDBOX_USD_PER_HOUR` | No | `0.13` | Hourly USD rate for an E2B sandbox, used to estimate per-run agent runtime cost from wall-clock time; default reflects the opencode template (2 vCPU / 2 GiB) rate; set to your E2B sandbox rate. |
 | `RUN_API_KEY_DEFAULT_TTL_SECONDS` | No | `900` | Per-run agent runtime API key TTL floor (min 300, max 86400) |
 | `SANDBOX_PROVISIONING_TIMEOUT_SECONDS` | No | `90` | Timeout for sandbox workspace provisioning (min 15, max 600) |
@@ -711,6 +718,8 @@ LOAD.
 | `FARNA_CONTROL_WORK_ITEM_REFS_CAP` | No | `100` | Unified cap (clamped to `[1, 100000]`) on work-item references carried through the refs pipeline: self-report normalization, the finalize merge, and node-input injection all read this one value. A caller-provenanced supply over the cap is refused at admission: HTTP 422 on the REST create-run and rerun routes, and a structured `work_item_refs_cap_exceeded` error on MCP `trigger_pipeline`. When more refs are supplied on the merge paths, drops drain lowest-provenance first (agent → derived → caller, then array position) and are counted. The legacy `reported` source is accepted on read/intake paths and normalised to `agent`. A pipeline declaring `work_item_refs_required: true` in its `run_context_defaults` refuses a delivery that supplied no refs: HTTP 422 with a `work_item_refs_required` error on the MCP and webhook paths, and a 422 with a prose detail (`This pipeline requires work_item_refs but none were supplied`) on the REST path. |
 | `FARNA_CONTROL_AGENT_MINT_BUDGET_LIMIT` | No | `500` | Maximum agent-sourced work items that may mint journey rows per organization in one rolling budget window. Read per call, so a change applies without a restart. Only consulted when the org setting `work_item_agent_minting_enabled` is on. Malformed or out-of-range values fall back to the default; the budget guard itself fails open (an error allows the mint and logs) so a cost cap never blocks run finalization. |
 | `FARNA_CONTROL_AGENT_MINT_BUDGET_WINDOW_MINUTES` | No | `60` | Length in minutes of the rolling agent-mint budget window. Read per call alongside `FARNA_CONTROL_AGENT_MINT_BUDGET_LIMIT`; malformed or out-of-range values fall back to the default. |
+| `FARNA_CONTROL_RUN_BUDGET_RESERVATION_USD` | No | `1.000000` | Estimated USD reserved atomically at run admission against the org and team daily spend limits. Read per call, quantized to 6 decimal places. Accepted values are finite decimals `>= 0`; an absent or blank value falls back silently to the default, while malformed, non-finite or negative values log a warning and fall back to the default. Admission enforces `spent + reserved + estimate <= limit + tolerance` per scope; actual run spend can still exceed the estimate and is settled at terminal state. |
+| `FARNA_CONTROL_RUN_BUDGET_OVERSHOOT_TOLERANCE_USD` | No | `0.000000` | Extra USD added to each daily spend limit for the admission check. Read per call, quantized to 6 decimal places; accepted values are finite decimals `>= 0`; an absent or blank value falls back silently to the default, while malformed, non-finite or negative values log a warning and fall back to the default. The default `0.000000` admits no overshoot; actual run spend can still exceed the reserved estimate. |
 
 ---
 
@@ -902,8 +911,8 @@ default. While off, its router is not mounted: the `/scim/v2/...` routes do not
 exist and the paths are absent from `/openapi.json`. Every shipped front door
 (this bundle's nginx, the Fly and Helm front doors, and the Caddy configuration)
 now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
-with a dedicated SCIM rate-limit zone and a 2 MB body cap (the nginx family
-answers the bare `/scim` with a relative `308` redirect to `/scim/`), but the
+with a dedicated SCIM rate-limit zone and a 2 MB body cap (both paths proxy to
+the backend and answer SCIM JSON, never a redirect or the SPA), but the
 router stays unmounted until `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is
 still not offered in a normal deployment. On the native single-port installer
 the SPA fallback also excludes the `/scim` path space (a first path segment
@@ -914,8 +923,12 @@ explicit opt-in for development and validation only. The `scim` feature flag is
 granted by the Team-tier `identity` entitlement; a plan without it answers HTTP
 `402` with the SCIM error envelope.
 
-The surface is self-hosted and single-organisation only: one shared bearer token
-targets one explicitly configured organisation, there is no multi-tenant or
+Identity providers may instead use
+[OAuth 2.0 client credentials](./scim/oauth-client-credentials.md) (not yet
+verified against a real Okta or Entra tenant).
+
+The surface is self-hosted and single-organisation only: the shared bearer token
+or an OAuth client targets one explicitly configured organisation, there is no multi-tenant or
 shared deployment, and per-tenant tokens are not built. See the DRAFT
 [SCIM operator guide](./scim/provisioning.md) and
 [conformance matrix](./scim/conformance-matrix.md) for the operator guide,
@@ -924,23 +937,39 @@ capability status and deliberate non-goals.
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_SCIM_ENABLED` | No | `false` | Mount the SCIM 2.0 router. Explicit opt-in; when false the `/scim/v2/...` routes and OpenAPI paths do not exist. |
-| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Boot-only:** an admin runtime-config override is rejected, and rotating it is an environment change plus a restart. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
+| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Hot-reloadable and durable:** an admin runtime-config override is validated against the same entropy bar, encrypted at rest and persisted in the deployment-wide `system_config` store, so it rotates the token for every process/replica within a short in-process refresh window (at most 5 seconds, single-flight, one store read per window per process) without a restart (new token accepted, old refused) and survives a restart; clearing the override reverts to the boot-time value. The persisted override participates in Fernet key rotation (`system_config`) and decrypts with `FERNET_KEY_OLD` during the rotation window. The token value is never logged or included in audit payloads. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
-| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns `429` with `Retry-After` and the SCIM error envelope. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket per presented bearer credential: a static bearer token is keyed by a hash of the credential (never the raw value), an OAuth access token by its client id and secret generation (another token for the same secret shares the bucket; a rotation starts a new generation's bucket, and older generations share one `:stale` bucket). A request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns `429` with `Retry-After` and the SCIM error envelope. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window, in seconds, for the request ceiling. |
 | `FARNA_CONTROL_SCIM_AUTH_MAX_FAILURES` | No | `10` | Failed authentications per identity within the failure window before a lockout starts. The identity is the presented token and the source IP, tracked separately. A global ceiling (see below) also applies across every identity. |
 | `FARNA_CONTROL_SCIM_AUTH_FAILURE_WINDOW_SECONDS` | No | `60` | Window over which failures are counted for the lockout. |
 
 ### Rotating the SCIM token
 
-The SCIM bearer is boot-only secret material, not a hot-reloadable setting. It
-is read from the process environment at start and never from the runtime-config
-store, so an override set through the admin UI has no effect and is rejected
-with a `boot-only` reason. To rotate it — for example after a leak — set the new
-`FARNA_CONTROL_SCIM_TOKEN` in the environment and restart every process. A
-restart deliberately cannot resurrect the previous value: there is no in-memory
-override to lose and no fallback to the boot-time value.
+The SCIM bearer is hot-reloadable, durable secret material. It is seeded from
+the process environment and a runtime-config override set through the admin API
+or UI is validated against the same strength bar as startup, encrypted with the
+instance Fernet key and persisted in the deployment-wide `system_config` store.
+Each API process refreshes that stored override through a bounded in-process
+cache: at most one store read per 5-second refresh window per process
+(single-flight, shared by concurrent callers), attempted only for a
+bearer-bearing SCIM API request (`/scim/v2/...`). A rotation is therefore
+adopted within at most 5 seconds without a restart across processes and replicas,
+and survives a restart; the new token is accepted and the previous token is
+refused. Missing-bearer 401s, locked-out or throttled requests and the bare
+`/scim` / `/scim/` paths never drive a store transaction per request. If the
+store cannot be read the request fails closed with the SCIM `503` envelope only
+after the SCIM failed-auth lockout and request ceiling have been enforced, so
+throttling still applies during a store outage. The stored override is
+re-encrypted by Fernet key rotation (the `system_config` rotation step), and
+reads fall back to `FERNET_KEY_OLD` during the rotation window. The admin route
+never echoes a rejected candidate secret. To rotate it — for example after a
+leak — set a strong `FARNA_CONTROL_SCIM_TOKEN` override (and update the
+environment value for a permanent change); clearing the override deletes the
+persisted value and reverts to the boot-time token, so a rotated-away token is
+only permanently retired once the environment no longer holds it. The token
+value is never logged or written into an audit payload.
 
 The value must be at least 32 characters and pass a basic entropy check (not a
 single repeated character, a short repeated block, or a long sequential run).
@@ -955,9 +984,13 @@ variable; the token itself is never logged.
 as an unthrottled online guessing oracle. The SCIM surface now has its own
 bucket:
 
-- a request ceiling keyed by the presented token (a hash of the credential, so
-  the raw token never appears in a cache key or log). A request with no bearer
-  credential is keyed by its source IP instead. The ceiling is **not** also
+- a request ceiling keyed by the presented bearer credential: a static bearer
+  token by a hash of the credential (so the raw token never appears in a cache
+  key or log), an OAuth access token by its client id and secret generation
+  (so minting another token for the same secret shares the bucket, a rotation
+  starts a new generation's bucket, and older generations share one `:stale`
+  bucket). A request with no bearer credential is keyed by its source IP
+  instead. The ceiling is **not** also
   keyed by source IP when a token is presented: behind the shipped nginx / Helm
   frontend every client collapses to the proxy IP, and a shared IP bucket would
   let one caller exhaust the valid identity provider's budget;
@@ -1011,7 +1044,15 @@ unsupported.
 Authentication and plan gates are SCIM errors: missing or invalid token `401`;
 `FARNA_CONTROL_SCIM_TOKEN` unset `501`; missing or malformed
 `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` `500`; a plan without the `scim` feature
-`402`.
+`402`. Every authenticated SCIM response with status `400` or above is audited
+with the request's `request_id` (also returned as `X-Request-ID`), including an
+authenticated `429` from the SCIM request ceiling: an existing resource-specific
+event is reused, otherwise one `scim_request_rejected` event records the status
+for an unknown path, wrong method, malformed body or refusal with no resource
+target. Requests refused before authentication succeeds (missing or invalid
+bearer, invalid-token lockout, or a fail-closed `503` when the configuration
+store cannot be read) have no authenticated organisation and are not audited by
+this path.
 
 ### SCIM lifecycle, `externalId` and supported attributes
 
@@ -1055,8 +1096,11 @@ case-insensitive on writes (RFC 7643 section 2.1): create, replace and PATCH
 accept mixed-case attribute keys — including nested `name` and `emails` entry
 keys, extension objects and their attributes, and `members` entry keys — and
 persist and render canonical attribute-name case while attribute values keep
-their supplied case. Pagination uses 1-based `startIndex` and `count` bounded 1
-to 100 (default 20), with exact `totalResults`.
+their supplied case. Pagination uses 1-based `startIndex` (values below 1 are
+normalized to 1) and `count` clamped to 0 through 100 (default 20; zero or
+negative returns an empty page), with exact `totalResults`. Supplying `sortBy`
+or `sortOrder` is rejected `400 invalidValue`; `If-Match` or `If-None-Match` is
+rejected `412`.
 
 Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
 `middleName`, `familyName`), `displayName`, `active`, `emails` (`value`, `type`,
@@ -1068,14 +1112,17 @@ a manager value is stored, and a resolved `displayName` only when the manager is
 an organisation member with a display name of its own (not merely the userName
 fallback); `manager.$ref` is also accepted on write).
 Group attributes: `displayName`, `members` (`value`, `$ref`, `type`),
-`externalId` and `meta`. Group member references must be live human users in the
-target organisation (never break-glass or service accounts); a new team
-membership is created with the role `viewer`.
+`externalId` and `meta`. A group's `meta.lastModified` advances when its
+`displayName` changes and when a member is added or removed. Group member
+references must be live human users in the target organisation (never
+break-glass or service accounts); a new team membership is created with the role
+`viewer`.
 
 ### SCIM non-goals and supported-subset boundary
 
 Not supported and advertised as such in `ServiceProviderConfig`: bulk
-(`/Bulk`), sorting, ETag and conditional requests (`If-Match`/`If-None-Match`,
+(`/Bulk`), sorting (supplied sorting parameters return `400 invalidValue`), ETag
+and conditional requests (`If-Match`/`If-None-Match` return `412`, no
 `meta.version`), `/Me`, `POST /.search`, password change, and per-tenant tokens.
 
 The four supported-subset gaps previously recorded for SCIM are closed:

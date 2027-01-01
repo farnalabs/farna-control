@@ -15,10 +15,11 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+import farna.core.library_service.onboarding_find_fix as onboarding_find_fix
 from farna.core.continuous_improvement import content as continuous_improvement
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
-from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
+from farna.core.library_service.primitive_types import BUILTIN_TRUST_SOURCE, ENTRY_PRIMITIVE_TYPES
 from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -33,12 +34,14 @@ _SEED_CODE_REVIEW = "code-review"
 _SEED_COMMENT_GENERATOR = "comment-generator"
 _SEED_COUNCIL_MEDIATOR = "council-mediator"
 _SEED_DECISION_AGENT = "decision-agent"
+_SEED_FIXER = "fixer"
 _SEED_FIXER_BASE = "fixer-base"
 _SEED_HARNESS_GUIDANCE = "harness-guidance"
 _SEED_HARNESS_LAUNCH_COMMAND = "opencode run --model {{ model }}"
 _SEED_HARNESS_OPENCODEV1 = "harness:opencodev1"
 _SEED_HARNESS_ROLE = "harness-role"
 _SEED_HITL_GATE = "hitl-gate"
+_SEED_IMPLEMENTER = "implementer"
 _SEED_IMPLEMENTER_BASE = "implementer-base"
 _SEED_ISSUE_TRIAGE_AGENT = "issue-triage-agent"
 _SEED_LICENSE_CHECKER_AGENT = "license-checker-agent"
@@ -53,6 +56,7 @@ _SEED_RELEASE_NOTES = "release-notes"
 _SEED_RELEASE_NOTES_AGENT = "release-notes-agent"
 _SEED_RELEASE_NOTES_WRITER = "release-notes-writer"
 _SEED_REMEDIATION_AGENT = "remediation-agent"
+_SEED_REVIEWER = "reviewer"
 _SEED_REVIEWER_BASE = "reviewer-base"
 _SEED_RUNBOOK_MATCHER = "runbook-matcher"
 _SEED_SEVERITY_CLASSIFIER = "severity-classifier"
@@ -65,14 +69,6 @@ BUILTIN_ORG_ID: uuid.UUID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 _EPOCH = datetime(2024, 1, 1, tzinfo=UTC)
-
-# Provenance the built-in collection bundles carry in ``content_json``'s nested
-# ``trust_header.source``. This value is deliberately FROZEN: it is an
-# operator-editable provenance marker inside a content blob, no product reader
-# consumes it (the authoritative identity is the ``source`` column, which says
-# ``farna_control``), and rewriting stored customer content buys nothing.
-# See the persisted-value migration plan (decision 1: keep).
-BUILTIN_TRUST_SOURCE = "modulo"
 
 
 # Repeated seed/label values (S1192). Pure aliases — the strings are part of
@@ -389,6 +385,13 @@ _VUE_TYPESCRIPT_STACK_PRESET_BODY = (
     "- A successful build or dev server does not prove type-checking or tests pass; run the project's own type-check and test commands.\n"
     "- Follow the component, styling and text conventions found in the existing code and configuration rather than assuming a framework version or file layout.\n"
 )
+_GENERIC_DISCOVERY_GUIDANCE_SLUG = "generic-check-discovery-guidance"
+_GENERIC_DISCOVERY_GUIDANCE_BODY = (
+    "Repository discovery guidance:\n"
+    "- Before running or recommending a check, inspect the repository's own configuration, package scripts, CI workflows and documentation for its test, lint, type-check and format commands and conventions, and use the commands it defines.\n"
+    "- Use the repository's configured toolchain, package manager and pinned versions; a different interpreter or tool version measures a different result.\n"
+    "- When the repository defines no check commands, choose the commands its language and tooling imply instead of assuming a framework.\n"
+)
 _MIGRATION_SAFETY_GUIDANCE_BODY = (
     "Migration safety guidance (read when touching migrations):\n"
     "- Keep a schema change compatible with the code running before and after it, because a rolling deploy runs both versions during the transition.\n"
@@ -423,6 +426,14 @@ def _vue_typescript_stack_preset() -> dict[str, Any]:
         "vue-typescript-stack-preset",
         "TypeScript and Vue Stack Preset",
         _VUE_TYPESCRIPT_STACK_PRESET_BODY,
+    )
+
+
+def _generic_discovery_guidance() -> dict[str, Any]:
+    return _guidance_snippet(
+        _GENERIC_DISCOVERY_GUIDANCE_SLUG,
+        "Generic Check Discovery Guidance",
+        _GENERIC_DISCOVERY_GUIDANCE_BODY,
     )
 
 
@@ -931,6 +942,91 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             snippets=[_vue_typescript_stack_preset()],
         ),
         tags=["agent", "harness", "specialization", "vue", "typescript", "fixer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BB",
+        primitive_type="agent",
+        name="Implementer",
+        slug=_SEED_IMPLEMENTER,
+        description=(
+            "Stack-independent generic default executable Implementer for any repository. Extends implementer-base v1 and adds only "
+            "discover-first guidance to inspect the repository's own project configuration, package scripts, CI and docs "
+            "for its real check commands and conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_IMPLEMENTER,
+            base_slug=_SEED_IMPLEMENTER_BASE,
+            prompt_template="You are the Implementer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "implementer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BC",
+        primitive_type="agent",
+        name="Reviewer",
+        slug=_SEED_REVIEWER,
+        description=(
+            "Stack-independent generic default executable Reviewer for any repository. Extends reviewer-base v1, keeps the inherited "
+            "read-only permissions and reviewer verdict contract, and adds only discover-first guidance to inspect the "
+            "repository's own project configuration, package scripts, CI and docs for its real check commands and "
+            "conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_REVIEWER,
+            base_slug=_SEED_REVIEWER_BASE,
+            prompt_template="You are the Reviewer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "deny",
+                "edit": "deny",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "deny",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "reviewer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BD",
+        primitive_type="agent",
+        name="Fixer",
+        slug=_SEED_FIXER,
+        description=(
+            "Stack-independent generic default executable Fixer for any repository. Extends fixer-base v1 and adds only discover-first "
+            "guidance to inspect the repository's own project configuration, package scripts, CI and docs for its real "
+            "check commands and conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_FIXER,
+            base_slug=_SEED_FIXER_BASE,
+            prompt_template="You are the Fixer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "fixer"],
     ),
     # -----------------------------------------------------------------------
     # Simplest Workflow primitives (agent + workflow)
@@ -2880,6 +2976,49 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
             },
             tags=["library_collection", "bug-hunter", "bugs", "continuous-improvement"],
+        ),
+    ]
+)
+
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000110",
+            primitive_type="schema",
+            name="Onboarding Find and Fix Result",
+            slug=onboarding_find_fix.SCHEMA_SLUG,
+            description=("Output schema for the Find and Fix a Bug onboarding job: a structured outcome that separates observed facts, agent claims and evidence, including a no-confident-bug outcome."),
+            content_json={
+                "definition_json": onboarding_find_fix.FIND_FIX_RESULT_SCHEMA,
+                "abstract_name": "onboarding_find_fix_result",
+                "latest_version": "1.0",
+            },
+            tags=["schema", "find-and-fix", "onboarding", "bug"],
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000111",
+            primitive_type="pipeline_template",
+            name=onboarding_find_fix.FIND_FIX_PIPELINE["name"],
+            slug=onboarding_find_fix.PIPELINE_SLUG,
+            description=onboarding_find_fix.FIND_FIX_PIPELINE["description"],
+            content_json=onboarding_find_fix.FIND_FIX_PIPELINE,
+            tags=list(onboarding_find_fix.FIND_FIX_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000112",
+            primitive_type="library_collection",
+            name=onboarding_find_fix.COLLECTION_NAME,
+            slug=onboarding_find_fix.COLLECTION_SLUG,
+            description=onboarding_find_fix.FIND_FIX_COLLECTION["description"],
+            content_json={
+                **onboarding_find_fix.FIND_FIX_COLLECTION,
+                "prerequisites": [
+                    {"kind": "connector", "label": "A forge token with repository read and branch/PR write, or a local host workspace"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner for the inspect, test and fix steps"},
+                ],
+            },
+            tags=list(onboarding_find_fix.FIND_FIX_COLLECTION["tags"]),
         ),
     ]
 )

@@ -86,6 +86,10 @@ const SLICE = [
   // card left at padding="none" puts its heading flush against the card edge.
   // Local mocks, three cheap deterministic tests (~15s).
   'tests/e2e/admin-cost-controls.spec.ts',
+  // FAR-3683: runs list legibility at 24 seeded runs (grouping, summary,
+  // filters, and 390px no-horizontal-overflow). Local mocks, four cheap
+  // deterministic tests.
+  'tests/e2e/runs-list-legibility.spec.ts',
 ]
 
 /**

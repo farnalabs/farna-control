@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 const getMock = vi.hoisted(() => vi.fn())
@@ -10,6 +10,11 @@ vi.mock('@/lib/api/client', () => ({
 
 import SourceForgeTargetPicker from '../../components/onboarding/SourceForgeTargetPicker.vue'
 import AppSelect from '../../components/shared/AppSelect.vue'
+
+// Every test mounts the picker and may start repository, branch or pull-request
+// reads; tear wrappers down after each test so pending requests cannot settle
+// into a later spec in the same worker.
+enableAutoUnmount(afterEach)
 
 const CONNECTOR_ID = 'conn-1'
 
@@ -262,6 +267,160 @@ describe('SourceForgeTargetPicker', () => {
     expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
       { owner: 'octo', repository: 'repo', ref: 'develop', pullRequestNumber: null },
     ])
+  })
+
+  it('loads pull requests when the goal switches to review with a repository already selected', async () => {
+    standardApi()
+    const wrapper = mountPicker()
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    expect(getMock.mock.calls.some(call => String(call[0]).endsWith('/pull-requests'))).toBe(false)
+
+    await wrapper.setProps({ goal: 'review_pr' })
+    await settle()
+
+    expect(getMock).toHaveBeenCalledWith(
+      '/api/v1/connectors/{connector_id}/code-source/pull-requests',
+      { params: { path: { connector_id: CONNECTOR_ID }, query: { repository: 'repo', limit: 100, owner: 'octo' } } },
+    )
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(true)
+    selectComponent(wrapper, 'first-run-wizard-source-pull-request').vm.$emit('update:modelValue', '7')
+    await settle()
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: '7' },
+    ])
+  })
+
+  it('clears pull request state when the goal stops using pull requests and reloads when it returns', async () => {
+    standardApi()
+    const wrapper = mountPicker({ goal: 'review_pr' })
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-pull-request').vm.$emit('update:modelValue', '7')
+    await settle()
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: '7' },
+    ])
+
+    await wrapper.setProps({ goal: 'find_bug' })
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(false)
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: null },
+    ])
+
+    const callsBefore = getMock.mock.calls.filter(call => String(call[0]).endsWith('/pull-requests')).length
+    await wrapper.setProps({ goal: 'review_pr' })
+    await settle()
+    expect(getMock.mock.calls.filter(call => String(call[0]).endsWith('/pull-requests')).length).toBe(callsBefore + 1)
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([null])
+  })
+
+  it('does not request pull requests when the goal switches to review before a repository is selected', async () => {
+    standardApi()
+    const wrapper = mountPicker()
+    await settle()
+
+    await wrapper.setProps({ goal: 'review_pr' })
+    await settle()
+
+    expect(getMock.mock.calls.some(call => String(call[0]).endsWith('/pull-requests'))).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(false)
+  })
+
+  it('does not fetch pull requests when the goal switches to review in manual mode', async () => {
+    standardApi()
+    const wrapper = mountPicker()
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
+    await nextTick()
+    expect(getMock.mock.calls.some(call => String(call[0]).endsWith('/pull-requests'))).toBe(false)
+
+    await wrapper.setProps({ goal: 'review_pr' })
+    await settle()
+
+    expect(getMock.mock.calls.some(call => String(call[0]).endsWith('/pull-requests'))).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-manual-pr"]').exists()).toBe(true)
+  })
+
+  it('loads pull requests when returning to pick mode after switching to review in manual mode', async () => {
+    standardApi()
+    const wrapper = mountPicker()
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
+    await nextTick()
+    await wrapper.setProps({ goal: 'review_pr' })
+    await settle()
+    expect(getMock.mock.calls.some(call => String(call[0]).endsWith('/pull-requests'))).toBe(false)
+
+    await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
+    await settle()
+
+    expect(getMock.mock.calls.filter(call => String(call[0]).endsWith('/pull-requests')).length).toBe(1)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(true)
+  })
+
+  it('does not reload pull requests when returning to pick mode after they already loaded', async () => {
+    standardApi()
+    const wrapper = mountPicker({ goal: 'review_pr' })
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-pull-request').vm.$emit('update:modelValue', '7')
+    await settle()
+    expect(getMock.mock.calls.filter(call => String(call[0]).endsWith('/pull-requests')).length).toBe(1)
+
+    await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
+    await settle()
+
+    expect(getMock.mock.calls.filter(call => String(call[0]).endsWith('/pull-requests')).length).toBe(1)
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: '7' },
+    ])
+  })
+
+  it('does not start a second pull-request load when returning to pick mode while one is pending', async () => {
+    const prPending = deferred<ReturnType<typeof listResponse>>()
+    getMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/repositories')) return listResponse('github', [repoItem()])
+      if (url.endsWith('/branches')) return listResponse('github', [{ name: 'develop', commit_sha: 'a' }])
+      if (url.endsWith('/pull-requests')) return prPending.promise
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    const wrapper = mountPicker({ goal: 'review_pr' })
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
+    await settle()
+
+    expect(getMock.mock.calls.filter(call => String(call[0]).endsWith('/pull-requests')).length).toBe(1)
+    prPending.resolve(listResponse('github', [{ number: 7, title: 'Fix bug', target_branch: 'main' }]))
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(true)
+  })
+
+  it('does not fetch pull requests when returning to pick mode with no selected repository', async () => {
+    standardApi()
+    const wrapper = mountPicker({ goal: 'review_pr' })
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
+    await settle()
+
+    expect(getMock.mock.calls.some(call => String(call[0]).endsWith('/pull-requests'))).toBe(false)
   })
 
   it('lists open pull requests for Review a PR and uses the PR target branch as ref', async () => {

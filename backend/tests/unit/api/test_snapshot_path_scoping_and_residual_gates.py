@@ -119,6 +119,7 @@ def _make_pipeline() -> MagicMock:
     p.owner_team_id = _TEAM_ID
     p.folder_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}

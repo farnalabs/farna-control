@@ -364,6 +364,7 @@ async def test_workflow_import_secret_use_denies_and_export_strips_secret_refere
     monkeypatch.setattr(wix, "get_existing_agent_names", AsyncMock(return_value=set()))
     monkeypatch.setattr(wix, "get_existing_pipeline_names", AsyncMock(return_value=set()))
     monkeypatch.setattr(wix, "validate_node_environment_profile_bindings", AsyncMock(return_value=None))
+    monkeypatch.setattr("farna.db.crud.workspace.ensure_default_workspace", AsyncMock(return_value=MagicMock(id=uuid.uuid4())))
     recorded = AsyncMock(return_value=None)
     monkeypatch.setattr(wix, "record_graph_secret_ref_stamps", recorded)
 

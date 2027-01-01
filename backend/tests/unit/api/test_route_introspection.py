@@ -157,6 +157,8 @@ EXEMPT: dict[tuple[str, str], str] = {
     # Stripe: Stripe-Signature (HMAC-SHA256 of the raw body with the webhook
     # secret) is the authorization (exempt channel, mirrors the trigger webhook).
     ("POST", "/api/v1/webhooks/stripe"): "Stripe-Signature HMAC channel",
+    # FAR-3657: the client id and secret in the request ARE the authentication.
+    ("POST", "/scim/oauth/token"): "client-credential grant: the presented client secret is the authorization",
     (
         "POST",
         "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}",

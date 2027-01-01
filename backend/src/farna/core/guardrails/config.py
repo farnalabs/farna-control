@@ -50,7 +50,9 @@ from farna.core.guardrails import (
     FieldRedactionMode,
     GuardrailAction,
     GuardrailConfigError,
+    GuardrailLoopSelector,
     _resolve_detection,
+    loop_selector_error,
     resolve_guardrail_cap,
     resolve_guardrail_timeout,
 )
@@ -126,9 +128,10 @@ class AutonomyPolicy(BaseModel):
     Lives in the PR-gated guardrail config-as-code set (propose -> diff -> apply,
     hashed, snapshot-pinned). The windows, thresholds, sample minimums,
     cooldown and hysteresis count the evaluator reads. ``cooldown_days`` and
-    ``hysteresis_clean_gates`` are recorded in the evidence snapshot and are
-    enforced by the later S3/S4 slices; S2 is shadow-mode only and changes no
-    autonomy state.
+    ``hysteresis_clean_gates`` are recorded in the evidence snapshot (cooldown
+    enforcement belongs to the later S4 slice). With the ``autonomy_gating``
+    flag on the evaluator enforces automatic demotion (S3); with the flag off
+    evaluation is shadow-mode only and changes no autonomy state.
     """
 
     rolling_window_days: int = Field(default=30, ge=1)
@@ -154,8 +157,10 @@ class GuardrailConfigItem(BaseModel):
     redaction: list[RedactionRule] = Field(default_factory=list)
     required_capabilities: list[str] = Field(default_factory=list)
     # FAR-209 Track B: where the guardrail intercepts. ``input`` = run-creation
-    # ingestion edge (T1 default); ``output`` = post-node chain-end seam.
-    interception_point: Literal["input", "output"] = "input"
+    # ingestion edge (T1 default); ``output`` = post-node chain-end seam;
+    # ``loop`` = the agent-loop action-descriptor seam.
+    interception_point: Literal["input", "output", "loop"] = "input"
+    selector: GuardrailLoopSelector | None = None
 
 
 class GuardrailConfigSet(BaseModel):
@@ -371,6 +376,8 @@ def _validate_config_item(item: GuardrailConfigItem) -> None:
             raise GuardrailConfigError(f"Guardrail {item.id!r} regex detection requires non-empty 'pattern' and 'field' (got pattern={item.detection.pattern!r}, field={item.detection.field!r}).")
     elif not isinstance(item.detection.schema_data, dict):
         raise GuardrailConfigError(f"Guardrail {item.id!r} json_schema detection requires a 'schema' dict (got {item.detection.schema_data!r}).")
+    if item.selector is not None and item.interception_point != "loop":
+        raise GuardrailConfigError(f"Guardrail {item.id!r} declares a selector but interception_point is {item.interception_point!r}; selectors require interception_point='loop'.")
     for rule in item.redaction:
         if not rule.path.strip():
             raise GuardrailConfigError(f"Guardrail {item.id!r} has an empty redaction path.")
@@ -535,6 +542,10 @@ def _describe_item_delta(old_item: GuardrailConfigItem, new_item: GuardrailConfi
         parts.append("redaction changed")
     if old_item.required_capabilities != new_item.required_capabilities:
         parts.append("required_capabilities changed")
+    if old_item.interception_point != new_item.interception_point:
+        parts.append(f"interception_point {old_item.interception_point}->{new_item.interception_point}")
+    if old_item.selector != new_item.selector:
+        parts.append("selector changed")
     return ", ".join(parts) or "configuration changed"
 
 
@@ -580,6 +591,8 @@ def to_check_config(
         config["type"] = "regex"
         config["pattern"] = item.detection.pattern
         config["field"] = item.detection.field
+    if item.selector is not None:
+        config["selector"] = item.selector.model_dump(exclude_none=True)
     return config
 
 
@@ -617,6 +630,11 @@ def config_item_from_engine_definition(engine_def: CheckDefinition) -> Guardrail
         raise GuardrailConfigError(f"Guardrail {engine_def.name!r} must use regex or json_schema detection (got config {config!r})")
     detection = GuardrailDetection(type="json_schema", schema=effective_config.get("schema")) if detection_type == str(CheckType.JSON_SCHEMA) else GuardrailDetection(type="regex", pattern=effective_config.get("pattern"), field=effective_config.get("field"))
     redaction = [RedactionRule(path=str(raw.get("path") or ""), mode=raw.get("mode", "transform")) for raw in config.get("redaction") or [] if isinstance(raw, dict)]
+    selector_raw = config.get("selector")
+    if selector_raw is not None:
+        selector_error = loop_selector_error(selector_raw)
+        if selector_error is not None:
+            raise GuardrailConfigError(f"Guardrail {engine_def.name!r} has a malformed selector: {selector_error}")
     try:
         return GuardrailConfigItem(
             id=engine_def.name,
@@ -629,6 +647,7 @@ def config_item_from_engine_definition(engine_def: CheckDefinition) -> Guardrail
             # Literal — a malformed interception_point must never silently
             # rebuild as "input" and hide the drift from the rebuild hash.
             interception_point=config.get("interception_point", "input"),
+            selector=GuardrailLoopSelector.model_validate(selector_raw) if selector_raw is not None else None,
         )
     except pydantic.ValidationError as exc:
         # The shipped T1 engine allows org-level guardrail names the config id

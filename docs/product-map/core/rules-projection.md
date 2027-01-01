@@ -22,7 +22,7 @@ depends-on:
 status: covered
 ---
 
-# Workspace Rules Projection Port
+# Instance Rules Projection Port
 
 The rules-projection port compiles bootstrapper-style rule sources (the
 `.farna/resources/rules` and `.farna/resources/guidance` frontmatter layout)
@@ -68,10 +68,10 @@ isolation fields and egress policy) unchanged.
 
 ## Known Gaps
 
-- The Workspace rules surface (RULES-01 read-only compiled artefact and source, RULES-02 drift display, RULES-03 interface provenance labels) ships in feat-core-workspace-rules; production mint records the compiled artefact digest in the run binding snapshot rules_projection slot. The Beta binding uses synthetic reference fixtures only; no live parity is claimed for this low-risk port. The TypeScript stack projection fixture and its single-seam swap cell are v1 acceptance and are not claimed here.
+- The Instance rules surface (RULES-01 read-only compiled artefact and source, RULES-02 drift display, RULES-03 interface provenance labels) ships in feat-core-workspace-rules; production mint records the compiled artefact digest in the run binding snapshot rules_projection slot. The Beta binding uses synthetic reference fixtures only; no live parity is claimed for this low-risk port. The TypeScript stack projection fixture and its single-seam swap cell are v1 acceptance and are not claimed here.
 
 ## QA History
 
 - 2026-12-22: Added the closed rules-projection capability port, the named Beta `python-workspace-rules` binding for the Python stack, synthetic reference conformance fixtures with replay and drift negative controls, the four named drift states, credential exclusion across rule source and compiled artefacts, detection-only reported projection output, sandbox floor property inspection and the version-manifest binding and capability proof.
 - 2026-12-23: Hardened credential exclusion to normalise escaped, percent-encoded and HTML-entity credential forms in rule bodies, paths and error text, and to refuse plain-letter secret values under plural sensitive-key assignments in inline, comment-separated block and flow-collection forms while keeping benign plural prose, collections, identifiers and placeholders projectable.
-- 2026-12-24: Referenced the shipped Workspace rules surface (feat-core-workspace-rules) and the run-snapshot compiled artefact digest; the Beta scope and conformance fixtures are unchanged.
+- 2026-12-24: Referenced the shipped Instance rules surface (feat-core-workspace-rules) and the run-snapshot compiled artefact digest; the Beta scope and conformance fixtures are unchanged.

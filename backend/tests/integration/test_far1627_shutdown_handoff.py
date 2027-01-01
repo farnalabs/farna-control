@@ -102,6 +102,12 @@ async def _seed_env(db_engine: AsyncEngine) -> _Env:
                 "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
                 "default_autonomy_level, visibility, lost_run_policy, lost_run_requeue_limit) "
                 "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', 'requeue', 5)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, workspace_id"
+                    ") VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', test_default_"
+                    "workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),

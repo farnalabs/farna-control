@@ -4,7 +4,10 @@ prd: N/A
 adr: []
 code:
   - backend/src/farna/api/routes/onboarding.py
+  - backend/src/farna/core/onboarding_jobs/preflight.py
+  - backend/src/farna/binding_snapshot/onboarding_snapshot.py
   - frontend/src/components/onboarding/OnboardingModelStep.vue
+  - frontend/src/components/onboarding/RunnerSelectionStep.vue
   - frontend/src/components/onboarding/OnboardingOutcomeResult.vue
   - frontend/src/components/onboarding/OnboardingNextSteps.vue
   - frontend/src/components/onboarding/OnboardingChangeFacts.vue
@@ -13,6 +16,9 @@ code:
 unit-tests:
   - backend/tests/unit/api/test_onboarding.py
   - backend/tests/unit/api/test_onboarding_first_run.py
+  - backend/tests/unit/api/test_onboarding_run_dispatch.py
+  - backend/tests/unit/core/onboarding_jobs/test_runner_preflight.py
+  - backend/tests/unit/core/binding_snapshot/test_onboarding_run_snapshot.py
   - backend/tests/unit/api/test_model_backend_health_check_classification.py
   - backend/tests/unit/api/test_library_onboarding_pipeline.py
   - backend/tests/unit/api/test_library_endpoint.py
@@ -25,6 +31,7 @@ unit-tests:
   - frontend/src/__tests__/components/OnboardingNextSteps.spec.ts
   - frontend/src/__tests__/components/onboardingOutcome.spec.ts
   - frontend/src/__tests__/useFirstRun.spec.ts
+  - frontend/src/__tests__/components/RunnerSelectionStep.spec.ts
 bdd:
   - backend/tests/bdd/features/onboarding/sdlc_onboarding.feature
 depends-on:
@@ -104,6 +111,108 @@ contract: `POST /api/v1/onboarding/seed-examples` and
       outside the wizard contract) creates a starter pipeline for the org and
       returns its id and name
       <!-- behaviour: onboarding-10 | tests: backend/tests/unit/api/test_onboarding.py::test_create_starter_pipeline -->
+
+## Onboarding runner step, preflight and immutable run snapshot (FAR-3568)
+
+`RunnerSelectionStep.vue` is the live runner step in `FirstRunWizardActionScreen`.
+It reads the organisation's active org-visible environment profiles
+(`GET /api/v1/environment-profiles`), reuses the first active profile or lets the
+operator select another, and calls `POST /api/v1/onboarding/runner-preflight`
+with the selected profile, the step's job, optional required capabilities, the
+selected model backend id and optional source ref/SHA. The job's required runner
+capability tokens and credential scopes are derived server-side from its
+`JobKind` contract, so the selected job is enforced even when the caller sends no
+required capabilities or credential scopes.
+
+The preflight is implemented in `backend/src/farna/core/onboarding_jobs/preflight.py`
+and reuses the existing workspace/runner contracts (`workspace_selection`,
+`workspace_allowlist`, `configured_runner_providers`, `docker_engine_configured`,
+`local_runner_status`, `execution_environment_capabilities`). It never falls back
+to another profile or path and returns typed, path-free refusals (including the
+dispatch-time Docker host-mapping and runner-user access checks):
+`runner_profile_unavailable`, `unsupported_provider`, `runner_unavailable`,
+`capability_not_approved`, `workspace_selection_unsupported`,
+`workspace_path_not_allowed`, `workspace_folder_id_invalid`,
+`workspace_host_mapping_invalid`, `workspace_host_mapping_mismatch`,
+`workspace_host_mapping_unavailable`, `workspace_folder_not_allowlisted`,
+`workspace_folder_unavailable`, `workspace_read_only_unsupported`,
+`workspace_folder_not_accessible_to_runner`, `workspace_allowlist_unavailable`,
+`model_unavailable`. Refusals are audited as
+`onboarding_runner_preflight_refused` carrying only the job and error code (no
+secrets, no host paths). Refusals that carry missing required capabilities or
+credential scopes populate `missing_capabilities`. A ready answer renders the
+"Ready to run" summary with the caller-supplied source ref/SHA rendered as
+unverified (shape-checked, marked `supplied_unverified` rather than observed,
+or "Not selected yet"), model identity/status, runner and workspace name/mode,
+and the side-effect warning: a run creates a branch and can open a pull
+request, and never merges. The step does not block the existing in-process
+first run.
+
+`POST /api/v1/runs` accepts an optional `Idempotency-Key` header and optional
+`source` contract (`provider`, `repository`, `ref`, `commit_sha`). The key is
+stored on the run's frozen pipeline snapshot `config_json` together with a
+request fingerprint over the pipeline id, canonical `input_payload`, source
+contract and work-item refs (never in `input_payload` or the agent input
+context). A retry or double submit with the same key and the same fingerprint
+converges to the same run and the same pipeline snapshot: the route takes a
+transaction-scoped advisory lock scoped to the organisation and calling account
+and returns the existing run. Reusing the key for a different pipeline,
+`input_payload`, source contract or work-item refs is refused with 409
+`idempotency_key_conflict`, audited as `onboarding_run_dispatch_refused` with
+only the error code and bound to the run-triggered audit reason. The source
+contract travels engine-side on the request session and is never read from
+caller-controlled `input_payload`. Keyed creation and replay emit
+`onboarding_run_dispatched` with only run id, pipeline id and the replayed flag;
+a replay does not dispatch the run again.
+The frontend `useFirstRun` keeps one key per attempt and clears it after a
+terminal run so a deliberate re-run is a new run.
+
+At run mint the immutable run contract snapshot is captured inside the existing
+run binding snapshot's `execution_environment` slot
+(`binding_config.onboarding_run_snapshot`) by
+`backend/src/farna/binding_snapshot/onboarding_snapshot.py`: caller-supplied
+source ref/SHA (shape-checked, marked `state: "supplied"` with `verified: false`
+and never verified against the repository; unresolved when absent or malformed),
+environment profile and runtime adapter digests, model backend identities with
+identity digests, workflow snapshot version/pipeline/snapshot ids and connector
+references. Unresolvable values are marked `state: "unresolved"` with a reason;
+a `snapshot_digest` seals the content and the row inherits the run binding
+snapshot's update-blocking immutability.
+
+## Find a bug starter bundle (FAR-3562)
+
+The versioned **Find and Fix a Bug** library collection (`onboarding-find-fix`
+in `backend/src/farna/core/library_service/onboarding_find_fix.py`) is the
+starter workflow for the "Find a bug" goal; wiring the onboarding "Find a bug"
+card to it is tracked separately (FAR-3588). It carries a result schema, an
+inline agent proposal output schema, a sandbox-agent pipeline template carrying
+the `find-and-fix` onboarding policy and the collection entry with connector,
+model-backend and sandbox-runner prerequisites. The job
+(`backend/src/farna/core/onboarding_jobs/find_and_fix.py`) inspects the
+selected forge repository or local host workspace, optionally focused by a bug
+description, writes a failing test before the fix, implements the fix and
+re-runs the test and checks. It leaves a reviewable change on a dedicated
+branch, opens a pull request only when the selected forge capability and write
+credentials permit, and otherwise reports the local branch and worktree path.
+It never writes the default branch, merges, force-pushes or deletes user work.
+A bounded time and cost budget applies; a no-confident-bug outcome is valid
+with evidence; observed facts stay separate from agent claims; repository and
+focus text is untrusted data; retries are idempotent for recorded run,
+branch/push and PR operations. A run of the installed pipeline whose snapshot
+carries the `find-and-fix` onboarding policy is dispatched by
+`PipelineExecutor` into `execute_find_and_fix_job` through
+`backend/src/farna/core/onboarding_jobs/find_and_fix_runtime.py`, with the
+runtime refusing a workspace outside the organisation allowlist. A local
+workspace checkout is required for every provider (the job runs tests and
+commits there), test/check commands are validated against an executable and
+argument allowlist and run under the OS sandbox with an explicit child
+environment allowlist, the cost budget is enforced from the model backend's
+reported token usage, and operation records are persisted in the run's node
+output so a retry reuses them instead of duplicating a branch or pull request.
+Pinned by
+`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py`,
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
 
 ## Onboarding model step
 
@@ -212,10 +321,10 @@ panel). The pure derivation helpers live in `onboardingOutcome.ts`.
   `frontend/src/__tests__/components/FirstRunWizardModal.spec.ts` and the
   `run-detail-logs` anchor assertion in `frontend/src/__tests__/RunDetailView.spec.ts`.
 
-## Reusable workspace-folder selector
+## Reusable run directory selector
 
 The environment-profile form and the onboarding Source step (FAR-3566) are the
-production call sites of the reusable host-workspace selection contract:
+production call sites of the reusable host run directory selection contract:
 
 - `frontend/src/composables/workspaceFolderSelection.ts` exposes
   `useWorkspaceCapability()` (loads and retries
@@ -231,7 +340,7 @@ production call sites of the reusable host-workspace selection contract:
   `update:modelValue` (folder id or `null`) and `retry`. Optional `label`, `help`,
   `emptyDescription` and `allowNone` props let a non-profile surface supply its
   own copy and require a folder choice; the profile form's defaults are unchanged.
-- `EnvironmentProfileForm.vue` uses it for providers that support host workspace
+- `EnvironmentProfileForm.vue` uses it for providers that support host run directory
   selection and persists/clears `config_json.workspace_folder_id` while
   preserving the rest of the stored config. Save-time create/update validation
   lives in `backend/src/farna/api/routes/environment_profiles.py` backed by
@@ -256,7 +365,7 @@ credential-free captured source selection for the goal flow (FAR-3588):
   `frontend/src/composables/onboardingSourceSelection.ts`: either a forge
   selection (`kind: 'forge'`, connector id, provider/connector type,
   repository/project, owner/workspace/project, branch/ref, optional pull/merge
-  request number) or a local selection (`kind: 'local'`, allowlisted workspace
+  request number) or a local selection (`kind: 'local'`, allowlisted run directory
   folder id, read-only flag, folder name). No credential ever enters the
   selection.
 - `frontend/src/components/onboarding/SourceForgeConnection.vue` guides a forge
@@ -324,7 +433,7 @@ credential-free captured source selection for the goal flow (FAR-3588):
   to non-null), so a binding parent that writes emitted values back — and the
   Change setup remount path — cannot wipe the restored owner/repository/ref/PR.
 - `frontend/src/components/onboarding/SourceLocalWorkspace.vue` is the
-  first-class local workspace option: it states the host-machine meaning
+  first-class local run directory option: it states the host-machine meaning
   honestly, renders the shared FAR-3557 selector and capability endpoint
   (`GET /api/v1/runners/workspaces/capability`), shows the selected folder name,
   default/read-only flags without host paths, and never uses a coming-soon
@@ -353,7 +462,7 @@ credential-free captured source selection for the goal flow (FAR-3588):
   pipeline job capability names separated from the forge token scopes each
   connector needs, explicit reuse/org-visible disclosure, connection
   test, secret-free ask-admin state), the repository/branch/PR picker with
-  manual fallbacks and typed localized errors, the first-class local workspace
+  manual fallbacks and typed localized errors, the first-class local run directory
   option using the FAR-3557 selector/capability contract, the captured-selection
   contract and `selectedSource` store state, and the live non-gating wiring in
   `FirstRunWizardActionScreen`/`FirstRunWizardModal`. Pre-PR review fixes:

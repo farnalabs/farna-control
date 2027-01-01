@@ -84,6 +84,7 @@ from farna.auth.team_rbac import org_role_level
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.run_authored_values import mask_parameter_bindings_json
 from farna.core.secret_use import (
     SURFACE_PIPELINE_NODE_ENV_VAR,
     SecretUseDenied,
@@ -93,6 +94,7 @@ from farna.db.crud.hitl_review_guard import GuardrailBindingStripDenied, HitlRev
 from farna.db.crud.pipeline import CircuitBreakerThresholdChangeDenied, ManualNodeOutputSchemaError
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.queue_priority import read_pipeline_queue_priority
 
 
 @mcp.tool(
@@ -103,6 +105,7 @@ from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 async def list_pipelines_tool(
     cursor: str | None = None,
     limit: int = 20,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
@@ -110,18 +113,32 @@ async def list_pipelines_tool(
         # FAR-1976: this tool bypasses the full chokepoint, so it must still
         # enforce the node allowed_tools narrowing leg explicitly.
         _check_node_allowed_tools("list_pipelines")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
         org_id = _ctx_org_id_val()
         from farna.db.crud.pipeline import list_pipelines
+        from farna.db.crud.workspace import require_workspace_open
 
         lim = max(1, min(limit, 100))
         async with _session(org_id) as s:
-            result = await list_pipelines(s, cursor=cursor, page_size=lim, team_id=_ctx_team_id_val(), organisation_id=org_id)
+            if parsed_workspace_id is not None:
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
+            result = await list_pipelines(s, cursor=cursor, page_size=lim, team_id=_ctx_team_id_val(), organisation_id=org_id, workspace_id=parsed_workspace_id)
         return {
             "data": [
                 {
                     "id": str(p.id),
                     "name": p.name,
                     "visibility": p.visibility,
+                    "workspace_id": _owner_id_str(p.workspace_id),
+                    "queue_priority": read_pipeline_queue_priority(p),
                     "business_owner_id": _owner_id_str(p.business_owner_id),
                     "reliability_owner_id": _owner_id_str(p.reliability_owner_id),
                 }
@@ -149,15 +166,28 @@ class _CreatePipelineParsed(NamedTuple):
     reliability_owner_id: uuid.UUID | None
     lost_run_policy: str
     lost_run_requeue_limit: int
+    workspace_id: uuid.UUID | None
+
+
+def _queue_priority_error(queue_priority: int) -> dict[str, Any] | None:
+    if isinstance(queue_priority, bool) or not isinstance(queue_priority, int) or not (0 <= queue_priority <= 9):
+        return {
+            "error": "validation_failed",
+            "field": "queue_priority",
+            "detail": f"queue_priority must be an integer between 0 and 9, got {queue_priority!r}",
+        }
+    return None
 
 
 def _validate_create_pipeline_args(
     *,
     folder_id: str | None,
+    workspace_id: str | None = None,
     hitl_review_window_seconds: int | None,
     queue_timeout_seconds: int | None,
     lost_run_policy: str,
     lost_run_requeue_limit: int,
+    queue_priority: int,
     circuit_breaker_threshold: float | None,
     business_owner_id: str | None,
     reliability_owner_id: str | None,
@@ -188,6 +218,9 @@ def _validate_create_pipeline_args(
             parsed_folder_id = uuid.UUID(folder_id)
         except ValueError:
             return {"error": "invalid_folder_id", "detail": f"Invalid folder_id UUID: {folder_id}"}
+    parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+    if workspace_err is not None:
+        return workspace_err
     if hitl_review_window_seconds is not None and not (60 <= hitl_review_window_seconds <= 604800):
         return {
             "error": "validation_failed",
@@ -209,6 +242,9 @@ def _validate_create_pipeline_args(
         resolved_lost_run_requeue_limit = normalize_lost_run_requeue_limit(lost_run_requeue_limit)
     except ValueError as exc:
         return {"error": "validation_failed", "field": "lost_run_requeue_limit", "detail": str(exc)}
+    queue_priority_error = _queue_priority_error(queue_priority)
+    if queue_priority_error is not None:
+        return queue_priority_error
     threshold_error = _circuit_breaker_threshold_error(circuit_breaker_threshold)
     if threshold_error is not None:
         return threshold_error
@@ -231,6 +267,7 @@ def _validate_create_pipeline_args(
         parsed_reliability_owner,
         resolved_lost_run_policy,
         resolved_lost_run_requeue_limit,
+        parsed_workspace_id,
     )
 
 
@@ -253,6 +290,8 @@ def _validate_create_pipeline_args(
     "worker is lost: 'fail' terminal-fails it with the truthful worker-loss code, 'requeue' "
     "re-dispatches it up to lost_run_requeue_limit (1-5, default 1) times and then fails. "
     "Requeue re-executes the run, so it is only safe for idempotent pipelines."
+    "Optional queue_priority (0-9, default 5, lower runs sooner) sets the pipeline's priority "
+    "in the capacity queue; each new run snapshots the value at creation."
 )
 @mcp_audited("pipeline_created", "pipeline", fail_closed=False)
 @_RETRY_DB
@@ -267,12 +306,14 @@ async def create_pipeline(
     queue_timeout_seconds: int | None = None,
     lost_run_policy: str = "fail",
     lost_run_requeue_limit: int = 1,
+    queue_priority: int = 5,
     default_autonomy_level: str = "manual_approval",
     max_autonomy_level: str | None = None,
     folder_id: str | None = None,
     circuit_breaker_threshold: float | None = None,
     business_owner_id: str | None = None,
     reliability_owner_id: str | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     # This flat signature IS the MCP tool's public JSON schema (MCPServer derives
     # the parameters from it), so it is deliberately not reshaped to satisfy
@@ -281,10 +322,12 @@ async def create_pipeline(
     # shape a client sees while sibling timeout arguments stay flat.
     args = _validate_create_pipeline_args(
         folder_id=folder_id,
+        workspace_id=workspace_id,
         hitl_review_window_seconds=hitl_review_window_seconds,
         queue_timeout_seconds=queue_timeout_seconds,
         lost_run_policy=lost_run_policy,
         lost_run_requeue_limit=lost_run_requeue_limit,
+        queue_priority=queue_priority,
         circuit_breaker_threshold=circuit_breaker_threshold,
         business_owner_id=business_owner_id,
         reliability_owner_id=reliability_owner_id,
@@ -298,11 +341,14 @@ async def create_pipeline(
     parsed_reliability_owner = args.reliability_owner_id
     resolved_lost_run_policy = args.lost_run_policy
     resolved_lost_run_requeue_limit = args.lost_run_requeue_limit
+    parsed_workspace_id = args.workspace_id
 
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("create_pipeline")
+        if parsed_workspace_id is None:
+            return {"error": "workspace_required", "detail": "workspace_id is required"}
         from farna.db.crud.pipeline import (
             circuit_breaker_threshold_change_allowed,
             create_pipeline,
@@ -334,6 +380,7 @@ async def create_pipeline(
                 description=description,
                 visibility=visibility,
                 max_concurrent_runs=max_concurrent_runs,
+                queue_priority=queue_priority,
                 lock_wait_timeout_seconds=lock_wait_timeout_seconds,
                 node_timeout_seconds=node_timeout_seconds,
                 hitl_review_window_seconds=hitl_review_window_seconds,
@@ -346,6 +393,8 @@ async def create_pipeline(
                 circuit_breaker_threshold=circuit_breaker_threshold,
                 business_owner_id=parsed_business_owner,
                 reliability_owner_id=parsed_reliability_owner,
+                workspace_id=parsed_workspace_id,
+                org_role=_ctx_role_val(),
             )
 
         return {
@@ -353,9 +402,11 @@ async def create_pipeline(
             "name": pipeline.name,
             "description": pipeline.description,
             "visibility": pipeline.visibility,
+            "workspace_id": _owner_id_str(pipeline.workspace_id),
             "max_concurrent_runs": pipeline.max_concurrent_runs,
             "lost_run_policy": pipeline.lost_run_policy,
             "lost_run_requeue_limit": pipeline.lost_run_requeue_limit,
+            "queue_priority": read_pipeline_queue_priority(pipeline),
             "default_autonomy_level": pipeline.default_autonomy_level,
             "circuit_breaker_threshold": _threshold_float(pipeline.circuit_breaker_threshold),
             "max_autonomy_level": pipeline.max_autonomy_level,
@@ -375,7 +426,10 @@ async def create_pipeline(
     except FastAPIHTTPException as exc:
         # FAR-1161: the shared eligibility invariant rejects an ineligible
         # accountability owner with a 422 — surface the specific detail
-        # instead of a generic internal error.
+        # instead of a generic internal error. FAR-3678: workspace refusals
+        # carry a machine-readable ``{"error": ...}`` detail; preserve it.
+        if isinstance(exc.detail, dict) and isinstance(exc.detail.get("error"), str):
+            return {"error": exc.detail["error"], "detail": str(exc.detail.get("detail", ""))}
         return {"error": "validation_failed", "detail": str(exc.detail)}
     except ProgrammingError:
         _log.exception("create_pipeline failed")
@@ -2934,7 +2988,7 @@ async def resource_pipelines() -> str:
     org_id = _ctx_org_id_val()
     async with _session(org_id) as s:
         result = await list_pipelines(s, page=1, page_size=50, team_id=_ctx_team_id_val(), organisation_id=org_id)
-    lines = [f"- {p.name} (id={p.id}, visibility={p.visibility})" for p in result.items]
+    lines = [f"- {p.name} (id={p.id}, visibility={p.visibility}, workspace_id={p.workspace_id})" for p in result.items]
     return f"Pipelines ({result.total} total):\n" + "\n".join(lines)
 
 
@@ -2979,6 +3033,7 @@ async def resource_pipeline_detail(pipeline_id: str) -> str:
         f"Description: {pipeline.description or '(none)'}",
         f"Status: {'active' if pipeline.graph_nodes_json else 'inactive'}",
         f"Visibility: {pipeline.visibility}",
+        f"Workspace: {pipeline.workspace_id}",
         f"Business owner: {_owner_id_str(getattr(pipeline, 'business_owner_id', None)) or '(none)'}",
         f"Reliability owner: {_owner_id_str(getattr(pipeline, 'reliability_owner_id', None)) or '(none)'}",
         f"Created: {pipeline.created_at.isoformat()}",
@@ -3101,6 +3156,7 @@ async def resource_pipeline_snapshot_detail(pipeline_id: str, snapshot_id: str) 
     result += "  Full node JSON:\n"
     result += _render_snapshot_node_details(nodes)
     result += f"Connector bindings: {json.dumps(snap.connector_bindings_json, indent=2)}\n"
+    result += f"Parameter bindings: {json.dumps(mask_parameter_bindings_json(getattr(snap, 'parameter_bindings_json', None)), indent=2)}\n"
     return result
 
 

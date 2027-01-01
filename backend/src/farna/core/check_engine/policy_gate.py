@@ -9,8 +9,12 @@ Fixed source-priority order for ``resolve_policy_gate``:
 Fail-closed / fail-open semantics:
     - ``block`` fails CLOSED on undefined — the run halts.
     - ``warn`` fails OPEN — log and continue.
+    - ``escalate`` is a ROUTING TRANSITION, not a terminal resolution
+      FAR-1694 S5: a failed check on an escalate gate suspends the run
+      through the shared HITL escalation path (:mod:`farna.core.check_engine.
+      policy_gate_escalation`); undefined on an escalate gate fails closed.
     The ``Outcome`` carries the resolved action; the CALLER enforces
-    halt-vs-log — this module does not raise for warn/block.
+    halt-vs-log-vs-suspend — this module does not raise for warn/block/escalate.
 
 ``check_result_id`` is ``None`` for source (a) (no CheckResult exists) and
 for soft-deleted check (criterion 2 evaluation), and populated for sources
@@ -40,6 +44,37 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
     from farna.db.models.policy_gate_decision import PolicyGateDecision
+
+
+#: Policy-gate action vocabulary in enforcement order (warn < escalate < block).
+#: Must match the ``ck_policy_gates_action`` CHECK constraint, which admits
+#: ``warn``, ``escalate`` and ``block`` (widened for FAR-1694 S1; the baseline
+#: schema carries the widened constraint).
+POLICY_GATE_ACTION_VALUES: tuple[str, ...] = ("warn", "escalate", "block")
+_POLICY_GATE_ACTION_SEVERITY = {"warn": 0, "escalate": 1, "block": 2}
+
+
+def policy_gate_action_rank(action: str) -> int | None:
+    """Enforcement rank of a policy-gate action, or None when unknown."""
+    return _POLICY_GATE_ACTION_SEVERITY.get(action)
+
+
+def is_policy_gate_weakening(previous_action: str, new_action: str) -> bool:
+    """True when moving to *new_action* LOWERS enforcement (needs weaken grant)."""
+    previous = policy_gate_action_rank(previous_action)
+    new = policy_gate_action_rank(new_action)
+    if previous is None or new is None:
+        return False
+    return new < previous
+
+
+def is_policy_gate_raising(previous_action: str, new_action: str) -> bool:
+    """True when moving to *new_action* RAISES enforcement (needs raise grant)."""
+    previous = policy_gate_action_rank(previous_action)
+    new = policy_gate_action_rank(new_action)
+    if previous is None or new is None:
+        return False
+    return new > previous
 
 
 class PolicyGateBindingViolationError(ValueError):
@@ -105,7 +140,9 @@ class CheckPolicySnapshot:
 @dataclass(frozen=True, slots=True)
 class Outcome:
     result: bool | None  # None == undefined
-    action: str  # "continue" | "warn" | "block" (resolved)
+    # Resolved automatic-mode action: "continue" | "warn" | "block"
+    # (terminal) or "escalate" (routing transition — the caller suspends).
+    action: str
     check_result_id: uuid.UUID | None
     error: str | None  # set when result is undefined; identifies the source
 
@@ -170,10 +207,11 @@ def resolve_policy_gate(snapshot: CheckPolicySnapshot) -> Outcome:
 #: The gate-action vocabulary a human-mode gate may carry on the OUTCOME.
 #: Chunk 12's ``Outcome`` contract is the terminal ``continue|warn|block``
 #: set (chunk 12 §3.2 / RQ1: ``escalate`` is a routing transition, never a
-#: terminal resolution). The LIVE ``policy_gates.action`` CHECK was widened
-#: to ``escalate`` by FAR-1694 (migration 0305), so a live row CAN carry an
-#: action outside this set — :func:`resolve_human_evaluation` fails closed
-#: on it (see :func:`_safe_gate_action`) instead of propagating it.
+#: terminal resolution). The LIVE ``policy_gates.action`` CHECK admits
+#: ``escalate`` (widened by FAR-1694 S1; the baseline schema carries the
+#: widened constraint), so a live row CAN carry an action outside this set —
+#: :func:`resolve_human_evaluation` fails closed on it (see
+#: :func:`_safe_gate_action`) instead of propagating it.
 HumanGateAction = Literal["warn", "block"]
 
 
@@ -181,7 +219,7 @@ def _safe_gate_action(action: str) -> HumanGateAction:
     """Fail-closed normalisation of a live gate action for the human path.
 
     Only ``warn``/``block`` may reach the ``Outcome``. Anything else — in
-    particular ``escalate`` (legal on the live row since 0305, illegal on a
+    particular ``escalate`` (admitted by the live row's CHECK, illegal on a
     human-path Outcome per chunk 12 RQ1/§3.2) or corrupt data — maps to
     ``block``: the module's fail-closed action (``block`` fails CLOSED on
     undefined — the run halts; see the module docstring). The alternative,

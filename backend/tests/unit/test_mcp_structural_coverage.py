@@ -41,6 +41,7 @@ _EXPECTED_TOOLS = frozenset(
         "trigger_pipeline",
         "get_run_status",
         "get_run_output",
+        "get_run_authored_values",
         "get_run_checks",
         "list_check_definitions",
         "create_check_definition",

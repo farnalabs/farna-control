@@ -73,8 +73,8 @@ from farna.api.team_scope import (
     team_membership_exists,
     validate_owner_team_for_create,
 )
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, set_rls_credential_scope_for_principal
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import (
     PIPELINE_CREATE_PERMISSION,
     PermissionDenied,
@@ -95,7 +95,7 @@ from farna.core.agent_command_sync import (
     sync_agent_row_commands,
 )
 from farna.core.agent_resolution import validate_node_agent_version_bindings
-from farna.core.audit_coverage import audited
+from farna.core.audit_coverage import audited, bind_audit_details
 from farna.core.audit_logger import append_audit_event, append_audit_event_isolated
 from farna.core.capability_scope import (
     BLANK_CONNECTOR_KIND,
@@ -127,6 +127,7 @@ from farna.core.reports.quality_report import (
     generate_quality_report,
 )
 from farna.core.retry_budget import RETRY_POLICY_MAX_RETRIES
+from farna.core.run_authored_values import mask_parameter_bindings_json
 from farna.core.run_context.autonomy import (
     AutonomyLevel,
     autonomy_change_payload,
@@ -196,6 +197,7 @@ from farna.db.crud.pipeline_snapshot_versioning import (
     tag_snapshot,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+from farna.db.crud.workspace import require_workspace_open
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -214,6 +216,7 @@ from farna.lost_run_policy import (
     MAX_LOST_RUN_REQUEUE_LIMIT,
     MIN_LOST_RUN_REQUEUE_LIMIT,
 )
+from farna.queue_priority import read_pipeline_queue_priority
 from farna.util import sanitise_log_value as _sanitise_log_value
 from farna.util.uuid import coerce_uuid
 
@@ -586,6 +589,7 @@ async def _deny_hitl_review(
     account_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     exc: HitlReviewWeakeningDenied,
+    principal: AuthenticatedPrincipal,
     request_id: str | None = None,
 ) -> None:
     """Append the denial audit event and translate to HTTP (hitl-gate-removal-guard-plan.md v19 §5).
@@ -597,6 +601,7 @@ async def _deny_hitl_review(
     try:
         async with session.begin():
             await set_rls_org(session, org_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             payload = exc.payload_json or {
                 "caller_type": "rest",
                 "reason_code": exc.reason_code,
@@ -690,6 +695,7 @@ async def _handle_graph_write_denials(
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
+            principal=principal,
         )
         return
     raise HTTPException(
@@ -830,7 +836,14 @@ class PipelineCreate(TeamVisibilityMixin):
     description: str | None = Field(None, max_length=2000)
     visibility: str = Field(default="org", pattern=r"^(org|team)$")
     owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this pipeline belongs to (required).")
     max_concurrent_runs: int = Field(default=5, ge=1)
+    queue_priority: int = Field(
+        default=5,
+        ge=0,
+        le=9,
+        description=("Capacity-queue priority (0..9, lower runs sooner; 5 = Normal). Snapshotted onto each new run at creation; later edits do not change queued runs. A child run inherits its parent run's value."),
+    )
     lock_wait_timeout_seconds: int = Field(default=300, ge=30, le=3600)
     node_timeout_seconds: int = Field(default=300, ge=1)
     hitl_review_window_seconds: int | None = Field(
@@ -1014,6 +1027,12 @@ class PipelineUpdate(TeamVisibilityMixin):
     visibility: str | None = Field(None, pattern=r"^(org|team)$")
     owner_team_id: uuid.UUID | None = None
     max_concurrent_runs: int | None = Field(None, ge=1)
+    queue_priority: int | None = Field(
+        None,
+        ge=0,
+        le=9,
+        description=("Capacity-queue priority (0..9, lower runs sooner; 5 = Normal). Omit to leave unchanged; null is rejected (the column is never null)."),
+    )
     lock_wait_timeout_seconds: int | None = Field(None, ge=30, le=3600)
     node_timeout_seconds: int | None = Field(None, ge=1)
     hitl_review_window_seconds: int | None = Field(
@@ -1228,6 +1247,13 @@ class PipelineUpdate(TeamVisibilityMixin):
             raise ValueError("max_duration_seconds cannot be set to null. Use a value >= 1.")
         return v
 
+    @field_validator("queue_priority", mode="before")
+    @classmethod
+    def reject_null_queue_priority(cls, v: int | None) -> int | None:
+        if v is None:
+            raise ValueError("queue_priority cannot be set to null. Use an integer between 0 and 9.")
+        return v
+
     @field_validator("node_timeout_seconds", mode="before")
     @classmethod
     def reject_null_node_timeout(cls, v: int | None) -> int | None:
@@ -1275,6 +1301,7 @@ class PipelineResponse(BaseModel):
     description: str | None
     visibility: str
     max_concurrent_runs: int
+    queue_priority: int
     lock_wait_timeout_seconds: int
     node_timeout_seconds: int
     # FAR-1257: nullable per-pipeline HITL review-window override; null = no
@@ -1328,6 +1355,8 @@ class PipelineResponse(BaseModel):
     archived_at: datetime | None = None
     owner_team_id: uuid.UUID | None = None
     folder_id: uuid.UUID | None = None
+    # FAR-3678: workspace container id (ADR 077).
+    workspace_id: uuid.UUID | None = None
     # FAR-1161: accountability owners — ids only, matching created_by /
     # owner_team_id / folder_id (no embedded related-entity summary pattern
     # exists on this response). Additive, backward-compatible.
@@ -1458,6 +1487,11 @@ class PipelineResponse(BaseModel):
     @field_validator("environment_profile_id", mode="before")
     @classmethod
     def _coerce_environment_profile_id(cls, value: Any) -> Any:
+        return value if isinstance(value, uuid.UUID | str) else None
+
+    @field_validator("workspace_id", mode="before")
+    @classmethod
+    def _coerce_workspace_id(cls, value: Any) -> Any:
         return value if isinstance(value, uuid.UUID | str) else None
 
     model_config = {"from_attributes": True, "populate_by_name": True}
@@ -1630,7 +1664,7 @@ class PipelineGraphPolicyGate(BaseModel):
     # ``db.crud.pipeline.reconcile_graph_policy_gates`` — a stored block with no
     # row governs nothing.
 
-    action: Literal["warn", "block"]
+    action: Literal["warn", "escalate", "block"]
     check_id: uuid.UUID
 
 
@@ -1861,7 +1895,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     # never carry the gate. Absent = no gate declared on this node.
     policy_gate: PipelineGraphPolicyGate | None = Field(
         default=None,
-        description="Node-attached policy gate: {action: 'warn'|'block', check_id: <uuid>}. Absent means no gate is declared on this node.",
+        description="Node-attached policy gate: {action: 'warn'|'escalate'|'block', check_id: <uuid>}. Absent means no gate is declared on this node.",
     )
     # FAR-402 P3 / FAR-417: scatter (fan-out). A property on an agent /
     # sandbox_agent / composite node (NOT a new node_type). When set, the node
@@ -3576,6 +3610,7 @@ def _pipeline_response(pipeline: Pipeline) -> PipelineResponse:
     the attribute (tests, internal callers).
     """
     response = PipelineResponse.model_validate(pipeline)
+    response.queue_priority = read_pipeline_queue_priority(pipeline)
     nodes = getattr(pipeline, "graph_nodes_json", None)
     response.node_count = len(nodes) if isinstance(nodes, list) else 0
     return response
@@ -3595,6 +3630,7 @@ async def list_pipelines_endpoint(
     cursor: Annotated[str | None, Query()] = None,
     include_archived: Annotated[bool, Query()] = False,
     folder_id: Annotated[uuid.UUID | None, Query()] = None,
+    workspace_id: Annotated[uuid.UUID | None, Query()] = None,
     # any_credential: declarative apply (FAR-681) lists pipelines with mk_ org
     # API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential(_CODE_PIPELINE_LIST),
@@ -3603,6 +3639,14 @@ async def list_pipelines_endpoint(
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
             result = await list_pipelines(
                 session,
                 page=page,
@@ -3610,6 +3654,7 @@ async def list_pipelines_endpoint(
                 cursor=cursor,
                 include_archived=include_archived,
                 folder_id=folder_id,
+                workspace_id=workspace_id,
                 # ADR 070 §5 / FAR-681: a team-scoped key's own team boundary is
                 # not the DB policy's (``rls_team_isolation`` filters on the KEY
                 # OWNER's memberships), so the list must clamp explicitly - the
@@ -3682,6 +3727,11 @@ async def create_pipeline_endpoint(
             may_manage_cost=_may_manage_cost(principal),
         ):
             raise CircuitBreakerThresholdChangeDenied(previous=None, new=new_threshold)
+        if req.workspace_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={"error": "workspace_required", "detail": "workspace_id is required"},
+            )
         async with session.begin():
             await _set_rls_context(session, principal)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
@@ -3694,7 +3744,10 @@ async def create_pipeline_endpoint(
                 description=req.description,
                 visibility=req.visibility,
                 owner_team_id=req.owner_team_id,
+                workspace_id=req.workspace_id,
+                org_role=principal.org_role,
                 max_concurrent_runs=req.max_concurrent_runs,
+                queue_priority=req.queue_priority,
                 lock_wait_timeout_seconds=req.lock_wait_timeout_seconds,
                 node_timeout_seconds=req.node_timeout_seconds,
                 hitl_review_window_seconds=req.hitl_review_window_seconds,
@@ -3742,6 +3795,7 @@ async def create_pipeline_endpoint(
             },
         ) from None
 
+    bind_audit_details(request, {"queue_priority": read_pipeline_queue_priority(pipeline)})
     return _pipeline_response(pipeline)
 
 
@@ -5251,6 +5305,7 @@ async def update_pipeline_endpoint(
 
     if pipeline is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_PIPELINE_NOT_FOUND)
+    bind_audit_details(request, {"queue_priority": read_pipeline_queue_priority(pipeline)})
     response = _pipeline_response(pipeline)
     response.connector_rebind_required = ownership_changed
     return response
@@ -5812,6 +5867,8 @@ class PipelineCloneRequest(BaseModel):
         max_length=255,
         description="Overrides the default 'Copy of {original_name}' name",
     )
+    # FAR-3678 (ADR 077 §10): the copy target workspace is explicit.
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace the copied pipeline belongs to (required).")
 
 
 def _is_pipeline_name_conflict(exc: IntegrityError) -> bool:
@@ -5926,6 +5983,7 @@ async def _clone_pipeline_into_org(
     account_id: uuid.UUID,
     org_role: str | None,
     requested_name: str | None,
+    workspace_id: uuid.UUID | None,
     principal: TenantPrincipal,
 ) -> tuple[Any, str]:
     """Clone a pipeline within an org, validating the source and target name.
@@ -5982,6 +6040,7 @@ async def _clone_pipeline_into_org(
             account_id=account_id,
             org_role=org_role,
             new_name=requested_name,
+            workspace_id=workspace_id,
             _on_step_a_committed=_in_txn_team_gate,
         )
     except IntegrityError as exc:
@@ -6052,7 +6111,7 @@ async def clone_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineCloneRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: TenantPrincipal = require_permission("pipeline.create"),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
     # FAR-1276: parity + defence-in-depth with the sibling mutations (update /
     # replace-graph / convert-to-agent / revert-to-manual) - the request-time
     # membership-or-admin gate, then the in-txn re-check inside
@@ -6082,6 +6141,11 @@ async def clone_pipeline_endpoint(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only organisation members and admins can clone pipelines",
         )
+    if req.workspace_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": "workspace_required", "detail": "workspace_id is required"},
+        )
 
     try:
         async with session.begin():
@@ -6105,6 +6169,7 @@ async def clone_pipeline_endpoint(
                 account_id=principal.account_id,
                 org_role=principal.org_role,
                 requested_name=req.name,
+                workspace_id=req.workspace_id,
                 principal=principal,
             )
     except ProgrammingError as exc:
@@ -6215,7 +6280,7 @@ async def save_as_composite_endpoint(
     pipeline_id: uuid.UUID,
     req: SaveAsCompositeRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission("pipeline.create")],
+    principal: Annotated[TenantPrincipal, require_permission(PIPELINE_CREATE_PERMISSION)],
     _: Annotated[
         TenantPrincipal,
         require_team_membership_or_admin(resolve_pipeline_team_scope),
@@ -6465,6 +6530,11 @@ class SnapshotDetailResponse(SnapshotResponse):
     connector_bindings_json: list[dict[str, Any]] | None = None
     schema_pins_json: list[dict[str, Any]] | None = None
     prompt_pins_json: list[dict[str, Any]] | None = None
+    # FAR-1397: the run-frozen authored parameter values captured at snapshot
+    # mint (``parameter_bindings_json``), exposed on the snapshot read model so
+    # a check can read the instruction an agent received. Masked on read
+    # exactly like the graph masker masks ``parameter_overrides``.
+    parameter_bindings_json: dict[str, Any] | None = None
     model_backend_pins_json: list[dict[str, Any]] | None = None
     environment_profile_pins_json: dict[str, Any] | None = None
     agent_pins_json: dict[str, Any] | None = None
@@ -6573,7 +6643,11 @@ def _sanitized_snapshot_graph(graph_json: Any) -> Any:
     For the historic (read-only) snapshot view, sensitive fields must not be
     present at all — not even masked. This strips ``env_vars``,
     ``context_files``, ``composite_parameter_values``, and ``parameter_overrides``
-    from every node. Non-dict payloads are returned unchanged.
+    from every node, plus the resolved-parameter copy baked by the snapshot
+    resolver (``_resolved_parameters``, FAR-1397): its values can carry a
+    ``parameter_overrides`` secret, and the snapshot response exposes the same
+    frozen values through the masked ``parameter_bindings_json`` field.
+    Non-dict payloads are returned unchanged.
     """
     if not isinstance(graph_json, dict):
         return graph_json
@@ -6587,7 +6661,7 @@ def _sanitized_snapshot_graph(graph_json: Any) -> Any:
 def _strip_node_secrets(node: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of *node* with all credential-bearing fields removed."""
     stripped = dict(node)
-    for field in ("env_vars", "context_files", "composite_parameter_values", "parameter_overrides"):
+    for field in ("env_vars", "context_files", "composite_parameter_values", "parameter_overrides", "_resolved_parameters"):
         stripped.pop(field, None)
     return stripped
 
@@ -6609,6 +6683,7 @@ def _snapshot_to_detail_response(s: Any) -> SnapshotDetailResponse:
         connector_bindings_json=s.connector_bindings_json,
         schema_pins_json=s.schema_pins_json,
         prompt_pins_json=s.prompt_pins_json,
+        parameter_bindings_json=mask_parameter_bindings_json(getattr(s, "parameter_bindings_json", None)),
         model_backend_pins_json=s.model_backend_pins_json,
         environment_profile_pins_json=getattr(s, "environment_profile_pins_json", None),
         agent_pins_json=getattr(s, "agent_pins_json", None),
@@ -7434,6 +7509,7 @@ async def _finalize_locked_graph_save(
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
+            principal=principal,
         )
     if isinstance(exc, GuardrailBindingStripDenied):
         raise HTTPException(

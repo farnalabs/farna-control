@@ -33,6 +33,7 @@ from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREM
 from farna.db.models.base import Base
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.variant_group import VariantGroup
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import UnboundSlotError
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -2351,6 +2352,79 @@ class TestVariantBindingRefusal:
         assert error.slot in exc_info.value.detail
         assert error.requirement in exc_info.value.detail
 
+    async def test_run_variant_floor_component_absent_returns_409_naming_code(self) -> None:
+        from farna.api.routes import variants as variant_routes
+
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {}
+        error = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+        recorded: list[BaseException] = []
+        orig_mint = variant_routes.mint_refusal_http
+
+        def _record(exc: BaseException) -> HTTPException:
+            recorded.append(exc)
+            return orig_mint(exc)
+
+        group = MagicMock()
+        group.pipeline_id = uuid.uuid4()
+        group.variants = [{"name": "v", "snapshot_id": str(uuid.uuid4())}]
+
+        with (
+            patch("farna.api.routes.variants.mint_refusal_http", new=_record),
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.check_pipeline_run_quota", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.variants.run_variant_weighted", new_callable=AsyncMock, side_effect=error),
+        ):
+            mock_get.return_value = group
+            with pytest.raises(HTTPException) as exc_info:
+                await run_variant(group_id, body, mock_session, principal)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail == str(error)
+        assert error.error_code in exc_info.value.detail
+        assert recorded == [error]
+
+    async def test_run_batch_floor_component_absent_returns_409_naming_code(self) -> None:
+        from farna.api.routes import variants as variant_routes
+
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {}
+        error = FloorComponentAbsentError(FloorComponent.EGRESS_MEDIATOR)
+        recorded: list[BaseException] = []
+        orig_mint = variant_routes.mint_refusal_http
+
+        def _record(exc: BaseException) -> HTTPException:
+            recorded.append(exc)
+            return orig_mint(exc)
+
+        group = MagicMock()
+        group.pipeline_id = uuid.uuid4()
+        group.variants = [{"name": "v", "snapshot_id": str(uuid.uuid4())}]
+
+        with (
+            patch("farna.api.routes.variants.mint_refusal_http", new=_record),
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.variants.run_variant_batch", new_callable=AsyncMock, side_effect=error),
+        ):
+            mock_get.return_value = group
+            with pytest.raises(HTTPException) as exc_info:
+                await run_batch(group_id, body, mock_session, principal)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail == str(error)
+        assert error.error_code in exc_info.value.detail
+        assert recorded == [error]
+
 
 @pytest.mark.parametrize(
     ("handler", "runner"),
@@ -2485,6 +2559,81 @@ class TestGroupSnapshotPipelineRejection:
         assert exc.value.detail == self._MISMATCH
         assert pipeline_id in self._queried_values(mock_session)
         assert mock_session.begin.return_value.__aexit__.await_args.args[0] is HTTPException
+
+
+@pytest.mark.asyncio
+class TestVariantBudgetReservationRefusal:
+    @staticmethod
+    def _budget_error() -> Exception:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        return BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+
+    async def test_run_variant_returns_structured_409_and_unwinds(self) -> None:
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {}
+        error = self._budget_error()
+        group = MagicMock()
+        group.pipeline_id = uuid.uuid4()
+        group.variants = [{"id": "v1", "snapshot_id": str(uuid.uuid4()), "run_context_overrides": {}}]
+
+        with (
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock, return_value=group),
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.check_pipeline_run_quota", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.variants.run_variant_weighted", new_callable=AsyncMock, side_effect=error),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await run_variant(group_id, body, mock_session, principal)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["error"] == "budget.reservation_exceeded"
+        assert exc_info.value.detail["scope"] == "organisation"
+        exit_args = mock_session.begin.return_value.__aexit__.await_args.args
+        assert exit_args[0] is type(error)
+        assert exit_args[1] is error
+
+    async def test_run_batch_returns_structured_409_and_unwinds(self) -> None:
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {}
+        error = self._budget_error()
+        group = MagicMock()
+        group.pipeline_id = uuid.uuid4()
+        group.variants = [{"id": "v1", "snapshot_id": str(uuid.uuid4()), "run_context_overrides": {}}]
+
+        with (
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock, return_value=group),
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.variants.run_variant_batch", new_callable=AsyncMock, side_effect=error),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await run_batch(group_id, body, mock_session, principal)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["error"] == "budget.reservation_exceeded"
+        assert exc_info.value.detail["scope"] == "organisation"
+        exit_args = mock_session.begin.return_value.__aexit__.await_args.args
+        assert exit_args[0] is type(error)
+        assert exit_args[1] is error
 
 
 @pytest_asyncio.fixture

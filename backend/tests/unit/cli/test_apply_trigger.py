@@ -19,6 +19,7 @@ from farna.cli.apply.executor import PAGE_SIZE, ApplyExecutor
 from farna.cli.apply.loader import ApplyLoadError, parse_apply_documents
 from farna.cli.apply.trigger_apply import _apply_one_trigger
 from tests.unit.cli.test_apply_executor import _mock_current
+from tests.unit.cli.test_apply_pipeline import _WORKSPACE_ID, _mock_workspaces
 
 LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
 
@@ -61,6 +62,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: nightly-report
+      workspace: Default
       graph:
         nodes:
           - id: 00000000-0000-0000-0000-0000000000a1
@@ -80,6 +82,7 @@ def _pipeline_row(name: str, pipeline_id: str) -> dict:
     return {
         "id": pipeline_id,
         "organisation_id": str(uuid.uuid4()),
+        "workspace_id": _WORKSPACE_ID,
         "name": name,
         "description": None,
         "visibility": "org",
@@ -185,12 +188,14 @@ class TestPlanDecisions:
     @respx.mock
     def test_created_when_pipeline_declared_in_same_config(self) -> None:
         _apply_trigger_routes([], [])
+        _mock_workspaces()
         config = parse_apply_documents(
             """
 api_version: farna.dev/v1
 entities:
   pipelines:
     - name: nightly-report
+      workspace: Default
       description: Nightly pipeline
   triggers:
     - pipeline: nightly-report
@@ -221,7 +226,7 @@ entities:
     def test_forward_reference_rejected_at_load(self) -> None:
         """A trigger referencing a pipeline declared in a LATER document is a
         load error (merge_entities), not a plan block."""
-        text = "api_version: farna.dev/v1\nentities:\n  triggers:\n    - pipeline: nightly-report\n      name: nightly\n      trigger_type: cron\n---\napi_version: farna.dev/v1\nentities:\n  pipelines:\n    - name: nightly-report\n"
+        text = "api_version: farna.dev/v1\nentities:\n  triggers:\n    - pipeline: nightly-report\n      name: nightly\n      trigger_type: cron\n---\napi_version: farna.dev/v1\nentities:\n  pipelines:\n    - name: nightly-report\n      workspace: Default\n"
         with pytest.raises(ApplyLoadError):
             parse_apply_documents(text)
 
@@ -230,6 +235,7 @@ entities:
         """Phase order is engine-defined (pipelines run first), so a trigger
         referencing a pipeline declared in the SAME document is not forward."""
         _apply_trigger_routes([], [])
+        _mock_workspaces()
         config = parse_apply_documents(
             """
 api_version: farna.dev/v1
@@ -240,6 +246,7 @@ entities:
       trigger_type: cron
   pipelines:
     - name: nightly-report
+      workspace: Default
 """
         )
         with httpx.Client() as client:
@@ -305,6 +312,7 @@ entities:
         must not be planned as creatable against a pipeline that will never
         apply."""
         _apply_trigger_routes([], [])
+        _mock_workspaces()
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
             report = executor.run(parse_apply_documents(_UPSTREAM_BLOCKED_PIPELINE_TEXT), dry_run=True)
@@ -424,6 +432,7 @@ class TestExecution:
         """The referenced pipeline was declared but its apply FAILED — the
         trigger fails (containment) instead of crashing the run."""
         routes = _apply_trigger_routes([], [])
+        _mock_workspaces()
         routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(side_effect=httpx.Response(500, json={"detail": "pipeline boom"}))
         config = parse_apply_documents(
             """
@@ -431,6 +440,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: nightly-report
+      workspace: Default
       description: Nightly pipeline
   triggers:
     - pipeline: nightly-report

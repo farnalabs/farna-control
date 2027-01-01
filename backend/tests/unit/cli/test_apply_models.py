@@ -413,7 +413,7 @@ class TestTriggerEntityContracts:
 
     def test_slash_in_pipeline_name_rejected(self) -> None:
         with pytest.raises(ValidationError, match="composite-key separator"):
-            PipelineEntity.model_validate({"name": "team/sample"})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "team/sample"})
 
     def test_slash_in_trigger_name_rejected(self) -> None:
         with pytest.raises(ValidationError, match="composite-key separator"):
@@ -425,17 +425,29 @@ class TestTriggerEntityContracts:
 
 
 class TestPipelineEntityContracts:
+    @pytest.mark.parametrize("bad_priority", [-1, 10])
+    def test_queue_priority_bounds_reject_out_of_range(self, bad_priority: int) -> None:
+        with pytest.raises(ValidationError):
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "queue_priority": bad_priority})
+
+    def test_queue_priority_defaults_to_5_and_accepts_bounds(self) -> None:
+        assert PipelineEntity.model_validate({"workspace": "Default", "name": "sample"}).queue_priority == 5
+        assert PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "queue_priority": 0}).queue_priority == 0
+        assert PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "queue_priority": 9}).queue_priority == 9
+
     def test_graphless_managed_view_excludes_graph(self) -> None:
-        entity = PipelineEntity.model_validate({"name": "sample", "max_concurrent_runs": 2})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "max_concurrent_runs": 2})
         view = entity.managed_view()
         assert view == {
             "description": None,
+            "workspace_id": None,
             "max_concurrent_runs": 2,
             "stdout_retention_config": None,
             "hitl_review_window_seconds": None,
             "queue_timeout_seconds": None,
             "lost_run_policy": "fail",
             "lost_run_requeue_limit": 1,
+            "queue_priority": 5,
             "business_owner_id": None,
             "reliability_owner_id": None,
         }
@@ -443,20 +455,20 @@ class TestPipelineEntityContracts:
     def test_hitl_review_window_round_trips_into_managed_view(self) -> None:
         """FAR-1257: the declarative field parses, hashes into the managed
         view, and an omitted key means null (inherit the org/instance default)."""
-        entity = PipelineEntity.model_validate({"name": "sample", "hitl_review_window_seconds": 3600})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "hitl_review_window_seconds": 3600})
         assert entity.hitl_review_window_seconds == 3600
         assert entity.managed_view()["hitl_review_window_seconds"] == 3600
-        omitted = PipelineEntity.model_validate({"name": "sample"})
+        omitted = PipelineEntity.model_validate({"workspace": "Default", "name": "sample"})
         assert omitted.hitl_review_window_seconds is None
         assert omitted.managed_view()["hitl_review_window_seconds"] is None
 
     def test_queue_timeout_round_trips_into_managed_view(self) -> None:
         """FAR-1883: the declarative capacity-queue timeout parses, hashes into
         the managed view, and an omitted key means null (never expire)."""
-        entity = PipelineEntity.model_validate({"name": "sample", "queue_timeout_seconds": 3600})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "queue_timeout_seconds": 3600})
         assert entity.queue_timeout_seconds == 3600
         assert entity.managed_view()["queue_timeout_seconds"] == 3600
-        omitted = PipelineEntity.model_validate({"name": "sample"})
+        omitted = PipelineEntity.model_validate({"workspace": "Default", "name": "sample"})
         assert omitted.queue_timeout_seconds is None
         assert omitted.managed_view()["queue_timeout_seconds"] is None
 
@@ -465,11 +477,11 @@ class TestPipelineEntityContracts:
         """Same 1..604800 envelope the REST Pydantic field and the DB CHECK
         enforce (FAR-1883); a bad value fails at config load, not at apply."""
         with pytest.raises(ValidationError):
-            PipelineEntity.model_validate({"name": "sample", "queue_timeout_seconds": value})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "queue_timeout_seconds": value})
 
     @pytest.mark.parametrize("value", [1, 604800])
     def test_queue_timeout_bounds_accepted(self, value: int) -> None:
-        entity = PipelineEntity.model_validate({"name": "sample", "queue_timeout_seconds": value})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "queue_timeout_seconds": value})
         assert entity.queue_timeout_seconds == value
 
     @pytest.mark.parametrize("value", [59, 604801])
@@ -477,31 +489,31 @@ class TestPipelineEntityContracts:
         """Same 60..604800 envelope the REST Pydantic field and the DB CHECK
         enforce (FAR-1257); a bad value fails at config load, not at apply."""
         with pytest.raises(ValidationError):
-            PipelineEntity.model_validate({"name": "sample", "hitl_review_window_seconds": value})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "hitl_review_window_seconds": value})
 
     @pytest.mark.parametrize("value", [60, 604800])
     def test_hitl_review_window_bounds_accepted(self, value: int) -> None:
-        entity = PipelineEntity.model_validate({"name": "sample", "hitl_review_window_seconds": value})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "hitl_review_window_seconds": value})
         assert entity.hitl_review_window_seconds == value
 
     def test_mixed_case_max_autonomy_level_is_normalised(self) -> None:
         """FAR-1163: a case-variant ceiling in an apply YAML must hash
         canonical — the server stores the canonical spelling, so hashing the
         raw input would produce perpetual plan drift."""
-        entity = PipelineEntity.model_validate({"name": "sample", "max_autonomy_level": "FULLY_AUTONOMOUS"})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "max_autonomy_level": "FULLY_AUTONOMOUS"})
         assert entity.max_autonomy_level == "fully_autonomous"
         assert entity.managed_view()["max_autonomy_level"] == "fully_autonomous"
 
     def test_invalid_max_autonomy_level_rejected_at_load(self) -> None:
         """An unparseable ceiling fails at config load, not at apply time."""
         with pytest.raises(ValidationError, match="Invalid max_autonomy_level"):
-            PipelineEntity.model_validate({"name": "sample", "max_autonomy_level": "banana"})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "max_autonomy_level": "banana"})
 
     def test_null_max_autonomy_level_passes_through(self) -> None:
         """FAR-1221: a DECLARED null is managed — it hashes into the view (and
         the executor clears the live ceiling) instead of being indistinguishable
         from an omitted key."""
-        entity = PipelineEntity.model_validate({"name": "sample", "max_autonomy_level": None})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "max_autonomy_level": None})
         assert entity.max_autonomy_level is None
         assert entity.manages_max_autonomy
         assert "max_autonomy_level" in entity.managed_view()
@@ -509,17 +521,17 @@ class TestPipelineEntityContracts:
 
     def test_omitted_max_autonomy_level_is_not_managed(self) -> None:
         """Omitting the key leaves a UI-set ceiling untouched (no drift, no write)."""
-        entity = PipelineEntity.model_validate({"name": "sample"})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample"})
         assert not entity.manages_max_autonomy
         assert "max_autonomy_level" not in entity.managed_view()
 
     def test_declared_max_autonomy_level_is_managed(self) -> None:
-        entity = PipelineEntity.model_validate({"name": "sample", "max_autonomy_level": "notify_on_complete"})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "max_autonomy_level": "notify_on_complete"})
         assert entity.manages_max_autonomy
         assert entity.managed_view()["max_autonomy_level"] == "notify_on_complete"
 
     def test_managed_view_carries_resolved_owner_ids(self) -> None:
-        entity = PipelineEntity.model_validate({"name": "sample"})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample"})
         view = entity.managed_view(business_owner_id="20000000-0000-0000-0000-0000000000b1", reliability_owner_id=None)
         assert view["business_owner_id"] == "20000000-0000-0000-0000-0000000000b1"
         assert view["reliability_owner_id"] is None
@@ -527,14 +539,14 @@ class TestPipelineEntityContracts:
     def test_runtime_limits_round_trip_into_managed_view(self) -> None:
         """FAR-1294: a declared node timeout / run duration cap is hashed into
         the managed view, so the generic plan diff reports drift on both."""
-        entity = PipelineEntity.model_validate({"name": "sample", "node_timeout_seconds": 600, "max_duration_seconds": 7200})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "node_timeout_seconds": 600, "max_duration_seconds": 7200})
         assert entity.node_timeout_seconds == 600
         assert entity.max_duration_seconds == 7200
         assert entity.managed_view()["node_timeout_seconds"] == 600
         assert entity.managed_view()["max_duration_seconds"] == 7200
 
     def test_declared_runtime_limits_are_managed(self) -> None:
-        entity = PipelineEntity.model_validate({"name": "sample", "node_timeout_seconds": 600, "max_duration_seconds": 7200})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "node_timeout_seconds": 600, "max_duration_seconds": 7200})
         assert entity.manages_node_timeout
         assert entity.manages_max_duration
 
@@ -543,7 +555,7 @@ class TestPipelineEntityContracts:
         keys are absent from the view, so they are never hashed (no drift) and
         never written. The columns are NOT NULL, so omission cannot clear them
         the way it clears the nullable ``hitl_review_window_seconds``."""
-        entity = PipelineEntity.model_validate({"name": "sample"})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample"})
         assert not entity.manages_node_timeout
         assert not entity.manages_max_duration
         assert "node_timeout_seconds" not in entity.managed_view()
@@ -551,7 +563,7 @@ class TestPipelineEntityContracts:
 
     def test_declaring_one_runtime_limit_leaves_the_other_unmanaged(self) -> None:
         """The two keys are gated independently."""
-        entity = PipelineEntity.model_validate({"name": "sample", "node_timeout_seconds": 600})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "node_timeout_seconds": 600})
         assert entity.manages_node_timeout
         assert not entity.manages_max_duration
         assert "node_timeout_seconds" in entity.managed_view()
@@ -563,18 +575,18 @@ class TestPipelineEntityContracts:
         and the DB CHECK ``node_timeout_seconds > 0`` enforce; a bad value
         fails at config load, not at apply."""
         with pytest.raises(ValidationError):
-            PipelineEntity.model_validate({"name": "sample", "node_timeout_seconds": value})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "node_timeout_seconds": value})
 
     @pytest.mark.parametrize("value", [0, -1])
     def test_max_duration_out_of_bounds_rejected(self, value: int) -> None:
         """Same ``ge=1`` floor as above, mirrored from the DB CHECK
         ``max_duration_seconds > 0`` (migration 0186)."""
         with pytest.raises(ValidationError):
-            PipelineEntity.model_validate({"name": "sample", "max_duration_seconds": value})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "max_duration_seconds": value})
 
     @pytest.mark.parametrize("value", [1, 604800])
     def test_runtime_limits_bounds_accepted(self, value: int) -> None:
-        entity = PipelineEntity.model_validate({"name": "sample", "node_timeout_seconds": value, "max_duration_seconds": value})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "node_timeout_seconds": value, "max_duration_seconds": value})
         assert entity.node_timeout_seconds == value
         assert entity.max_duration_seconds == value
         assert entity.managed_view()["node_timeout_seconds"] == value
@@ -585,24 +597,25 @@ class TestPipelineEntityContracts:
         null could never be applied: fail at config load with the field named
         instead of deferring to a 422 mid-apply."""
         with pytest.raises(ValidationError, match="node_timeout_seconds cannot be set to null"):
-            PipelineEntity.model_validate({"name": "sample", "node_timeout_seconds": None})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "node_timeout_seconds": None})
 
     def test_null_max_duration_rejected(self) -> None:
         with pytest.raises(ValidationError, match="max_duration_seconds cannot be set to null"):
-            PipelineEntity.model_validate({"name": "sample", "max_duration_seconds": None})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "max_duration_seconds": None})
 
     def test_boolean_runtime_limits_rejected(self) -> None:
         """YAML 1.1 resolves ``on``/``yes`` to True and pydantic's lax int
         coercion would turn that into 1 — a one-second kill switch that applies
         cleanly and then converges (1 == 1), so no later apply re-flags it."""
         with pytest.raises(ValidationError, match="node_timeout_seconds must be a number of seconds, not a boolean"):
-            PipelineEntity.model_validate({"name": "sample", "node_timeout_seconds": True})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "node_timeout_seconds": True})
         with pytest.raises(ValidationError, match="max_duration_seconds must be a number of seconds, not a boolean"):
-            PipelineEntity.model_validate({"name": "sample", "max_duration_seconds": False})
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "max_duration_seconds": False})
 
     def test_declared_graph_managed_view_includes_graph(self) -> None:
         entity = PipelineEntity.model_validate(
             {
+                "workspace": "Default",
                 "name": "sample",
                 "graph": {
                     "nodes": [
@@ -624,6 +637,7 @@ class TestPipelineEntityContracts:
             "entities": {
                 "pipelines": [
                     {
+                        "workspace": "Default",
                         "name": "sample",
                         "graph": {
                             "nodes": [
@@ -649,6 +663,7 @@ class TestPipelineEntityContracts:
             "entities": {
                 "pipelines": [
                     {
+                        "workspace": "Default",
                         "name": "sample",
                         "graph": {
                             "nodes": [
@@ -719,6 +734,7 @@ class TestPipelineEntityContracts:
             "entities": {
                 "pipelines": [
                     {
+                        "workspace": "Default",
                         "name": "sample",
                         "graph": {
                             "nodes": [
@@ -756,6 +772,7 @@ class TestPipelineEntityContracts:
             "entities": {
                 "pipelines": [
                     {
+                        "workspace": "Default",
                         "name": "sample",
                         "graph": {
                             "nodes": [
@@ -791,6 +808,7 @@ class TestPipelineEntityContracts:
             "entities": {
                 "pipelines": [
                     {
+                        "workspace": "Default",
                         "name": "sample",
                         "graph": {
                             "nodes": [
@@ -855,6 +873,7 @@ class TestPipelineEntityContracts:
             "entities": {
                 "pipelines": [
                     {
+                        "workspace": "Default",
                         "name": "sample",
                         "graph": {
                             "nodes": [
@@ -1089,7 +1108,7 @@ class TestPipelineGraphSecretParity:
         from farna.cli.apply.models import PipelineEntity, strip_secret_shaped_graph
         from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 
-        entity = PipelineEntity.model_validate({"name": "sample", "graph": self.DECLARED})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "graph": self.DECLARED})
         view = entity.managed_view(graph=self.DECLARED)
         assert view["graph"] == strip_secret_shaped_graph(self.DECLARED)
         assert view["graph"]["nodes"][0]["env_vars"]["FARNA_CONTROL_USERS"] == SENSITIVE_VALUE_MASK
@@ -1331,7 +1350,7 @@ class TestForwardReferenceMergeGate:
                 "entities": {"triggers": [{"pipeline": "later", "name": "hook", "trigger_type": "webhook"}]},
             }
         )
-        other = _config({"api_version": "farna.dev/v1", "entities": {"pipelines": [{"name": "later"}]}})
+        other = _config({"api_version": "farna.dev/v1", "entities": {"pipelines": [{"workspace": "Default", "name": "later"}]}})
         with pytest.raises(ApplyConfigError, match="forward-references"):
             base.merge_entities(other)
 
@@ -1339,7 +1358,7 @@ class TestForwardReferenceMergeGate:
         base = _config(
             {
                 "api_version": "farna.dev/v1",
-                "entities": {"pipelines": [{"name": "p"}]},
+                "entities": {"pipelines": [{"workspace": "Default", "name": "p"}]},
             }
         )
         other = _config(
@@ -1377,3 +1396,27 @@ class TestFarnaAgentModelCoverage:
             {"description": "d", "owner_team_id": None, "visibility": "org", "default_map": False},
         )
         assert system_map.status == "unchanged"
+
+
+class TestPipelineWorkspaceDeclaration:
+    """FAR-3746 / ADR 077 §10: workspace is a required pipeline declaration."""
+
+    def test_workspace_is_required(self) -> None:
+        with pytest.raises(ValidationError, match="workspace"):
+            PipelineEntity.model_validate({"name": "sample"})
+
+    def test_workspace_none_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="workspace is required"):
+            PipelineEntity.model_validate({"name": "sample", "workspace": None})
+
+    def test_workspace_non_string_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="workspace must be a workspace name or UUID string"):
+            PipelineEntity.model_validate({"name": "sample", "workspace": 42})
+
+    def test_blank_workspace_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="workspace must not be empty"):
+            PipelineEntity.model_validate({"name": "sample", "workspace": "   "})
+
+    def test_workspace_is_trimmed(self) -> None:
+        entity = PipelineEntity.model_validate({"name": "sample", "workspace": "  Default  "})
+        assert entity.workspace == "Default"

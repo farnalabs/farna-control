@@ -6,7 +6,7 @@ from collections.abc import Callable
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
@@ -295,6 +295,12 @@ def set_first_boot_guard(guard: Callable[[], None] | None) -> None:
 #: the fire-time window and the claim's ``expires_at`` can never diverge.
 HITL_CLAIM_TTL_SECONDS: Final[int] = 900  # 15 minutes — see Settings.hitl_review_cancel_grace_seconds
 
+#: The self-reported model-cost floor: any report below this is not a report,
+#: closing the spend-evasion hole where a 1e-9 report suppressed the estimate.
+#: Used as the default/ge-bound of the three cost-tracking knobs so a sub-floor
+#: knob cannot silently disable the floor.
+_SELF_REPORTED_COST_FLOOR: Final[Decimal] = Decimal("0.000001")
+
 
 def _canonicalise_init_field_names(settings_cls: type[BaseSettings], values: dict[str, Any]) -> dict[str, Any]:
     """Rename bare field-name constructor kwargs onto their declared alias.
@@ -438,6 +444,12 @@ class Settings(BaseSettings):
     # Human-readable identity stamped into the signed manifest as the exporter.
     # Empty (default) falls back to "modulo". Never a credential.
     evidence_exporter_identity: str = Field("", validation_alias="FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY")
+
+    # Segregation of duties for release sign-off: what happens when the signer
+    # authored a change in the release window. ``refuse_author`` (default)
+    # refuses; ``second_approver`` requires an independent second approver.
+    # Server configuration on purpose: the person signing cannot choose it.
+    release_signoff_policy: Literal["refuse_author", "second_approver"] = Field("refuse_author", validation_alias="FARNA_CONTROL_RELEASE_SIGNOFF_POLICY")
 
     # Version-notification update check. DEFAULT OFF: when the egress ceiling
     # is false the instance constructs and calls NO HTTP client on any update

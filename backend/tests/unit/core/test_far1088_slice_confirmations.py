@@ -57,6 +57,7 @@ def _progressing_row(
     now = datetime.now(UTC)
     return SimpleNamespace(
         id=uuid.uuid4(),
+        queue_priority=5,
         pipeline_id=uuid.uuid4(),
         status="running",
         dispatcher="saq",
@@ -156,6 +157,7 @@ class TestHealthyRunNeverSelectedByNodelessMachinery:
 def _make_run(**overrides: object) -> MagicMock:
     run = MagicMock()
     run.id = _RUN_ID
+    run.queue_priority = 5
     run.status = "complete"
     run.pipeline_id = _PIPELINE_ID
     run.pipeline = None

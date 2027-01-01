@@ -52,7 +52,7 @@ _REQUIRED_ROW_TEXT_FIELDS = (
 _EXPECTED_COVERAGE: dict[str, dict[str, int]] = {
     "soc2": {
         COVERAGE_SATISFIED: 3,
-        COVERAGE_SUPPORTED: 9,
+        COVERAGE_SUPPORTED: 10,
         COVERAGE_CUSTOMER_RESPONSIBILITY: 4,
         COVERAGE_GAP: 0,
     },

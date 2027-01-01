@@ -107,6 +107,7 @@ class TestNoSaqEvictionRedispatch:
             # not a missing attribute (held back).
             dispatch_phase=None,
             reconcile_admitted=True,
+            queue_priority=5,
         )
 
         redis = MagicMock()

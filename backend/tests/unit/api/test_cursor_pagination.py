@@ -201,6 +201,7 @@ class TestPipelinesEndpointCursor:
         pipeline.owner_team_id = None
         pipeline.folder_id = None
         pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
         pipeline.lock_wait_timeout_seconds = 300
         pipeline.node_timeout_seconds = 300
         pipeline.run_context_defaults = {}
@@ -250,6 +251,7 @@ class TestPipelinesEndpointCursor:
         pipeline.owner_team_id = None
         pipeline.folder_id = None
         pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
         pipeline.lock_wait_timeout_seconds = 300
         pipeline.node_timeout_seconds = 300
         pipeline.run_context_defaults = {}

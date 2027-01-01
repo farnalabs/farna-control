@@ -37,7 +37,7 @@ async def _seed_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, account_id: 
     try:
         async with eng.connect() as conn, conn.begin():
             await conn.execute(
-                text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, run_context_defaults, visibility, max_concurrent_runs) VALUES (:id, :oid, :uid, :pname, '[]'::json, '{}'::json, 'org', 5)"),
+                text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, run_context_defaults, visibility, max_concurrent_runs, workspace_id) VALUES (:id, :oid, :uid, :pname, '[]'::json, '{}'::json, 'org', 5, test_default_workspace(:oid))"),
                 {
                     "id": str(pipeline_id),
                     "oid": str(org_id),

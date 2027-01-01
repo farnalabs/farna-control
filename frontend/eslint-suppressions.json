@@ -14,11 +14,6 @@
       "count": 1
     }
   },
-  "src/__tests__/AdminCostBreakdownView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 21
-    }
-  },
   "src/__tests__/AdminCostControlsView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 10
@@ -79,11 +74,6 @@
       "count": 3
     }
   },
-  "src/__tests__/HitlReviewCard.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 28
-    }
-  },
   "src/__tests__/LibraryView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 4
@@ -129,11 +119,6 @@
       "count": 11
     }
   },
-  "src/__tests__/PipelineEditorViewMobileFit.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 22
-    }
-  },
   "src/__tests__/PipelineEditorViewQueueTimeout.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
@@ -177,11 +162,6 @@
   "src/__tests__/RunDetailViewCoverage.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "src/__tests__/RunsListView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 19
     }
   },
   "src/__tests__/SchemaListView.spec.ts": {

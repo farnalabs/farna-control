@@ -113,7 +113,7 @@ async def _seed(
         )
     )
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
@@ -301,6 +301,11 @@ async def test_block_e2e_publishes_terminal_verdict_through_real_dispatch(
     assert run.error_code == "check.blocked"
 
     connector = MagicMock()
+    connector.credential_class = "static"
+    connector.with_agent_identity = MagicMock(return_value=connector)
+    connector.with_issued_credential = MagicMock(return_value=connector)
+    connector.issue_connector_credential = AsyncMock(return_value=None)
+    connector.revoke_connector_credential = AsyncMock(return_value=False)
     connector.write = AsyncMock(return_value={"state": "failure"})
     hub = MagicMock()
     hub.get = MagicMock(return_value=connector)

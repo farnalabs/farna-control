@@ -10,6 +10,9 @@ LICENSED tier — community when no valid signed license is present, even when
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+from fastapi import HTTPException
+
 from farna.api.routes.admin import BillingOverviewResponse, admin_billing_overview
 from farna.auth.jwt import TenantPrincipal
 from farna.core.license import LicenseData, LicenseValidation
@@ -127,3 +130,33 @@ class TestBillingOverviewPlanTier:
         resp = await _invoke(_org("community"))
         assert resp.plan_id == "community"
         assert resp.plan_tier == "community"
+
+    async def test_overview_serialises_spend_limit_and_organisation_license_key(self) -> None:
+        org = _org("team")
+        org.daily_spend_limit = 25
+        org.settings_json = {"license_key": "org-key"}
+        resp = await _invoke(org)
+        assert resp.plan_tier == "community"
+        assert resp.daily_spend_limit == 25.0
+        assert resp.license_key == "org-key"
+        assert resp.total_users == 0
+        assert resp.total_teams == 0
+        assert resp.total_pipelines == 0
+        assert resp.total_runs_this_month == 0
+
+
+async def test_missing_organisation_returns_404() -> None:
+    org_id = uuid.uuid4()
+    settings = MagicMock()
+    settings.license_key = ""
+    with (
+        patch("farna.api.routes.admin.set_rls_org"),
+        patch("farna.api.routes.admin.get_organisation", new_callable=AsyncMock, return_value=None),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await admin_billing_overview(
+            current_user=_principal(org_id),
+            session=_session(),
+            settings=settings,
+        )
+    assert exc_info.value.status_code == 404

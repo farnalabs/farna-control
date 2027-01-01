@@ -63,7 +63,7 @@ export async function mountAssistantRaw(): Promise<VueWrapper> {
 export async function mountAssistant(overrides: MountAssistantOverrides = {}): Promise<VueWrapper> {
   const { api } = await import('../../lib/api/client')
   const availableProviders = overrides.availableProviders ?? mockAvailableProviders
-  vi.mocked(api.GET).mockImplementation((path: string) => {
+  vi.mocked(api.GET).mockImplementation(((path: string) => {
     if (path === '/api/v1/admin/assistant/config') {
       return Promise.resolve({ data: { ...mockAssistantConfig, ...overrides.configOverrides }, error: undefined })
     }
@@ -83,7 +83,7 @@ export async function mountAssistant(overrides: MountAssistantOverrides = {}): P
       return Promise.resolve({ data: { items: [] }, error: undefined })
     }
     return Promise.resolve({ data: null, error: undefined })
-  })
+  }) as never)
 
   return mountAssistantRaw()
 }

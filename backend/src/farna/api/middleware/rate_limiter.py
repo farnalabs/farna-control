@@ -20,10 +20,25 @@ import jwt
 from fastapi import FastAPI, Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.models.problem import ProblemDetail, ProblemType
+from farna.auth.scim_oauth import (
+    CLIENT_BUDGET_ATTRIBUTE,
+    TOKEN_PATH,
+    InvalidScimTokenError,
+    ScimTokenClaims,
+    decode_access_token,
+)
+from farna.core.rate_limiter import (
+    AUTH_RATELIMIT_UNAVAILABLE_ERRORS,
+    RateLimiterRegistry,
+    RateLimitRule,
+    TokenBucket,
+    auth_ratelimit_unavailable,
+)
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
-from farna.core.rate_limiter import RateLimiterRegistry, RateLimitRule, TokenBucket
 from farna.core.runtime_config.key_bridge import override_or
+from farna.scim.schema import SCIM_PATH_PREFIX as SCIM_API_PATH_PREFIX
 from farna.settings import Settings, get_settings
 
 RATELIMIT_BYPASS_HEADER = "FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN"
@@ -371,7 +386,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 return ProblemDetail.from_type(
                     ProblemType.RATE_LIMITED,
                     detail="Rate limit exceeded. Try again later.",
-                ).to_response(headers={"Retry-After": str(retry_after)})
+                ).to_response(headers={RETRY_AFTER_HEADER: str(retry_after)})
         response: Response = await call_next(request)
         return response
 
@@ -611,13 +626,20 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         ip = self._client_ip(request)
-        allowed, retry_after = await self._rate_limiter.check_login(ip)
+        try:
+            allowed, retry_after = await self._rate_limiter.check_login(ip)
+        except AUTH_RATELIMIT_UNAVAILABLE_ERRORS:
+            detail, retry_after_value = auth_ratelimit_unavailable("Authentication is temporarily unavailable", ip)
+            return ProblemDetail.from_type(
+                ProblemType.SERVICE_UNAVAILABLE,
+                detail=detail,
+            ).to_response(headers={RETRY_AFTER_HEADER: retry_after_value})
         if not allowed:
             _log.warning("auth_ratelimit.exceeded", extra={"ip": ip, "retry_after": retry_after})
             return ProblemDetail.from_type(
                 ProblemType.RATE_LIMITED,
                 detail="Too many login attempts. Try again later.",
-            ).to_response(headers={"Retry-After": str(retry_after)})
+            ).to_response(headers={RETRY_AFTER_HEADER: str(retry_after)})
 
         return await call_next(request)
 
@@ -701,6 +723,81 @@ def _scim_token_key(request: Request) -> str | None:
     if token is None:
         return None
     return f"tok:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _is_scim_api_path(path: str) -> bool:
+    """Whether *path* is on the SCIM 2.0 API router (``/scim/v2...``).
+
+    The bare ``/scim`` and ``/scim/`` paths are the front-door/unknown-path
+    surface: they are not SCIM routes, resolve no authentication dependency and
+    therefore never need the durable bearer-override store read.
+    """
+    return path == SCIM_API_PATH_PREFIX or path.startswith(f"{SCIM_API_PATH_PREFIX}/")
+
+
+async def _refresh_scim_token_override(request: Request, settings: Settings) -> None:
+    """Refresh the durable SCIM bearer override into this process's store.
+
+    The session comes from the ``audit_session`` dependency seam so a test can
+    substitute a double exactly as the other isolated SCIM writes do. The read
+    is TTL-cached and single-flight (``durable.refresh_persisted_overrides``),
+    so concurrent callers share one database transaction.
+    """
+    from farna.core.audit_coverage import audit_session
+    from farna.core.runtime_config.durable import refresh_persisted_overrides
+
+    app = request.scope.get("app")
+    overrides = getattr(app, "dependency_overrides", {})
+    provider = overrides.get(audit_session, audit_session)
+    await refresh_persisted_overrides(provider, settings)
+
+
+class ScimTokenOverrideMiddleware(BaseHTTPMiddleware):
+    """Adopt a durable SCIM token rotation before SCIM authentication runs.
+
+    The durable override (persisted encrypted in ``system_config`` so a rotation
+    is shared across processes and survives a restart) is refreshed into this
+    process's runtime-config store through the TTL-cached, single-flight helper
+    — at most one database transaction per
+    :data:`~farna.core.runtime_config.durable.DURABLE_OVERRIDE_REFRESH_TTL_SECONDS`
+    window per process, regardless of request volume. The refresh is attempted
+    only for a SCIM API path (``/scim/v2...``) that presents a bearer
+    credential: missing-bearer requests, the bare ``/scim`` / ``/scim/`` paths
+    and a disabled surface never touch the store. It sits outside the
+    rejected-write recorder and the SCIM limiter so both see the refreshed
+    value.
+
+    This middleware never decides the response. A failed refresh is logged and
+    recorded on ``request.state.scim_token_override_unavailable``; the SCIM
+    limiter enforces its lockout and request ceiling first and only then fails
+    closed with ``503`` for the request that needed the store, so throttled
+    traffic is still throttled and unauthenticated or unknown-path traffic is
+    not turned into a 503.
+    """
+
+    def __init__(self, app: FastAPI, settings: Settings | None = None) -> None:
+        super().__init__(app)
+        resolved = settings or get_settings()
+        self._scim_enabled = resolved.scim_enabled
+        self._settings = resolved
+
+    async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        if self._needs_token_override(request):
+            try:
+                await _refresh_scim_token_override(request, self._settings)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _log.warning(
+                    "scim.token_override_load_failed",
+                    extra={"path": request.url.path},
+                    exc_info=True,
+                )
+                request.state.scim_token_override_unavailable = True
+        return await call_next(request)
+
+    def _needs_token_override(self, request: Request) -> bool:
+        return self._scim_enabled and _is_scim_api_path(request.url.path) and _bearer_token(request) is not None
 
 
 class _ScimFailureTracker:
@@ -844,9 +941,10 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     ``/scim``, so the shared bearer was an unthrottled online guessing oracle.
     This middleware adds:
 
-    * a request ceiling per presented bearer token (keyed by a digest of the
-      credential, never the credential), falling back to a per-source-IP bucket
-      only when no bearer credential is presented;
+    * a request ceiling per presented bearer credential (a static bearer token
+      keyed by a digest of the credential, never the credential; an OAuth access
+      token keyed by client id and secret generation), falling back to a
+      per-source-IP bucket only when no bearer credential is presented;
     * a per-identity failed-authentication lockout with escalating backoff;
     * a global failed-attempt ceiling across every identity, which bounds an
       attacker who rotates tokens and source IPs on each guess.
@@ -856,6 +954,19 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     address collapses to the proxy IP, so a shared IP bucket would let one
     caller's traffic exhaust the valid identity provider's budget. The global
     failure ceiling absorbs what the per-IP bucket used to bound.
+
+    A signature-valid, unexpired OAuth access token counts as a
+    valid credential too, and is bucketed by its client id and secret generation
+    rather than by the token itself, so minting another token for the same secret
+    generation never buys a fresh request budget. A rotation starts the new
+    generation's bucket, so a token outliving a rotation cannot spend the new
+    secret's budget: once a newer generation has been seen, all older ones share
+    one ``:stale`` bucket.
+
+    The token endpoint is throttled on its refusals only (see
+    :meth:`_dispatch_token_request`): behind a shared proxy IP, anything that
+    refused a request before its client secret was checked would let an
+    anonymous caller stop the real identity provider from getting tokens.
 
     A request presenting the configured SCIM token bypasses the failed-auth
     lockout (including the global one) so another token's guesses cannot lock
@@ -878,8 +989,11 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         self._max_requests = resolved.scim_rate_limit_requests
         self._window_s = resolved.scim_rate_limit_window_seconds
         self._bypass_token = resolved.ratelimit_bypass_token
-        self._valid_token = resolved.scim_token
+        self._boot_scim_token = resolved.scim_token
+        self._secret_key = resolved.secret_key
         self._registry = registry or _create_registry(resolved)
+        #: Newest secret generation this process has seen per OAuth client.
+        self._latest_generation: dict[str, int] = {}
         if isinstance(self._registry, _NoopRateLimiter):
             # The shared request ceiling needs Redis, exactly like the auth
             # limiter. Without it the failed-auth lockout below is the only
@@ -894,12 +1008,20 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         )
 
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        override_unavailable = getattr(request.state, "scim_token_override_unavailable", False) is True
         if not self._is_limited_request(request):
+            if override_unavailable:
+                return self._authentication_configuration_unavailable()
             return await call_next(request)
+        if request.url.path == TOKEN_PATH:
+            return await self._dispatch_token_request(request, call_next)
 
-        token_key = _scim_token_key(request)
-        presented_token = _bearer_token(request)
-        valid_token = self._presented_token_is_valid(presented_token)
+        valid_token, token_key = self._credential_identity(request)
+        # A failed durable-override refresh must not trust the possibly stale
+        # in-memory token: fail closed on the valid-token bypass so the lockout
+        # and request-ceiling checks below are still enforced first.
+        if override_unavailable:
+            valid_token = False
         ip_key = f"ip:{_request_client_ip(request)}"
         failure_keys = [ip_key] if token_key is None else [ip_key, token_key]
 
@@ -917,8 +1039,34 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             _log.warning("scim_ratelimit.exceeded", extra={"identity": token_key or ip_key})
             return self._too_many(exhausted_retry_after, "SCIM rate limit exceeded. Try again later.")
 
-        response: Response = await call_next(request)
+        if override_unavailable:
+            return self._authentication_configuration_unavailable()
 
+        response: Response = await call_next(request)
+        await self._record_outcome(response, valid_token, failure_keys)
+        return response
+
+    def _credential_identity(self, request: Request) -> tuple[bool, str | None]:
+        """The presented credential's validity and its bucket key."""
+        presented_token = _bearer_token(request)
+        oauth_claims = self._oauth_claims(presented_token)
+        if oauth_claims is not None:
+            return True, self._client_bucket_key(oauth_claims)
+        return self._presented_token_is_valid(presented_token), _scim_token_key(request)
+
+    def _client_bucket_key(self, claims: ScimTokenClaims) -> str:
+        """The bucket identity of a verified access token's client and generation."""
+        client_id, generation = claims.client_id, claims.generation
+        latest = self._latest_generation.get(client_id)
+        if latest is not None and generation < latest:
+            return f"client:{client_id}:stale"
+        if latest is None and len(self._latest_generation) >= _SCIM_FAILURE_MAX_KEYS:
+            del self._latest_generation[next(iter(self._latest_generation))]
+        self._latest_generation[client_id] = generation
+        return f"client:{client_id}:{generation}"
+
+    async def _record_outcome(self, response: Response, valid_token: bool, failure_keys: list[str]) -> None:
+        """Feed the failed-auth counters from the upstream route's response."""
         if response.status_code == 401 and not valid_token:
             for key in failure_keys:
                 await self._failures.record_failure(key)
@@ -926,7 +1074,36 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         elif response.status_code < 300:
             for key in failure_keys:
                 await self._failures.record_success(key)
+
+    async def _dispatch_token_request(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        """Let the route check the secret first, then throttle what it refused.
+
+        A proven client spends its own budget, which only holders of its secret
+        can consume. Refusals share the source-IP budget and lockout. Guessing a
+        256-bit secret is not made feasible by checking it before the lockout.
+        """
+        setattr(request.state, CLIENT_BUDGET_ATTRIBUTE, self._consume_client_budget)
+        response = await call_next(request)
+        # A 429 from the route is a proven client over its own budget.
+        if response.status_code < 400 or response.status_code == 429:
+            return response
+
+        ip_key = f"ip:{_request_client_ip(request)}"
+        blocked = await self._lockout_response([ip_key])
+        if blocked is not None:
+            return blocked
+        retry_after = await self._consume_requests(ip_key, None)
+        if retry_after is not None:
+            return self._too_many(retry_after, "SCIM rate limit exceeded. Try again later.")
+        if response.status_code == 401:
+            await self._failures.record_failure(ip_key)
+            await self._failures.record_global_failure()
         return response
+
+    async def _consume_client_budget(self, client_id: str) -> int | None:
+        """Spend one token request of a proven client; retry-after when exhausted."""
+        allowed, retry_after = await self._consume_request_key(f"scim:issue:{client_id}")
+        return None if allowed else retry_after
 
     async def _lockout_response(self, failure_keys: list[str]) -> Response | None:
         """Return a 429 when a failed-auth lockout is active, else ``None``.
@@ -946,10 +1123,30 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         return None
 
     def _presented_token_is_valid(self, presented_token: str | None) -> bool:
-        """Whether *presented_token* is the configured SCIM bearer, in constant time."""
-        if not presented_token or not self._valid_token:
+        """Whether *presented_token* is the configured SCIM bearer, in constant time.
+
+        The effective token is resolved per request from the runtime-config store
+        (refreshed from the durable persisted override by
+        ``ScimTokenOverrideMiddleware`` before this limiter runs); the boot
+        token is the fallback.
+        """
+        valid_token = override_or("FARNA_CONTROL_SCIM_TOKEN", self._boot_scim_token)
+        if not presented_token or not valid_token:
             return False
-        return hmac.compare_digest(presented_token.encode("utf-8"), self._valid_token.encode("utf-8"))
+        return hmac.compare_digest(presented_token.encode("utf-8"), valid_token.encode("utf-8"))
+
+    def _oauth_claims(self, presented_token: str | None) -> ScimTokenClaims | None:
+        """The verified claims of a presented OAuth access token, else ``None``.
+
+        Signature and expiry only: revocation is enforced by the route, so a
+        revoked token is refused there and still consumes this request budget.
+        """
+        if not presented_token:
+            return None
+        try:
+            return decode_access_token(presented_token, self._secret_key)
+        except InvalidScimTokenError:
+            return None
 
     def _is_limited_request(self, request: Request) -> bool:
         if not self._enabled or not _is_scim_path(request.url.path):
@@ -998,6 +1195,13 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         return True, 0
 
     @staticmethod
+    def _authentication_configuration_unavailable() -> Response:
+        """Render the fail-closed SCIM 503 when the durable override store is unreadable."""
+        from farna.api.scim.errors import scim_error_response
+
+        return scim_error_response(503, "SCIM authentication configuration is temporarily unavailable")
+
+    @staticmethod
     def _too_many(retry_after: int, detail: str) -> Response:
         """Render a SCIM 429 as the RFC 7644 error envelope.
 
@@ -1014,7 +1218,7 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             429,
             detail,
             scim_type=SCIM_TYPE_TOO_MANY,
-            headers={"Retry-After": str(max(1, retry_after))},
+            headers={RETRY_AFTER_HEADER: str(max(1, retry_after))},
         )
 
 

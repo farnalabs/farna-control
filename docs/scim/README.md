@@ -12,6 +12,7 @@ and the external claim flip is approved. Partial live recordings exist (see
 | Document | What it is |
 |---|---|
 | [provisioning.md](provisioning.md) | **DRAFT** operator guide: scope, enabling, endpoints, front-door routing, rate limits, supported capabilities, lifecycle, non-goals and known gaps. |
+| [directory-checks.md](directory-checks.md) | **DRAFT** operator guide for the report-only directory membership check (slice 1): connection, team-to-group links, runs, findings and known limits. Not verified against real Okta or Entra tenants. |
 | [okta-setup.md](okta-setup.md) | **DRAFT** Okta SCIM 2.0 setup guide, partly checked against a recording. |
 | [entra-setup.md](entra-setup.md) | **DRAFT** Microsoft Entra setup guide, partly checked against a recording. |
 | [evidence/](evidence/) | Anonymised recordings of real Okta and Entra traffic, with a manifest per run. |
@@ -137,10 +138,10 @@ shipped proxy configs route `/scim/`. The compose-backed end-to-end suite proves
 the behaviour over HTTP through the shipped front door (`deploy/nginx/default.conf`)
 against a real migrated backend: SCIM `401`/`200`/`404`/`413`/`429` responses
 with the SCIM media type and envelopes, the SPA fallback for client routes, and
-no SPA capture of `/scim`. Every shipped nginx front door keeps the bare `/scim`
-canonicalisation redirect relative (`absolute_redirect off`), so a front door
-published on a non-default port returns a `Location` that preserves the client's
-origin and port (FAR-3493). Run it locally with Docker:
+no SPA capture of `/scim`. Every shipped nginx front door proxies both bare
+`/scim` and `/scim/` to the backend, so bare `/scim` answers the SCIM `404`
+error envelope (no redirect) while preserving the published origin and port.
+Run it locally with Docker:
 
 ```bash
 cd backend
@@ -217,8 +218,8 @@ IdP cycle — not full RFC 7643/7644 coverage. Explicit non-goals remain
 unsupported and are not claimed as covered: bulk (`/Bulk`), sorting
 (`sortBy` / `sortOrder`), ETag / `meta.version` / conditional requests,
 `/Me`, POST `/.search` (search is supported only through `GET` with `filter`),
-`changePassword`, and per-tenant tokens (one shared boot-configured bearer
-targets one organisation). See `conformance-matrix.md` for the full list. The self-test
+`changePassword`, and per-tenant tokens (the static bearer and every
+[OAuth client](oauth-client-credentials.md) target one organisation). See `conformance-matrix.md` for the full list. The self-test
 `backend/tests/e2e/scim_conformance/test_gate_classifier.py` pins that every
 `ERROR`, `DEVIATION` and `CRITICAL` outcome is classified unexpected and makes
 the report not ok.

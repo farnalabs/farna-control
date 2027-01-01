@@ -42,6 +42,12 @@ def _require_engine() -> None:
         pytest.skip("no reachable Docker engine (docker-marked tests)")
 
 
+@pytest.fixture(autouse=True)
+def _unmediated_egress_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These container tests exercise the substrate, not mediated egress."""
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+
+
 @pytest.fixture(scope="module")
 def runner_image() -> str:
     """A local stand-in for the first-party modulo-runner image.

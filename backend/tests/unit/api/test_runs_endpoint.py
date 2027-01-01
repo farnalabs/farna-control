@@ -40,6 +40,7 @@ from farna.core.pipeline_engine.recovery import (
     GuardrailOverrideRequiredError,
 )
 from farna.core.rate_limiter import TokenBucketRegistry
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
@@ -92,6 +93,7 @@ def _make_pipeline() -> MagicMock:
     p.owner_team_id = None
     p.folder_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
@@ -121,6 +123,7 @@ def _make_run(
 ) -> MagicMock:
     r = MagicMock()
     r.id = _RUN_ID
+    r.queue_priority = 5
     r.pipeline_id = _PIPELINE_ID
     r.pipeline_name = "Test Pipeline"
     r.pipeline = None
@@ -1322,6 +1325,57 @@ def test_list_runs_includes_execution_origin(client: TestClient) -> None:
     assert item["execution_origin"] == "dispatched"
 
 
+def test_run_detail_and_list_expose_the_stored_queue_priority(client: TestClient) -> None:
+    run = _make_run(status="complete")
+    run.queue_priority = 2
+
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        detail = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert detail.status_code == 200
+    assert detail.json()["queue_priority"] == 2
+
+    run_id = uuid.uuid4()
+    listed = _make_listable_run(run_id)
+    listed.queue_priority = 2
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([listed], 1),
+        ),
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        listing = client.get("/api/v1/runs")
+
+    assert listing.status_code == 200
+    assert listing.json()["items"][0]["queue_priority"] == 2
+
+
+def test_run_read_rejects_out_of_range_priority(client: TestClient) -> None:
+    run = _make_run(status="complete")
+    run.queue_priority = 10
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+    assert resp.status_code == 500
+
+
 def test_list_runs_execution_origin_null_when_absent(client: TestClient) -> None:
     run_id = uuid.uuid4()
     run = _make_listable_run(run_id)
@@ -1523,6 +1577,7 @@ def test_run_response_populates_guardrail_summary(client: TestClient) -> None:
         "skipped": 0,
         "expected_skips": 0,
         "unexpected_skips": 0,
+        "out_of_scope": 0,
     }
     with (
         patch("farna.api.routes.runs._do_get_run", return_value=run),
@@ -1542,6 +1597,7 @@ def test_run_response_populates_guardrail_summary(client: TestClient) -> None:
         "skipped": 0,
         "expected_skips": 0,
         "unexpected_skips": 0,
+        "out_of_scope": 0,
     }
 
 
@@ -2314,6 +2370,71 @@ def test_list_runs_without_cursor_leaves_cursor_none(client: TestClient) -> None
 
     assert resp.status_code == 200
     assert mock_list.await_args.kwargs["cursor"] is None
+
+
+def test_list_runs_passes_created_after_through_to_crud(client: TestClient) -> None:
+    """FAR-3683: the created_after time-window filter reaches the CRUD query."""
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ) as mock_list,
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs", params={"created_after": "2026-01-02T03:04:05Z"})
+
+    assert resp.status_code == 200
+    assert mock_list.await_args.kwargs["created_after"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+
+
+def test_list_runs_omits_created_after_when_not_supplied(client: TestClient) -> None:
+    """FAR-3683: an absent time filter leaves the CRUD filter as None."""
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ) as mock_list,
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs")
+
+    assert resp.status_code == 200
+    assert mock_list.await_args.kwargs["created_after"] is None
+
+
+def test_list_runs_rejects_malformed_created_after(client: TestClient) -> None:
+    """FAR-3683: an unparseable timestamp is a client error, never a 500."""
+    resp = client.get("/api/v1/runs", params={"created_after": "not-a-timestamp"})
+
+    assert resp.status_code == 422
 
 
 def test_list_runs_invalid_cursor_returns_422(client: TestClient) -> None:
@@ -4337,3 +4458,58 @@ def test_run_detail_field_provenance_unavailable_when_classification_absent(clie
     assert records["run_classification.delivered_pr_urls"]["provenance_class"] == "unavailable"
     assert records["total_cost_usd"]["provenance_class"] == "derived"
     assert records["total_cost_usd"]["method"] == "cost_components_sum"
+
+
+def _budget_exc() -> BudgetReservationExceededError:
+    from datetime import date
+
+    return BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+
+
+def test_trigger_run_budget_reservation_exceeded_returns_structured_409(client: TestClient) -> None:
+    pipeline = _make_pipeline()
+
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch("farna.api.services.run_application.create_run", side_effect=_budget_exc()),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["code"] == "budget.reservation_exceeded"
+    assert set(body) == {"type", "title", "status", "detail", "code", "request_id"}
+    assert body["request_id"]
+    assert "limit_usd" not in body
+    assert "spent_usd" not in body
+    assert "reserved_usd" not in body
+    assert "estimate_usd" not in body
+    assert "tolerance_usd" not in body
+    assert "scope=organisation" in body["detail"]
+    assert "limit=2.000000" in body["detail"]
+    assert "reserved=1.000000" in body["detail"]
+    assert "day=2026-12-28" in body["detail"]
+
+
+def test_budget_reservation_http_helper_maps_to_structured_409() -> None:
+    http_exc = runs_module.budget_reservation_http(_budget_exc())
+
+    assert http_exc.status_code == 409
+    assert isinstance(http_exc.detail, dict)
+    assert http_exc.detail["error"] == "budget.reservation_exceeded"

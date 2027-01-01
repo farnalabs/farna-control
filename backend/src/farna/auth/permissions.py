@@ -72,6 +72,8 @@ SECRET_USE_PERMISSION = "secret.use"
 SNIPPET_LIST_PERMISSION = "snippet.list"
 SNIPPET_MANAGE_PERMISSION = "snippet.manage"
 RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
+# Shared by every route module that creates pipelines (REST + template copy).
+PIPELINE_CREATE_PERMISSION = "pipeline.create"
 
 PIPELINE_CREATE_PERMISSION = "pipeline.create"
 
@@ -102,6 +104,12 @@ PERMISSIONS: dict[str, str] = {
     # FAR-582: artifact side-car download — reading run-produced artifact content,
     # scoped like run.output (runner).
     "runs.get_run_artifact": "runner",
+    # ADR 077 §1 / FAR-3678: Workspace grouping container. Reads are viewer
+    # floor; create/update/delete are org-admin only in Phase 1 and every phase.
+    "workspace.list": "viewer",
+    "workspace.create": "admin",
+    "workspace.update": "admin",
+    "workspace.delete": "admin",
     # Workspace rules read surface (RULES-01): read-only compiled rule artefact,
     # repository source and drift states; viewer-floor read, never a write.
     "workspace_rules.read": "viewer",
@@ -236,6 +244,10 @@ PERMISSIONS: dict[str, str] = {
     "model_backend.update": "operator",
     "model_backend.delete": "operator",
     "model_backend.list": "viewer",
+    # typed judge backends (ADR 066 S3): namespace-qualified keys chosen to
+    # avoid one-character near-collisions with existing permissions.
+    "judge.backend.read": "viewer",
+    "judge.backend.manage": "operator",
     # agent runner bindings (FAR-592 / D6): standing-credential injection —
     # guarded at the operator level, same as model-credential management.
     "model_backend.binding.manage": "operator",
@@ -301,6 +313,11 @@ PERMISSIONS: dict[str, str] = {
     # FAR-3656: rejected SCIM writes (list, and clear a possibly-out-of-sync warning)
     "scim_sync.list": "admin",
     "scim_sync.acknowledge": "admin",
+    # FAR-3735: report-only directory membership checks
+    "directory_check.read": "admin",
+    "directory_check.manage": "admin",
+    # FAR-3657: SCIM OAuth client credentials (mint, rotate, revoke, list).
+    "scim_oauth_client.manage": "admin",
     "monitor_config.manage": "admin",
     "runtime_config.manage": "admin",
     "error_forwarder.manage": "admin",

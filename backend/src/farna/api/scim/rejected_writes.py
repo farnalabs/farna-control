@@ -13,8 +13,14 @@ logged for a minute per process, so a throttled first sync neither floods the
 list nor costs a transaction per request. Every other error, including 501 and
 503, is about the resource addressed and is recorded against it.
 
-Only requests carrying the valid SCIM bearer token are recorded. The token and
-the raw request body are never stored, and neither identifiers from the body nor
+Only authenticated requests are recorded: the static SCIM token, or an OAuth
+access token whose client is live. Where the route did not get as far as
+accepting the token (a body that is not JSON, or a failure during the client
+check) the recorder checks the client itself, so a revoked or rotated token
+writes nothing. A throttled request never reaches the route, and there a
+correctly signed, unexpired access token for the SCIM organisation is enough.
+The OAuth token endpoint is not a resource write and is never recorded.
+The token and the raw request body are never stored, and neither identifiers from the body nor
 database error text are logged. Recording is best effort towards the response:
 if it fails, the provider still gets its error and the failure is logged.
 
@@ -27,6 +33,8 @@ NOT recorded, so an empty list is not proof that the directory is in step:
 * a client that disconnects before a response is produced;
 * any failure while the database is unreachable, or a write of the record that
   takes longer than five seconds;
+* a failed write by an OAuth client that the route had not accepted when the
+  recorder cannot check the client either (it fails closed);
 * requests refused before authentication succeeds, which includes a missing or
   invalid ``FARNA_CONTROL_SCIM_DEFAULT_ORG_ID``;
 * throttled or unlicensed requests within a minute of the last recorded one.
@@ -55,7 +63,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from farna.auth.scim_auth import get_scim_principal
+from farna.auth.scim_auth import check_client, configured_scim_org_id, get_scim_principal
+from farna.auth.scim_oauth import CLIENT_STATE_ATTRIBUTE, InvalidScimTokenError, ScimTokenClaims, decode_access_token, is_scim_access_token
 from farna.core.audit_coverage import audit_session
 from farna.db.crud.notifications import create_notification, has_undismissed_notification
 from farna.db.crud.scim_rejected_write import (
@@ -76,7 +85,7 @@ from farna.db.models.scim_rejected_write import (
 )
 from farna.db.rls import set_rls_org
 from farna.scim.schema import SCIM_PATH_PREFIX
-from farna.settings import get_settings
+from farna.settings import Settings, get_settings
 
 _log = logging.getLogger(__name__)
 
@@ -90,6 +99,7 @@ _RECORD_TIMEOUT_SECONDS: Final[float] = 5.0
 _WRITE_METHODS: Final[frozenset[str]] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _RESOURCE_TYPES: Final[dict[str, str]] = {"users": "User", "groups": "Group"}
 _SERVER_ERROR_DETAIL: Final[str] = "Farna Control failed to process the request"
+_NEEDS_ROUTE_PROOF: Final[str] = "scim_rejected_needs_proof"
 NOTIFICATION_CATEGORY: Final[str] = "scim.write_rejected"
 NOTIFICATION_ACTION_URL: Final[str] = "/admin/users#scim-sync"
 _THROTTLED_DETAIL: Final[str] = "Requests from your identity provider were throttled, so some changes may not have been applied. Check all memberships against your identity provider."
@@ -124,10 +134,25 @@ def _target(method: str, path: str) -> tuple[str, str | None] | None:
     return None if segments[1].lower() == ".search" else (resource_type, segments[1])
 
 
-def _authenticated_org(scope: Scope) -> uuid.UUID | None:
-    """The organisation of a request bearing the valid SCIM token, else ``None``.
+def _access_token_claims(credential: str, settings: Settings) -> ScimTokenClaims | None:
+    """The claims of a signed, unexpired access token for the SCIM organisation, else ``None``.
 
-    Uses the routes' own authentication so the two cannot disagree.
+    Signature only: whether its client is still live is checked before a write.
+    """
+    try:
+        claims = decode_access_token(credential, settings.secret_key)
+        org_id = configured_scim_org_id(settings)
+    except (InvalidScimTokenError, HTTPException):
+        return None
+    return claims if claims.organisation_id == org_id else None
+
+
+def _authenticated_org(scope: Scope) -> uuid.UUID | None:
+    """The organisation of a request with an acceptable SCIM bearer, else ``None``.
+
+    The static token uses the routes' own authentication so the two cannot
+    disagree. An access token is only a candidate until its client is known to be
+    live, so its claims are kept in the request state.
     """
     overrides = scope["app"].dependency_overrides
     settings = overrides.get(get_settings, get_settings)()
@@ -139,7 +164,13 @@ def _authenticated_org(scope: Scope) -> uuid.UUID | None:
     try:
         return get_scim_principal(HTTPAuthorizationCredentials(scheme=scheme, credentials=credential), settings).organisation_id
     except HTTPException:
+        if not is_scim_access_token(credential):
+            return None
+    claims = _access_token_claims(credential, settings)
+    if claims is None:
         return None
+    scope.setdefault("state", {})[_NEEDS_ROUTE_PROOF] = claims
+    return claims.organisation_id
 
 
 def _json_object(raw: bytes) -> dict[str, Any]:
@@ -264,6 +295,38 @@ async def _notify(session: AsyncSession, org_id: uuid.UUID) -> None:
     if failure is not None:
         # Outside the handler so no traceback, and so no SQL parameters, is logged.
         _log.error("scim.rejected_write.notify_failed organisation_id=%s error=%s", org_id, failure)
+
+
+async def _check_client_live(scope: Scope, claims: ScimTokenClaims) -> bool:
+    provide_session = scope["app"].dependency_overrides.get(audit_session, audit_session)
+    async with asynccontextmanager(provide_session)() as session, session.begin():
+        reason, _ = await check_client(session, claims, claims.organisation_id)
+    return reason is None
+
+
+async def _client_is_live(scope: Scope, claims: ScimTokenClaims) -> bool:
+    """Whether the client behind *claims* may still write; unknown counts as no."""
+    failure: str | None = None
+    try:
+        return await asyncio.wait_for(_check_client_live(scope, claims), _RECORD_TIMEOUT_SECONDS)
+    except Exception as exc:
+        failure = type(exc).__name__
+    _log.error("scim.rejected_write.client_check_failed organisation_id=%s error=%s", claims.organisation_id, failure)
+    return False
+
+
+async def _may_record(scope: Scope, state: dict[str, Any], status_code: int) -> bool:
+    """Whether this failure was made with a credential allowed to leave a warning.
+
+    The static token was verified up front, and an access token the route
+    accepted names its client in the request state. A 429 comes from the limiter
+    before any client check. A 401 is the route refusing the client. Anything
+    else (a body that is not JSON, a failed client check) is checked here.
+    """
+    claims = state.get(_NEEDS_ROUTE_PROOF)
+    if claims is None or status_code == 429 or CLIENT_STATE_ATTRIBUTE in state:
+        return True
+    return status_code != 401 and await _client_is_live(scope, claims)
 
 
 async def _persist(scope: Scope, org_id: uuid.UUID, write: RejectedWrite) -> None:
@@ -398,11 +461,14 @@ class ScimRejectedWriteMiddleware:
         if org_id is None:
             await self.app(scope, receive, send)
             return
+        # Created here so the route's ``request.state`` writes are visible below.
+        state = scope.setdefault("state", {})
         buffered, replay = await _buffer_body(receive)
         request_body, fingerprint = _inspectable(scope, buffered)
 
         async def record(status_code: int, response_body: bytes) -> None:
-            await _record(scope, org_id, request_body, status_code, response_body, fingerprint)
+            if await _may_record(scope, state, status_code):
+                await _record(scope, org_id, request_body, status_code, response_body, fingerprint)
 
         capture = _HeldErrorResponse(send, record)
         try:

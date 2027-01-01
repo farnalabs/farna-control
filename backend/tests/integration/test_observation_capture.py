@@ -54,6 +54,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.workspace import Workspace
 from farna.db.rls import set_rls_org
 from farna.model_backends.base import ModelBackendBase
 from farna.model_backends.stub.backend import StubModelBackend
@@ -76,7 +77,7 @@ async def _seed_run(db_engine: AsyncEngine) -> uuid.UUID:
         session.add(Organisation(id=org_id, name="Capture Integration Org", slug=f"capint-{org_id.hex[:8]}"))
         session.add(Account(id=account_id, email=f"capint-{account_id.hex[:8]}@example.com", display_name="Capture Integration User"))
         await session.flush()
-        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Capture Integration Pipeline", account_id=account_id))
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Capture Integration Pipeline", account_id=account_id, workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}")))
         await session.flush()
         session.add(
             PipelineSnapshot(
@@ -204,7 +205,7 @@ async def _seed_pipeline_for_create_run(db_engine: AsyncEngine) -> tuple[uuid.UU
         session.add(Organisation(id=org_id, name="Capture Credential Org", slug=f"capcred-{org_id.hex[:8]}"))
         session.add(Account(id=account_id, email=f"capcred-{account_id.hex[:8]}@example.com", display_name="Capture Credential User"))
         await session.flush()
-        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Capture Credential Pipeline", account_id=account_id))
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Capture Credential Pipeline", account_id=account_id, workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}")))
         await session.flush()
         profile_id = await seed_bound_local_profile(session, org_id=org_id, account_id=account_id)
         session.add(
@@ -442,7 +443,7 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
         session.add(Organisation(id=org_id, name="Real Run Credential Org", slug=f"realcred-{org_id.hex[:8]}"))
         session.add(Account(id=account_id, email=f"realcred-{account_id.hex[:8]}@example.com", display_name="Real Run Credential User"))
         await session.flush()
-        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Real Run Credential Pipeline", account_id=account_id))
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Real Run Credential Pipeline", account_id=account_id, workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}")))
         await session.flush()
         profile_id = await seed_bound_local_profile(session, org_id=org_id, account_id=account_id)
         session.add(
@@ -832,7 +833,7 @@ async def test_real_postgres_agent_activity_view_shows_no_seeded_credentials(
         await session.flush()
         session.add(OrgMembership(organisation_id=org_id, account_id=account_id, role="admin"))
         await session.flush()
-        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Activity Scan Pipeline", account_id=account_id))
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Activity Scan Pipeline", account_id=account_id, workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}")))
         await session.flush()
         session.add(
             PipelineSnapshot(
