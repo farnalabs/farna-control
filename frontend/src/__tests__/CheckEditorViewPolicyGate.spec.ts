@@ -293,6 +293,107 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
     expect(badgeWarnings).toHaveLength(1)
   })
 
+  // FAR-3797: the editor's gate LOOKUP also resolves non-2xx as `{ error }`.
+  // A non-404 failure must be logged and fall back to the gateless defaults
+  // (fail-open with a log) instead of being dropped silently.
+  it('logs a console.warn when the gate lookup resolves a non-404 error envelope', async () => {
+    checksList = [checkItem({ id: 'check-2', name: 'Broken' })]
+    gateResponses['check-2'] = { data: undefined, error: { detail: 'server error' }, response: { status: 500 } }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let warnedMessages: string[] = []
+    let wrapper: ViewWrapper | null = null
+    try {
+      wrapper = mountView()
+      await flush()
+      await selectPipeline(wrapper)
+      await flush()
+      await openEditor(wrapper, 'check-2')
+    } finally {
+      warnedMessages = warn.mock.calls.map((call) => String(call[0]))
+      warn.mockRestore()
+    }
+    const lookupWarnings = warnedMessages.filter((message) =>
+      message.includes('[check-policy-gate] could not load the policy gate'),
+    )
+    expect(lookupWarnings).toHaveLength(1)
+    expect(warnChecked(wrapper!)).toBe(true)
+    expect(blockChecked(wrapper!)).toBe(false)
+    wrapper!.unmount()
+  })
+
+  it('treats a 404 gate lookup as expected without a non-404 warning', async () => {
+    checksList = [checkItem({ id: 'check-2', name: 'Gateless' })]
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let warnedMessages: string[] = []
+    let wrapper: ViewWrapper | null = null
+    try {
+      wrapper = mountView()
+      await flush()
+      await selectPipeline(wrapper)
+      await flush()
+      await openEditor(wrapper, 'check-2')
+    } finally {
+      warnedMessages = warn.mock.calls.map((call) => String(call[0]))
+      warn.mockRestore()
+    }
+    const lookupWarnings = warnedMessages.filter((message) =>
+      message.includes('[check-policy-gate] could not load the policy gate'),
+    )
+    expect(lookupWarnings).toHaveLength(0)
+    expect(warnChecked(wrapper!)).toBe(true)
+    wrapper!.unmount()
+  })
+
+  it('logs a console.warn when the gate lookup throws instead of swallowing it', async () => {
+    checksList = [checkItem({ id: 'check-2', name: 'Down' })]
+    gateGetThrows = true
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let warnedMessages: string[] = []
+    let wrapper: ViewWrapper | null = null
+    try {
+      wrapper = mountView()
+      await flush()
+      await selectPipeline(wrapper)
+      await flush()
+      await openEditor(wrapper, 'check-2')
+    } finally {
+      warnedMessages = warn.mock.calls.map((call) => String(call[0]))
+      warn.mockRestore()
+    }
+    const lookupWarnings = warnedMessages.filter((message) =>
+      message.includes('[check-policy-gate] could not load the policy gate'),
+    )
+    expect(lookupWarnings).toHaveLength(1)
+    expect(warnChecked(wrapper!)).toBe(true)
+    expect(blockChecked(wrapper!)).toBe(false)
+    wrapper!.unmount()
+  })
+
+  it('treats a 2xx gate lookup with a null payload as no gate known', async () => {
+    checksList = [checkItem({ id: 'check-2', name: 'Empty gate payload' })]
+    gateResponses['check-2'] = ok(null)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let warnedMessages: string[] = []
+    let wrapper: ViewWrapper | null = null
+    try {
+      wrapper = mountView()
+      await flush()
+      await selectPipeline(wrapper)
+      await flush()
+      await openEditor(wrapper, 'check-2')
+    } finally {
+      warnedMessages = warn.mock.calls.map((call) => String(call[0]))
+      warn.mockRestore()
+    }
+    const lookupWarnings = warnedMessages.filter((message) =>
+      message.includes('[check-policy-gate] could not load the policy gate'),
+    )
+    expect(lookupWarnings).toHaveLength(0)
+    expect(warnChecked(wrapper!)).toBe(true)
+    expect(blockChecked(wrapper!)).toBe(false)
+    wrapper!.unmount()
+  })
+
   // Criterion 17 — the view's gate write is bound to the backend mutable-fields
   // contract, proven against the actual route source (not a mock of it).
   it('binds the gate update body to the backend mutable_fields contract (criterion 17)', async () => {
