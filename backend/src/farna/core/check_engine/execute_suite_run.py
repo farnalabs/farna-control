@@ -323,13 +323,6 @@ def _is_discovery_definition(definition: CheckDefinition) -> bool:
 
 
 def _case_diff_policy_changed_set(case: CheckCase) -> Any:
-    """Resolve the reported changed set for a suite case's ``diff_policy`` check.
-
-    A suite case has no platform-observed run changed set, so a ``diff_policy``
-    definition evaluates the reported set carried by the case's input payload
-    (``{"changed_files": [...]}``). An absent or malformed payload returns
-    ``None``, which the engine fails closed as an error - never a silent pass.
-    """
     reported = extract_reported_changed_files(case.input_payload)
     if reported is None:
         return None
