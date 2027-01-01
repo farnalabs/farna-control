@@ -32,6 +32,7 @@ from farna.core.check_engine.typed_judge import (
     JudgeVerdict,
 )
 from farna.core.check_engine.typed_judge.cascade import (
+    CascadeReservationRejectedError,
     cascade_settings,
     run_typed_cascade,
 )
@@ -388,6 +389,8 @@ async def _run_decision_model_judge_verdict(
         if exc.judge is not None:
             raise
         raise JudgeExecutionError(exc.code, exc.detail, judge=identity) from exc
+    except CascadeReservationRejectedError:
+        raise
     except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
         raise
     except Exception as exc:

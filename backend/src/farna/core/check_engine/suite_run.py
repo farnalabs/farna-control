@@ -26,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.notifier import EVENT_CHECK_REGRESSION
@@ -691,17 +691,35 @@ def daily_spend_exceeded(current_daily_used: Decimal, daily_limit: Decimal | Non
     return current_daily_used >= daily_limit
 
 
-async def claim_suite_run_cost(session: AsyncSession, run: CheckSuiteRun, amount: Decimal) -> Decimal:
+async def claim_suite_run_cost(
+    session: AsyncSession,
+    run: CheckSuiteRun,
+    amount: Decimal,
+    *,
+    ceiling: Decimal | None = None,
+) -> Decimal:
     """Atomically increment the per-suite claimed cost BEFORE a judge call.
 
     Uses a row-locked ``UPDATE ... RETURNING`` on ``check_suite_runs`` so a
-    read-check-write race cannot overshoot the per-suite cumulative ceiling: the
-    ledger (``claimed_cost``) is incremented first, then the caller compares the
-    new total against the ceiling. Returns the new claimed total.
+    read-check-write race cannot overshoot the per-suite cumulative ceiling.
+    When *ceiling* is supplied the UPDATE predicate rejects any claim whose
+    projected total would reach/exceed the ceiling BEFORE the row is mutated:
+    a rejected claim never increments ``claimed_cost``. Returns the new
+    claimed total.
     """
-    new_total = (await session.execute(update(CheckSuiteRun).where(CheckSuiteRun.id == run.id).values(claimed_cost=CheckSuiteRun.claimed_cost + amount).returning(CheckSuiteRun.claimed_cost))).scalar_one_or_none()
-    if new_total is None:  # pragma: no cover - defensive; row must exist
-        raise CheckSuiteRunError(f"CheckSuiteRun {run.id} not found while claiming cost")
+    if ceiling is None:
+        new_total = (await session.execute(update(CheckSuiteRun).where(CheckSuiteRun.id == run.id).values(claimed_cost=CheckSuiteRun.claimed_cost + amount).returning(CheckSuiteRun.claimed_cost))).scalar_one_or_none()
+        if new_total is None:  # pragma: no cover - defensive; row must exist
+            raise CheckSuiteRunError(f"CheckSuiteRun {run.id} not found while claiming cost")
+    else:
+        projected = func.coalesce(CheckSuiteRun.claimed_cost, 0) + amount
+        new_total = (await session.execute(update(CheckSuiteRun).where(CheckSuiteRun.id == run.id, projected < ceiling).values(claimed_cost=projected).returning(CheckSuiteRun.claimed_cost))).scalar_one_or_none()
+        if new_total is None:
+            current = (await session.execute(select(CheckSuiteRun.claimed_cost).where(CheckSuiteRun.id == run.id))).scalar_one_or_none()
+            if current is None:
+                raise CheckSuiteRunError(f"CheckSuiteRun {run.id} not found while claiming cost")
+            run.claimed_cost = current
+            raise SpendLimitExceededError(f"suite cumulative cost ceiling exceeded (claimed: {current})")
     run.claimed_cost = new_total
     return new_total
 

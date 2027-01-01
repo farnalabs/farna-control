@@ -25,6 +25,7 @@ from farna.core.check_engine.typed_judge import (
 )
 from farna.core.check_engine.typed_judge.cascade import (
     NOMINAL_RUNG_COST_USD,
+    CascadeReservationRejectedError,
     _aggregate_cost,
     _run_escalation_rung,
     cascade_reservation_units,
@@ -267,8 +268,16 @@ class TestRunTypedCascade:
         assert result.rungs[1].rung == 1
         assert result.rungs[1].outcome is JudgeOutcome.PASS
         assert result.rungs[1].cost_basis is CostBasis.PROVIDER_REPORTED
-        assert result.cost_basis is CostBasis.PROVIDER_REPORTED
-        assert result.estimated_cost_usd == pytest.approx(float(NOMINAL_RUNG_COST_USD) * 2)
+        # Mixed cost provenance has no single truthful basis class.
+        assert result.cost_basis is CostBasis.UNPRICED
+        assert result.estimated_cost_usd is None
+
+    def test_escalation_rung_keyboard_interrupt_propagates(self) -> None:
+        async def _interrupt() -> JudgeVerdict:
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            asyncio.run(_run_escalation_rung(_interrupt))
 
     def test_failed_escalation_is_error_not_a_fallback_to_primary(self) -> None:
         primary = _verdict(confidence=0.3, outcome=JudgeOutcome.FAIL, score=0.3)
@@ -442,18 +451,24 @@ class TestModelBackendCascadeWiring:
         assert verdict.escalated is True
         assert verdict.score is None
 
-    def test_allow_cascade_false_never_escalates(self) -> None:
+    def test_escalation_reservation_rejection_propagates_from_llm_judge_path(self) -> None:
         primary_id = uuid.uuid4()
         escalate_id = uuid.uuid4()
         primary_backend = _TypedBackend(pass_probability=0.1)
         escalate_backend = _TypedBackend(pass_probability=0.95)
         hub = _Hub({primary_id: primary_backend, escalate_id: escalate_backend})
 
-        verdict = asyncio.run(llm_judge._ajudge_typed_verdict(hub, primary_id, {"output": "value"}, _check_def(primary_id, escalate_id), allow_cascade=False))
+        def _reject() -> None:
+            raise CascadeReservationRejectedError("over ceiling")
 
-        assert verdict.escalated is False
+        token = set_escalation_reserver(_reject)
+        try:
+            with pytest.raises(CascadeReservationRejectedError):
+                asyncio.run(llm_judge._ajudge_typed_verdict(hub, primary_id, {"output": "value"}, _check_def(primary_id, escalate_id)))
+        finally:
+            reset_escalation_reserver(token)
+
         assert escalate_backend.calls == 0
-        assert verdict.confidence_kind is JudgeConfidenceKind.MODEL_SELF_REPORTED
 
     def test_malformed_escalation_backend_id_is_configuration_error(self) -> None:
         primary_id = uuid.uuid4()
@@ -475,6 +490,20 @@ class TestModelBackendCascadeWiring:
 class TestCascadeEdgeBranches:
     def test_aggregate_cost_of_no_rungs_is_unpriced(self) -> None:
         assert _aggregate_cost([]) == (CostBasis.UNPRICED, None)
+
+    def test_aggregate_cost_of_mixed_provenance_is_unpriced(self) -> None:
+        rungs = [
+            CascadeRung(rung=0, outcome=JudgeOutcome.PASS, cost_basis=CostBasis.VENDOR_REPORTED, estimated_cost_usd=0.001),
+            CascadeRung(rung=1, outcome=JudgeOutcome.PASS, cost_basis=CostBasis.PROVIDER_REPORTED, estimated_cost_usd=0.002),
+        ]
+        assert _aggregate_cost(rungs) == (CostBasis.UNPRICED, None)
+
+    def test_aggregate_cost_of_one_basis_sums_estimates(self) -> None:
+        rungs = [
+            CascadeRung(rung=0, outcome=JudgeOutcome.PASS, cost_basis=CostBasis.PROVIDER_REPORTED, estimated_cost_usd=0.001),
+            CascadeRung(rung=1, outcome=JudgeOutcome.PASS, cost_basis=CostBasis.PROVIDER_REPORTED, estimated_cost_usd=0.002),
+        ]
+        assert _aggregate_cost(rungs) == (CostBasis.PROVIDER_REPORTED, 0.003)
 
     def test_escalation_rung_reraises_keyboard_interrupt(self) -> None:
         async def _interrupt() -> JudgeVerdict:
@@ -607,6 +636,17 @@ class TestDecisionModelCascadeWiring:
         assert verdict.error_code is JudgeErrorCode.JUDGE_CONFIGURATION
         assert verdict.rungs[1].error_code is JudgeErrorCode.JUDGE_CONFIGURATION
 
+    def test_decision_model_reservation_rejection_propagates_untouched(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        definition = self._definition()
+        self._patch_resolution(monkeypatch)
+
+        async def _reject(*args: Any, **kwargs: Any) -> JudgeVerdict:
+            raise CascadeReservationRejectedError("over ceiling")
+
+        monkeypatch.setattr(backing_mod, "run_typed_cascade", _reject)
+        with pytest.raises(CascadeReservationRejectedError):
+            asyncio.run(backing_mod._run_decision_model_judge_verdict(definition.config["backing"], definition.org_id, {"output": "value"}, definition, hub=object()))
+
 
 class TestSuiteRunJudgeAsyncWiring:
     def test_decision_model_async_twin_awaits_and_falls_back_to_sync(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -723,3 +763,65 @@ class TestSuiteRunJudgeAsyncWiring:
         backend_def = SimpleNamespace(config={})
         assert asyncio.run(judge.ajudge({}, dm_def)) == {"path": "decision"}
         assert asyncio.run(judge.ajudge({}, backend_def)) == {"path": "backend"}
+
+
+def test_cascade_escalates_low_confidence_and_failed_rung_is_error() -> None:
+    primary = _verdict(outcome=JudgeOutcome.FAIL, confidence=0.4, score=0.4)
+    escalated = _verdict(
+        outcome=JudgeOutcome.PASS,
+        confidence=0.95,
+        score=0.95,
+        kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+        judge=_MODEL,
+    )
+
+    async def _low_primary() -> JudgeVerdict:
+        return primary
+
+    async def _escalate() -> JudgeVerdict:
+        return escalated
+
+    result = asyncio.run(
+        run_typed_cascade(
+            _config(enabled=True),
+            primary_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+            primary=_low_primary,
+            escalation=_escalate,
+        )
+    )
+    assert result.escalated is True
+    assert result.outcome is JudgeOutcome.PASS
+    assert len(result.rungs) == 2
+
+    async def _failing_escalation() -> JudgeVerdict:
+        raise JudgeExecutionError(JudgeErrorCode.JUDGE_UNAVAILABLE, "rung failed")
+
+    failed = asyncio.run(
+        run_typed_cascade(
+            _config(enabled=True),
+            primary_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+            primary=_low_primary,
+            escalation=_failing_escalation,
+        )
+    )
+    assert failed.outcome is JudgeOutcome.ERROR
+    assert failed.error_code is JudgeErrorCode.JUDGE_UNAVAILABLE
+
+
+def test_model_judge_callable_sync_propagates_reservation_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _reject(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise CascadeReservationRejectedError("over ceiling")
+
+    monkeypatch.setattr(llm_judge, "_run_judge", _reject)
+    callable_judge = llm_judge._ModelJudgeCallable(object(), uuid.uuid4(), _MODEL)
+    with pytest.raises(CascadeReservationRejectedError):
+        callable_judge({}, SimpleNamespace(config={}))
+
+
+def test_resolve_typed_judge_without_backend_id_returns_none() -> None:
+    check_def = SimpleNamespace(
+        check_type=CheckType.MODEL_JUDGE,
+        config={"answer_contract": "typed_questions", "backing": {"kind": "model_backend"}},
+        org_id=uuid.uuid4(),
+    )
+    assert llm_judge.resolve_model_judge_callable(check_def) is None

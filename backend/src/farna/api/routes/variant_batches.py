@@ -21,7 +21,8 @@ from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
-from farna.core.check_engine.result_serialization import serialize_result_display
+from farna.core.check_engine.result_serialization import serialize_result_display, summarize_suite_costs
+from farna.core.check_engine.typed_judge.naming import RECORDED_RUN_COST_LABEL
 from farna.core.node_output_split import node_return
 from farna.db.crud.check_run import non_guardrail_check_results_clause, non_guardrail_rows_clause
 from farna.db.crud.daily_run_count import BudgetReservationExceededError
@@ -66,6 +67,8 @@ class VariantBatchRunCheckResponse(BaseModel):
     detail: str | None
     outcome: str | None = None
     escalated: bool = False
+    cascade_heuristic: bool = False
+    cascade_heuristic_label: str | None = None
     vetoed: bool = False
     confidence: float | None = None
     confidence_kind: str | None = None
@@ -77,6 +80,7 @@ class VariantBatchRunCheckResponse(BaseModel):
     cost_basis: str | None = None
     estimated_cost_usd: float | None = None
     cost_available: bool = False
+    cost_applicable: bool = False
     cost_label: str | None = None
 
 
@@ -90,6 +94,9 @@ class VariantBatchRunResponse(BaseModel):
     # ``float``, not ``Decimal``: the wire value is a JSON number, and a
     # ``Decimal`` field would serialise it as a string.
     total_cost_usd: float | None
+    total_cost_label: str = RECORDED_RUN_COST_LABEL
+    suite_estimated_cost_usd: float | None = None
+    suite_cost_label: str | None = None
     total_tokens: int | None
     # Per-node dicts, plus an integer ``node_count`` entry when truncated.
     node_token_usage: dict[str, Any] | None
@@ -221,6 +228,7 @@ def _run_to_variant_run(
     input_label = str(overrides) if overrides else None
 
     total, passed = check_stats.get(run.id, (0, 0))
+    suite_costs = summarize_suite_costs(check_results)
 
     return {
         "run_id": str(run.id),
@@ -230,6 +238,8 @@ def _run_to_variant_run(
         "run_status": run.status,
         "pass_rate": round(passed / total, 4) if total else None,
         "total_cost_usd": run.total_cost_usd,
+        "total_cost_label": RECORDED_RUN_COST_LABEL,
+        **suite_costs,
         "total_tokens": run.total_tokens,
         # Per-node token breakdown (feat-variants per-token comparison): the
         # persisted enriched union, serialized through the RunResponse bounds

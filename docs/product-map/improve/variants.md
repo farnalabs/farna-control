@@ -125,10 +125,14 @@ batch-compare view directly; it is a community-tier page with no feature flag
       an escalated marker, every cascade rung with its own confidence kind and
       label (different kinds visually separated, never pooled on one scale),
       and an estimated cost that shows cost unavailable rather than zero when
-      the judge usage or price is absent (`CheckResultDetail.vue`,
-      `VariantCompareView.vue`, `VariantBatchCompareView.vue`,
-      `result_serialization.py`)
-      <!-- behaviour: variants-14 | tests: frontend/src/__tests__/CheckResultDetail.spec.ts::renders per-question distributions pass-confidence and veto state, frontend/src/__tests__/CheckResultDetail.spec.ts::renders the escalated marker and each rung with its own confidence kind, frontend/src/__tests__/CheckResultDetail.spec.ts::shows cost unavailable rather than zero when the estimate is absent -->
+      the judge usage or price is absent, the check's explanation detail is
+      rendered visibly in the comparison result, an opt-in heuristic cascade
+      over a model-self-reported primary carries a server-composed heuristic
+      badge, non-judge results omit the cost row, and suite totals render the
+      server-composed estimated/unavailable label rather than a bare number
+      (`CheckResultDetail.vue`, `VariantCompareView.vue`,
+      `VariantBatchCompareView.vue`, `result_serialization.py`)
+      <!-- behaviour: variants-14 | tests: frontend/src/__tests__/CheckResultDetail.spec.ts::renders per question distributions pass confidence and veto state, frontend/src/__tests__/CheckResultDetail.spec.ts::renders the escalated marker and each rung with its own confidence kind, frontend/src/__tests__/CheckResultDetail.spec.ts::shows cost unavailable rather than zero when the estimate is absent, frontend/src/__tests__/CheckResultDetail.spec.ts::renders the explanation detail visibly and the server heuristic label verbatim -->
 
 ## Known Gaps
 

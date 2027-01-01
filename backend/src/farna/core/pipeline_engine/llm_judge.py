@@ -58,6 +58,7 @@ from farna.core.check_engine.typed_judge import (
     JudgeVerdict,
 )
 from farna.core.check_engine.typed_judge.cascade import (
+    CascadeReservationRejectedError,
     cascade_settings,
     question_set_hash,
     run_typed_cascade,
@@ -566,8 +567,6 @@ async def _ajudge_typed_verdict(
     backend_id: uuid.UUID,
     output: dict[str, Any],
     check_def: CheckDefinition,
-    *,
-    allow_cascade: bool = True,
 ) -> JudgeVerdict:
     """The typed async path returning the typed verdict (no JSON round-trip)."""
     config = dict(check_def.config or {})
@@ -581,10 +580,6 @@ async def _ajudge_typed_verdict(
             config,
             confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
         )
-
-    if not allow_cascade:
-        verdict = await _primary()
-        return stamp_verdict_cost(verdict).model_copy(update={"question_set_hash": question_set_hash(config)})
 
     async def _escalate() -> JudgeVerdict:
         escalation_id = _escalation_backend_id(config)
@@ -647,6 +642,8 @@ class _ModelJudgeCallable:
         try:
             return _run_judge(output, check_def, self._hub, self._backend_id, self._identity)
         except JudgeExecutionError:
+            raise
+        except CascadeReservationRejectedError:
             raise
         except TimeoutError as exc:
             detail = _timeout_detail()

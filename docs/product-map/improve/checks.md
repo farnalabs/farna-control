@@ -255,13 +255,19 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       the judge call and returns one verdict, thresholds on the derived
       pass-confidence (never a max-level probability), defaults on only for
       `vendor_claimed_calibrated` and is explicit opt-in for
-      `model_self_reported`, records every rung (judge identity, vote, score,
+      `model_self_reported` (and marks that opt-in cascade with a
+      server-composed heuristic label), records every rung (judge identity, vote, score,
       confidence, confidence kind, latency, usage, cost basis, estimated cost)
       on the verdict, and turns a failed escalation into `outcome=error` rather
       than falling back; cost is a nominal per-call estimate with provenance
       (`vendor_reported` / `provider_reported` / `unpriced`), an absent usage
       figure is `unpriced` and displays cost unavailable rather than zero, a
-      suite escalation rung claimed before it runs bounds overshoot, and
+      suite escalation rung claimed before it runs is rejected atomically
+      against the suite ceiling before the ledger increments (never overshooting
+      or turning the rejection into an error verdict row), mixed-basis rung
+      totals are reported as unavailable rather than mislabelled, non-judge
+      results omit the cost row, each result's explanation detail is visible,
+      and
       question-set hashes are persisted on `check_results` (cascade rung
       records live in `judge_result_json`); quality aggregates
       (`detect_regressions`, suite leaderboards/time series, OKR trend,
@@ -270,7 +276,7 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       regression segments include `check_definition_version` and
       `question_set_hash` so a rubric or threshold edit cannot silently shift a
       pass rate
-      <!-- behaviour: evals-20 | tests: backend/tests/unit/core/check_engine/test_typed_judge_cascade.py::TestRunTypedCascade::test_low_derived_confidence_escalates_and_returns_one_verdict_with_rungs, backend/tests/unit/core/check_engine/test_typed_judge_cascade.py::TestRunTypedCascade::test_failed_escalation_is_error_not_a_fallback_to_primary, backend/tests/unit/core/check_engine/test_result_serialization.py::test_serializes_questions_rungs_and_naming_labels, frontend/src/__tests__/CheckResultDetail.spec.ts::renders server-supplied confidence judge and cost labels verbatim -->
+      <!-- behaviour: evals-20 | tests: backend/tests/unit/core/check_engine/test_typed_judge_cascade.py::test_cascade_escalates_low_confidence_and_failed_rung_is_error, backend/tests/unit/core/check_engine/test_execute_check_suite_run.py::test_score_case_escalation_over_ceiling_propagates_not_error_row, backend/tests/unit/core/check_engine/test_result_serialization.py::test_serializes_questions_rungs_and_naming_labels, frontend/src/__tests__/CheckResultDetail.spec.ts::renders server supplied confidence judge and cost labels verbatim, frontend/src/__tests__/CheckResultDetail.spec.ts::renders the explanation detail visibly and the server heuristic label verbatim -->
 
 ## Known Gaps
 

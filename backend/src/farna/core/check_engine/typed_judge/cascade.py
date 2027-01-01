@@ -41,6 +41,16 @@ NOMINAL_RUNG_COST_USD = Decimal("0.001")
 #: Primary plus at most one escalation rung.
 MAX_CASCADE_RUNGS = 2
 
+
+class CascadeReservationRejectedError(Exception):
+    """Raised when an escalation reservation would exceed the suite budget.
+
+    The suite orchestration subclasses this marker so judge layers can
+    propagate a rejected reservation untouched instead of wrapping it into a
+    per-case ``JudgeExecutionError`` verdict.
+    """
+
+
 #: The suite runner installs an async reserver for the escalation rung so the
 #: extra nominal reservation is claimed BEFORE the rung runs, bounding overshoot.
 _ESCALATION_RESERVER: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar(
@@ -220,8 +230,11 @@ def _aggregate_cost(rungs: list[CascadeRung]) -> tuple[CostBasis, float | None]:
         return CostBasis.UNPRICED, None
     estimates = [rung.estimated_cost_usd for rung in rungs if rung.estimated_cost_usd is not None]
     bases = {rung.cost_basis for rung in rungs}
-    basis = next(iter(bases)) if len(bases) == 1 else CostBasis.PROVIDER_REPORTED
-    return basis, round(sum(estimates), 6)
+    if len(bases) != 1:
+        # Mixed provenance has no single truthful basis class; report the
+        # aggregate as unavailable rather than mislabelling it as one basis.
+        return CostBasis.UNPRICED, None
+    return next(iter(bases)), round(sum(estimates), 6)
 
 
 async def _run_escalation_rung(
@@ -231,6 +244,10 @@ async def _run_escalation_rung(
     started = perf_counter()
     try:
         verdict = await escalation()
+    except CascadeReservationRejectedError:
+        # A suite-budget reservation rejection is an orchestration outcome, not
+        # a judge-rung failure; never convert it into an error verdict row.
+        raise
     except JudgeExecutionError as exc:
         verdict = error_verdict(exc.code, exc.detail, judge=exc.judge)
     except (KeyboardInterrupt, SystemExit):
@@ -258,8 +275,9 @@ async def run_typed_cascade(
     """
     qhash = question_set_hash(config)
     settings = cascade_settings(config, primary_kind)
+    heuristic = settings is not None and primary_kind is JudgeConfidenceKind.MODEL_SELF_REPORTED
     started = perf_counter()
-    first = stamp_verdict_cost(await primary()).model_copy(update={"question_set_hash": qhash})
+    first = stamp_verdict_cost(await primary()).model_copy(update={"question_set_hash": qhash, "cascade_heuristic": heuristic})
     first_latency_ms = round((perf_counter() - started) * 1000.0, 3)
     if settings is None or not should_escalate(first, settings.threshold):
         return first
@@ -274,6 +292,7 @@ async def run_typed_cascade(
     return second.model_copy(
         update={
             "escalated": True,
+            "cascade_heuristic": heuristic,
             "rungs": rungs,
             "cost_basis": cost_basis,
             "estimated_cost_usd": estimated_cost,
@@ -285,6 +304,7 @@ async def run_typed_cascade(
 __all__ = [
     "MAX_CASCADE_RUNGS",
     "NOMINAL_RUNG_COST_USD",
+    "CascadeReservationRejectedError",
     "CascadeSettings",
     "cascade_reservation_units",
     "cascade_settings",

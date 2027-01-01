@@ -24,6 +24,7 @@ function result(overrides: Partial<VariantBatchRunCheck> = {}): VariantBatchRunC
     cost_basis: 'vendor_reported',
     estimated_cost_usd: 0.001,
     cost_available: true,
+    cost_applicable: true,
     cost_label: 'Server Cost Label QRS',
     ...overrides,
   }
@@ -36,7 +37,7 @@ function mountResult(overrides: Partial<VariantBatchRunCheck> = {}) {
 }
 
 describe('CheckResultDetail (ADR 066 D19)', () => {
-  it('renders server-supplied confidence, judge and cost labels verbatim', () => {
+  it('renders server supplied confidence judge and cost labels verbatim', () => {
     const wrapper = mountResult()
     expect(wrapper.find('.check-result-confidence').text()).toContain('Server Confidence Label XYZ')
     expect(wrapper.find('.check-result-judge').text()).toContain('Server Judge Label ABC')
@@ -44,7 +45,7 @@ describe('CheckResultDetail (ADR 066 D19)', () => {
     expect(wrapper.find('.check-result-aggregate').text()).toBe('0.82')
   })
 
-  it('renders per-question distributions, pass-confidence and veto state', () => {
+  it('renders per question distributions pass confidence and veto state', () => {
     const wrapper = mountResult({
       vetoed: true,
       questions: [
@@ -112,11 +113,34 @@ describe('CheckResultDetail (ADR 066 D19)', () => {
     expect(wrapper.find('.check-result-escalated').exists()).toBe(true)
     const rungs = wrapper.findAll('.check-result-rung')
     expect(rungs).toHaveLength(2)
+    expect(rungs[0].find('.check-result-rung-outcome').text()).toBe('FAIL')
+    expect(rungs[1].find('.check-result-rung-outcome').text()).toBe('PASS')
     expect(rungs[0].attributes('data-confidence-kind')).toBe('vendor_claimed_calibrated')
     expect(rungs[1].attributes('data-confidence-kind')).toBe('model_self_reported')
     expect(rungs[0].text()).toContain('Rung One Vendor Label')
     expect(rungs[1].text()).toContain('Rung Two Self Label')
     expect(rungs[0].classes().join(' ')).not.toBe(rungs[1].classes().join(' '))
+  })
+
+  it('renders the explanation detail visibly and the server heuristic label verbatim', () => {
+    const wrapper = mountResult({
+      detail: 'Server explanation text visible to the operator',
+      cascade_heuristic: true,
+      cascade_heuristic_label: 'Server Heuristic Label HJK',
+    })
+    expect(wrapper.find('.check-result-detail-text').text()).toBe('Server explanation text visible to the operator')
+    expect(wrapper.find('.check-result-heuristic').text()).toBe('Server Heuristic Label HJK')
+  })
+
+  it('hides the cost row for a non-judge result', () => {
+    const wrapper = mountResult({
+      cost_applicable: false,
+      cost_available: false,
+      cost_label: null,
+      estimated_cost_usd: null,
+      cost_basis: 'unpriced',
+    })
+    expect(wrapper.find('.check-result-cost').exists()).toBe(false)
   })
 
   it('shows cost unavailable rather than zero when the estimate is absent', () => {
@@ -136,6 +160,11 @@ describe('CheckResultDetail (ADR 066 D19)', () => {
     const wrapper = mountResult({ passed: false, outcome: 'error', score: null })
     expect(wrapper.find('.check-result-outcome').text()).toBe('ERROR')
     expect(wrapper.find('.check-result-aggregate').exists()).toBe(false)
+  })
+
+  it('renders an unrecognised outcome verbatim', () => {
+    const wrapper = mountResult({ outcome: 'skipped' })
+    expect(wrapper.find('.check-result-outcome').text()).toBe('skipped')
   })
 
   it('renders null identifiers and confidence provenance with neutral fallbacks', () => {

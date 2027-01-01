@@ -3141,6 +3141,7 @@ class RecentCheckResult(BaseModel):
     check_id: str
     check_name: str
     check_type: str
+    outcome: str
     passed: bool
     score: float | None
     detail: str | None
@@ -3313,6 +3314,7 @@ async def _check_recent_results(session: AsyncSession, org_id: uuid.UUID) -> lis
             er.check_id,
             ed.name AS check_name,
             ed.check_type,
+            er.outcome,
             er.passed,
             er.score,
             er.detail,
@@ -3333,6 +3335,7 @@ async def _check_recent_results(session: AsyncSession, org_id: uuid.UUID) -> lis
             check_id=str(row.check_id),
             check_name=row.check_name,
             check_type=row.check_type,
+            outcome=row.outcome,
             passed=row.passed,
             score=row.score,
             detail=row.detail,

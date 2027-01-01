@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from farna.core.check_engine.result_serialization import serialize_result_display
+from farna.core.check_engine.result_serialization import serialize_result_display, summarize_suite_costs
 
 
 def _row(**overrides: Any) -> SimpleNamespace:
@@ -73,7 +73,10 @@ def test_serializes_questions_rungs_and_naming_labels() -> None:
     assert payload["cost_basis"] == "vendor_reported"
     assert payload["estimated_cost_usd"] == pytest.approx(0.001)
     assert payload["cost_available"] is True
-    assert payload["cost_label"] == "Estimated"
+    assert payload["cost_applicable"] is True
+    assert payload["cost_label"] == "Vendor-reported estimate"
+    assert payload["cascade_heuristic"] is False
+    assert payload["cascade_heuristic_label"] is None
 
 
 def test_model_self_reported_judge_label_uses_the_evidence_phrase() -> None:
@@ -87,13 +90,69 @@ def test_model_self_reported_judge_label_uses_the_evidence_phrase() -> None:
 
 
 def test_absent_estimate_is_unpriced_and_cost_unavailable() -> None:
-    payload = serialize_result_display(_row(judge_confidence_kind=None, cost_basis=None, estimated_cost_usd=None, judge_result_json={"confidence_kind": "unavailable"}))
+    payload = serialize_result_display(
+        _row(
+            judge_confidence_kind=None,
+            cost_basis=None,
+            estimated_cost_usd=None,
+            judge_result_json={"confidence_kind": "unavailable", "judge": {"mechanism": "unknown"}},
+        )
+    )
     assert payload["cost_basis"] == "unpriced"
     assert payload["estimated_cost_usd"] is None
     assert payload["cost_available"] is False
+    assert payload["cost_applicable"] is True
     assert payload["cost_label"] == "Cost unavailable"
     assert payload["confidence_label"] == "Unavailable"
     assert payload["judge_display"] is None
+
+
+def test_non_judge_result_has_no_cost_label_or_heuristic_label() -> None:
+    payload = serialize_result_display(_row(cost_basis=None, estimated_cost_usd=None, judge_result_json=None))
+    assert payload["cost_applicable"] is False
+    assert payload["cost_label"] is None
+    assert payload["cascade_heuristic"] is False
+    assert payload["cascade_heuristic_label"] is None
+
+
+def test_heuristic_cascade_label_is_server_composed() -> None:
+    verdict = {
+        "confidence_kind": "model_self_reported",
+        "cascade_heuristic": True,
+        "judge": {"mechanism": "model_backend"},
+    }
+    payload = serialize_result_display(_row(judge_confidence_kind=None, judge_result_json=verdict))
+    assert payload["cascade_heuristic"] is True
+    assert payload["cascade_heuristic_label"] == "Heuristic cascade (model self-reported)"
+
+
+def test_provider_reported_and_unknown_cost_bases_have_distinct_labels() -> None:
+    provider = serialize_result_display(_row(cost_basis="provider_reported"))
+    assert provider["cost_label"] == "Provider-reported estimate"
+    unknown = serialize_result_display(_row(cost_basis="custom_basis"))
+    assert unknown["cost_label"] == "Estimated"
+
+
+def test_summarize_suite_costs_handles_empty_non_judge_and_priced_results() -> None:
+    empty = summarize_suite_costs([])
+    assert empty["suite_estimated_cost_usd"] is None
+    assert empty["suite_cost_label"] == "Cost unavailable"
+
+    deterministic = summarize_suite_costs([serialize_result_display(_row(cost_basis=None, estimated_cost_usd=None, judge_result_json=None))])
+    assert deterministic["suite_estimated_cost_usd"] is None
+    assert deterministic["suite_cost_label"] == "Cost unavailable"
+
+    priced = summarize_suite_costs([serialize_result_display(_row())])
+    assert priced["suite_estimated_cost_usd"] == pytest.approx(0.001)
+    assert priced["suite_cost_label"] == "Estimated suite cost"
+
+
+def test_summarize_suite_costs_is_unavailable_when_any_judge_result_is_unpriced() -> None:
+    priced = serialize_result_display(_row())
+    unpriced = serialize_result_display(_row(cost_basis="unpriced", estimated_cost_usd=None))
+    summary = summarize_suite_costs([priced, unpriced])
+    assert summary["suite_estimated_cost_usd"] is None
+    assert summary["suite_cost_label"] == "Suite cost unavailable"
 
 
 def test_malformed_nested_items_are_skipped_and_mock_rows_are_safe() -> None:

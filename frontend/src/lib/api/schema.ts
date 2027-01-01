@@ -24828,6 +24828,8 @@ export interface components {
             check_name: string;
             /** Check Type */
             check_type: string;
+            /** Outcome */
+            outcome: string;
             /** Passed */
             passed: boolean;
             /** Score */
@@ -25626,6 +25628,10 @@ export interface components {
             page: number;
             /** Page Size */
             page_size: number;
+            /** Suite Estimated Cost Usd */
+            suite_estimated_cost_usd?: number | null;
+            /** Suite Cost Label */
+            suite_cost_label?: string | null;
         };
         /**
          * RunCheckResultResponse
@@ -25668,6 +25674,13 @@ export interface components {
              */
             escalated: boolean;
             /**
+             * Cascade Heuristic
+             * @default false
+             */
+            cascade_heuristic: boolean;
+            /** Cascade Heuristic Label */
+            cascade_heuristic_label?: string | null;
+            /**
              * Vetoed
              * @default false
              */
@@ -25699,6 +25712,11 @@ export interface components {
              * @default false
              */
             cost_available: boolean;
+            /**
+             * Cost Applicable
+             * @default false
+             */
+            cost_applicable: boolean;
             /** Cost Label */
             cost_label?: string | null;
         };
@@ -29586,6 +29604,13 @@ export interface components {
              */
             escalated: boolean;
             /**
+             * Cascade Heuristic
+             * @default false
+             */
+            cascade_heuristic: boolean;
+            /** Cascade Heuristic Label */
+            cascade_heuristic_label?: string | null;
+            /**
              * Vetoed
              * @default false
              */
@@ -29617,6 +29642,11 @@ export interface components {
              * @default false
              */
             cost_available: boolean;
+            /**
+             * Cost Applicable
+             * @default false
+             */
+            cost_applicable: boolean;
             /** Cost Label */
             cost_label?: string | null;
         };
@@ -29636,6 +29666,15 @@ export interface components {
             pass_rate: number | null;
             /** Total Cost Usd */
             total_cost_usd: number | null;
+            /**
+             * Total Cost Label
+             * @default Recorded run cost
+             */
+            total_cost_label: string;
+            /** Suite Estimated Cost Usd */
+            suite_estimated_cost_usd?: number | null;
+            /** Suite Cost Label */
+            suite_cost_label?: string | null;
             /** Total Tokens */
             total_tokens: number | null;
             /** Node Token Usage */

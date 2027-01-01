@@ -15,6 +15,12 @@
       <span v-if="result.escalated" class="check-result-escalated rounded border border-warning px-1 py-0.5 text-warning-text">
         {{ $t('views.checkResult.escalated') }}
       </span>
+      <span
+        v-if="result.cascade_heuristic_label"
+        class="check-result-heuristic rounded border border-warning px-1 py-0.5 text-warning-text"
+      >
+        {{ result.cascade_heuristic_label }}
+      </span>
       <span v-if="result.vetoed" class="check-result-vetoed rounded border border-destructive px-1 py-0.5 text-destructive">
         {{ $t('views.checkResult.vetoed') }}
       </span>
@@ -27,6 +33,8 @@
       </span>
       <span v-if="result.judge_display" class="check-result-judge text-muted-foreground">{{ result.judge_display }}</span>
     </div>
+
+    <p v-if="result.detail" class="check-result-detail-text text-muted-foreground">{{ result.detail }}</p>
 
     <div v-if="questions.length > 0" class="check-result-questions flex flex-col gap-0.5">
       <div class="font-medium text-muted-foreground">{{ $t('views.checkResult.questions') }}</div>
@@ -60,7 +68,7 @@
         :data-confidence-kind="rung.confidence_kind ?? 'none'"
       >
         <span class="font-medium">{{ $t('views.checkResult.rung', { rung: (rung.rung ?? index) + 1 }) }}</span>
-        <span v-if="rung.outcome" class="check-result-rung-outcome">{{ rung.outcome }}</span>
+        <span v-if="rung.outcome" class="check-result-rung-outcome">{{ outcomeText(rung.outcome) }}</span>
         <span v-if="rung.judge_display" class="check-result-judge text-muted-foreground">{{ rung.judge_display }}</span>
         <span
           v-if="rung.confidence_label"
@@ -72,7 +80,7 @@
       </div>
     </div>
 
-    <div class="check-result-cost text-muted-foreground">
+    <div v-if="result.cost_applicable && result.cost_label" class="check-result-cost text-muted-foreground">
       {{ result.cost_label }}<template v-if="result.cost_available && result.estimated_cost_usd !== null && result.estimated_cost_usd !== undefined"> {{ formatMoney(Number(result.estimated_cost_usd), currencyCode, 6) }}</template>
     </div>
   </div>
@@ -93,11 +101,14 @@ const { t } = useI18n()
 
 const outcome = computed(() => props.result.outcome ?? (props.result.passed ? 'pass' : 'fail'))
 
-const outcomeLabel = computed(() => {
-  if (outcome.value === 'error') return t('views.checkResult.error')
-  if (outcome.value === 'pass') return t('views.checkResult.pass')
-  return t('views.checkResult.fail')
-})
+function outcomeText(value: string): string {
+  if (value === 'error') return t('views.checkResult.error')
+  if (value === 'pass') return t('views.checkResult.pass')
+  if (value === 'fail') return t('views.checkResult.fail')
+  return value
+}
+
+const outcomeLabel = computed(() => outcomeText(outcome.value))
 
 const outcomeClass = computed(() => {
   if (outcome.value === 'error') return 'text-warning-text'

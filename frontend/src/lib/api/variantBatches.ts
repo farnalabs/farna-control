@@ -69,6 +69,8 @@ export interface VariantBatchRunCheck {
   detail?: string | null
   outcome?: string | null
   escalated?: boolean
+  cascade_heuristic?: boolean
+  cascade_heuristic_label?: string | null
   vetoed?: boolean
   confidence?: number | null
   confidence_kind?: string | null
@@ -82,6 +84,7 @@ export interface VariantBatchRunCheck {
   cost_basis?: string | null
   estimated_cost_usd?: number | null
   cost_available?: boolean
+  cost_applicable?: boolean
   cost_label?: string | null
 }
 
@@ -104,6 +107,9 @@ export interface VariantBatchRun {
   run_status: VariantRunStatus
   pass_rate: number | null
   total_cost_usd: number | null
+  total_cost_label?: string | null
+  suite_estimated_cost_usd?: number | null
+  suite_cost_label?: string | null
   total_tokens: number | null
   /** Per-node token breakdown keyed by node id/label; null when not recorded. */
   node_token_usage: Record<string, VariantNodeTokenUsage> | null

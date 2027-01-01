@@ -8,10 +8,17 @@ owner (ADR 066 §0).
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from farna.core.check_engine.typed_judge.envelope import CostBasis, JudgeConfidenceKind
-from farna.core.check_engine.typed_judge.naming import backing_display, confidence_label
+from farna.core.check_engine.typed_judge.naming import (
+    HEURISTIC_CASCADE_LABEL,
+    backing_display,
+    confidence_label,
+    result_cost_label,
+    suite_cost_label,
+)
 
 
 def _confidence_label(kind: Any) -> str | None:
@@ -114,10 +121,39 @@ def _cost_fields(er: Any, verdict: dict[str, Any]) -> tuple[str, float | None, b
     return cost_basis, estimated_cost, cost_available
 
 
+def _cost_applicable(verdict: dict[str, Any]) -> bool:
+    """Whether cost labelling applies to this result (a judge result, not a deterministic check)."""
+    return bool(verdict.get("judge") or verdict.get("rungs") or verdict.get("cost_basis") or verdict.get("estimated_cost_usd") is not None)
+
+
 def _question_set_hash(er: Any, verdict: dict[str, Any]) -> str | None:
     row_hash = getattr(er, "question_set_hash", None)
     value = row_hash if isinstance(row_hash, str) and row_hash else verdict.get("question_set_hash")
     return value if isinstance(value, str) else None
+
+
+def summarize_suite_costs(displays: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Compose a suite/run-level estimated-cost total and its server label.
+
+    A total is unavailable when any cost-applicable check result is unpriced:
+    a partial sum is never presented as the suite's total.
+    """
+    applicable = [d for d in displays if d.get("cost_applicable")]
+    if not applicable:
+        return {
+            "suite_estimated_cost_usd": None,
+            "suite_cost_label": suite_cost_label(available=False, has_results=False),
+        }
+    if any(not d.get("cost_available") for d in applicable):
+        return {
+            "suite_estimated_cost_usd": None,
+            "suite_cost_label": suite_cost_label(available=False, has_results=True),
+        }
+    total = round(sum(float(d["estimated_cost_usd"]) for d in applicable if d.get("estimated_cost_usd") is not None), 6)
+    return {
+        "suite_estimated_cost_usd": total,
+        "suite_cost_label": suite_cost_label(available=True, has_results=True),
+    }
 
 
 def serialize_result_display(er: Any) -> dict[str, Any]:
@@ -128,12 +164,16 @@ def serialize_result_display(er: Any) -> dict[str, Any]:
     questions = _collect_items(verdict.get("questions"), _question_payload)
     rungs = _collect_items(verdict.get("rungs"), _rung_payload)
     cost_basis, estimated_cost, cost_available = _cost_fields(er, verdict)
+    cost_applicable = _cost_applicable(verdict)
     question_set_hash = _question_set_hash(er, verdict)
     row_outcome = getattr(er, "outcome", None)
     outcome = row_outcome if isinstance(row_outcome, str) else verdict.get("outcome")
+    heuristic = verdict.get("cascade_heuristic") is True
     return {
         "outcome": outcome,
         "escalated": getattr(er, "escalated", False) is True,
+        "cascade_heuristic": heuristic,
+        "cascade_heuristic_label": HEURISTIC_CASCADE_LABEL if heuristic else None,
         "vetoed": verdict.get("vetoed") is True,
         "confidence": verdict.get("confidence"),
         "confidence_kind": confidence_kind,
@@ -145,8 +185,9 @@ def serialize_result_display(er: Any) -> dict[str, Any]:
         "cost_basis": cost_basis,
         "estimated_cost_usd": estimated_cost,
         "cost_available": cost_available,
-        "cost_label": "Estimated" if cost_available else "Cost unavailable",
+        "cost_applicable": cost_applicable,
+        "cost_label": result_cost_label(cost_available=cost_available, cost_basis=cost_basis) if cost_applicable else None,
     }
 
 
-__all__ = ["serialize_result_display"]
+__all__ = ["serialize_result_display", "summarize_suite_costs"]

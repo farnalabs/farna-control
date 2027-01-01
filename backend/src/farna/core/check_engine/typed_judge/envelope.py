@@ -202,6 +202,9 @@ class JudgeVerdict(BaseModel):
     confidence_kind: JudgeConfidenceKind = JudgeConfidenceKind.UNAVAILABLE
     judge: JudgeIdentity = Field(default_factory=JudgeIdentity)
     escalated: bool = False
+    #: True when an opt-in cascade ran over a model-self-reported primary:
+    #: the escalation decision is heuristic, not a calibrated confidence.
+    cascade_heuristic: bool = False
     vetoed: bool = False
     error_code: JudgeErrorCode | None = None
     #: Provider-reported token usage (ADR 066 D14: provenance, never money).

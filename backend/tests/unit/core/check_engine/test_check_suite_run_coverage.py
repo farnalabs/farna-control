@@ -340,6 +340,16 @@ class TestSpend:
         assert new_total == Decimal("3.5")
         assert run.claimed_cost == Decimal("3.5")
 
+    async def test_claim_cost_with_ceiling_and_missing_row_raises(self) -> None:
+        run = _sr()
+        session = MagicMock()
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = None
+        session.execute = AsyncMock(return_value=result)
+
+        with pytest.raises(CheckSuiteRunError, match="not found"):
+            await claim_suite_run_cost(session, run, Decimal("1.5"), ceiling=Decimal(5))
+
 
 # --------------------------------------------------------------------------- #
 # Subscriber-event normalisation                                              #

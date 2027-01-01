@@ -256,6 +256,9 @@
                     <div class="text-muted-foreground">
                       {{ $t('views.variantCompare.cost', { cost: s.totalCost !== null ? formatMoney(Number(s.totalCost), currencyCode, 6) : '—' }) }}
                     </div>
+                    <div v-if="s.suiteCostLabel" class="check-result-cost text-muted-foreground">
+                      {{ s.suiteCostLabel }}<template v-if="s.suiteEstimatedCostUsd !== null"> {{ formatMoney(Number(s.suiteEstimatedCostUsd), currencyCode, 6) }}</template>
+                    </div>
                     <div class="text-muted-foreground">
                       {{ $t('views.variantCompare.tokens', { count: s.tokenTotal !== null ? s.tokenTotal.toLocaleString() : '—' }) }}
                     </div>
@@ -381,7 +384,11 @@ type RunResponse = components['schemas']['RunResponse']
 type RunIOResponse = components['schemas']['RunIOResponse']
 type RunCheckItem = VariantBatchRunCheck
 
-interface RunCheckListResponse { items?: RunCheckItem[] }
+interface RunCheckListResponse {
+  items?: RunCheckItem[]
+  suite_estimated_cost_usd?: number | null
+  suite_cost_label?: string | null
+}
 interface VariantDefinition {
   [key: string]: unknown
   name: string
@@ -393,6 +400,8 @@ interface RunEntry {
   variantName: string
   runStatus: string
   totalCostUsd: number | null
+  suiteEstimatedCostUsd: number | null
+  suiteCostLabel: string | null
   tokenConsumption: Record<string, unknown> | null
   nodeOutputs: Record<string, unknown> | null
   checkResults: RunCheckItem[]
@@ -581,6 +590,8 @@ const summaryByVariant = computed(() => {
     name: string
     passRate: number | null
     totalCost: number | null
+    suiteEstimatedCostUsd: number | null
+    suiteCostLabel: string | null
     tokenTotal: number | null
     approved: number
     rejected: number
@@ -596,6 +607,8 @@ const summaryByVariant = computed(() => {
       name: entry.variantName,
       passRate: totalCount > 0 ? (passCount / totalCount) * 100 : null,
       totalCost: entry.totalCostUsd,
+      suiteEstimatedCostUsd: entry.suiteEstimatedCostUsd,
+      suiteCostLabel: entry.suiteCostLabel,
       tokenTotal: tc?.total_tokens ?? null,
       approved: 0,
       rejected: 0,
@@ -610,6 +623,8 @@ const summaryByVariant = computed(() => {
         name: v.name,
         passRate: null,
         totalCost: null,
+        suiteEstimatedCostUsd: null,
+        suiteCostLabel: null,
         tokenTotal: null,
         approved: 0,
         rejected: 0,
@@ -733,6 +748,8 @@ function seedFiredRuns() {
       variantName: r.variant_name,
       runStatus: 'pending',
       totalCostUsd: null,
+      suiteEstimatedCostUsd: null,
+      suiteCostLabel: null,
       tokenConsumption: null,
       nodeOutputs: null,
       checkResults: [],
@@ -797,6 +814,8 @@ async function runVariants() {
       variantName: variant_name,
       runStatus: 'pending',
       totalCostUsd: null,
+      suiteEstimatedCostUsd: null,
+      suiteCostLabel: null,
       tokenConsumption: null,
       nodeOutputs: null,
       checkResults: [],
@@ -904,6 +923,8 @@ async function fetchRunChecks(runId: string, variantName: string) {
         runEntries.value.set(variantName, {
           ...existing,
           checkResults: checkResp.items ?? [],
+          suiteEstimatedCostUsd: checkResp.suite_estimated_cost_usd ?? null,
+          suiteCostLabel: checkResp.suite_cost_label ?? null,
         })
       }
     }

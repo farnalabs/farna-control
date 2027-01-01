@@ -129,6 +129,12 @@ class TestDashboardCoverage:
         assert result is not None
         assert per_team[str(_ORG_ID)]["total_checks"] == 2
 
+    def test_row_error_count_rejects_bool_and_non_numeric_values(self) -> None:
+        assert dashboard_route._row_error_count(object()) == 0
+        assert dashboard_route._row_error_count(MagicMock(error_count=True)) == 0
+        assert dashboard_route._row_error_count(MagicMock(error_count="3")) == 0
+        assert dashboard_route._row_error_count(MagicMock(error_count=3.9)) == 3
+
 
 class TestScimCoverage:
     def test_human_guard_hides_service_account(self) -> None:

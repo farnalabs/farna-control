@@ -89,7 +89,10 @@
                   <span v-else class="text-muted-foreground">&mdash;</span>
                 </td>
                 <td class="table-cell font-mono text-xs tabular-nums">
-                  <span v-if="run.total_cost_usd != null">{{ formatMoney(Number(run.total_cost_usd), currencyCode, 6) }}</span>
+                  <div v-if="run.total_cost_usd != null" class="flex flex-col gap-0.5">
+                    <span class="text-muted-foreground">{{ run.total_cost_label }}</span>
+                    <span>{{ formatMoney(Number(run.total_cost_usd), currencyCode, 6) }}</span>
+                  </div>
                   <span v-else class="text-muted-foreground">&mdash;</span>
                 </td>
                 <td class="table-cell-numeric">
@@ -123,6 +126,9 @@
               <a :href="`/runs/${run.run_id}`" class="text-xs text-primary-text hover:underline" :data-testid="`variant-batch-run-link-${run.run_id}`">
                 {{ $t('views.variantBatch.viewRun') }}
               </a>
+            </div>
+            <div v-if="run.suite_cost_label" class="check-result-cost mb-3 text-xs text-muted-foreground">
+              {{ run.suite_cost_label }}<template v-if="run.suite_estimated_cost_usd != null"> {{ formatMoney(Number(run.suite_estimated_cost_usd), currencyCode, 6) }}</template>
             </div>
             <div v-if="run.check_results.length > 0" class="mb-3">
               <div class="mb-1 text-xs font-medium text-muted-foreground">{{ $t('views.variantBatch.checks') }}</div>
@@ -163,7 +169,9 @@
                       <td class="py-1 pr-3" />
                       <td class="py-1 pr-3" />
                       <td class="py-1 pr-3 text-right tabular-nums">{{ run.total_tokens }}</td>
-                      <td v-if="showCostColumn(run)" class="py-1 text-right tabular-nums">{{ run.total_cost_usd != null ? formatMoney(Number(run.total_cost_usd), currencyCode, 6) : '—' }}</td>
+                      <td v-if="showCostColumn(run)" class="py-1 text-right tabular-nums">
+                        <span class="mr-1 text-muted-foreground">{{ run.total_cost_label }}</span>{{ run.total_cost_usd != null ? formatMoney(Number(run.total_cost_usd), currencyCode, 6) : '—' }}
+                      </td>
                     </tr>
                   </tfoot>
                 </table>

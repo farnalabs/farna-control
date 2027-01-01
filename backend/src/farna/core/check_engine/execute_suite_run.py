@@ -67,13 +67,14 @@ from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.check_engine.discovery_check import DISCOVERY_CHECK_FUNCTION, evaluate_discovery_case
 from farna.core.check_engine.suite_run import (
     CheckSuiteRunError,
+    SpendLimitExceededError,
     build_baseline_tuple,
     claim_suite_run_cost,
     record_completion,
-    suite_cumulative_exceeded,
 )
 from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeOutcome
 from farna.core.check_engine.typed_judge.cascade import (
+    CascadeReservationRejectedError,
     cascade_reservation_units,
     reset_escalation_reserver,
     set_escalation_reserver,
@@ -131,7 +132,7 @@ class CheckSuiteRunEmptyDatasetError(CheckSuiteRunExecutionError):
     """Raised when the dataset has zero active cases (never a silent pass)."""
 
 
-class CheckSuiteRunSpendExceededError(CheckSuiteRunExecutionError):
+class CheckSuiteRunSpendExceededError(CheckSuiteRunExecutionError, CascadeReservationRejectedError):
     """Raised when the suite run would exceed its cost ceiling."""
 
 
@@ -524,6 +525,8 @@ def _case_results(
                 model_judge_callable,
                 scenario_inputs,
             )
+        except (CheckSuiteRunSpendExceededError, CascadeReservationRejectedError):
+            raise
         except Exception as exc:
             result = _error_case_result(definition, run, exc)
         if result.outcome is JudgeOutcome.ERROR:
@@ -614,6 +617,8 @@ async def _case_results_async(
                     )
             except SuiteJudgingBudgetExhaustedError:
                 result = _budget_exhausted_result(definition, run)
+            except (CheckSuiteRunSpendExceededError, CascadeReservationRejectedError):
+                raise
             except Exception as exc:
                 result = _error_case_result(definition, run, exc)
             if result.outcome is JudgeOutcome.ERROR:
@@ -638,12 +643,13 @@ def _has_model_judge(definitions: Sequence[CheckDefinition]) -> bool:
 async def _claim_case_cost(session: AsyncSession, run: CheckSuiteRun, cost: Decimal, suite_ceiling: Decimal | None) -> None:
     """Atomically claim a case's cost against the per-suite cumulative ledger.
 
-    The ledger is incremented FIRST (row-locked) then compared against the
-    ceiling so a read-check-write race cannot overshoot.
+    The ceiling predicate is part of the row-locked UPDATE, so a rejected
+    claim never increments ``claimed_cost`` and can never overshoot the ceiling.
     """
-    new_total = await claim_suite_run_cost(session, run, cost)
-    if suite_cumulative_exceeded(new_total, suite_ceiling):
-        raise CheckSuiteRunSpendExceededError(f"suite cumulative cost ceiling exceeded (claimed: {new_total})")
+    try:
+        await claim_suite_run_cost(session, run, cost, ceiling=suite_ceiling)
+    except SpendLimitExceededError as exc:
+        raise CheckSuiteRunSpendExceededError(f"suite cumulative cost ceiling exceeded (claimed: {run.claimed_cost})") from exc
 
 
 def _resolve_suite_ceiling(run: CheckSuiteRun, suite_ceiling: Decimal | None) -> Decimal | None:

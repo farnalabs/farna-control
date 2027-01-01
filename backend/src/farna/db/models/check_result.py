@@ -55,6 +55,12 @@ class CheckResult(OrgScoped):
             "judge_confidence_kind IS NULL OR judge_confidence_kind IN ('vendor_claimed_calibrated', 'model_self_reported', 'unavailable')",
             name="ck_check_results_judge_confidence_kind",
         ),
+        # ADR 066 D14: cost provenance is a closed vocabulary (nullable on
+        # non-judge rows).
+        CheckConstraint(
+            "cost_basis IS NULL OR cost_basis IN ('vendor_reported', 'provider_reported', 'unpriced')",
+            name="ck_check_results_cost_basis",
+        ),
         # FAR-2028: finding resolution vocabulary.
         CheckConstraint(
             "resolution IN ('accepted', 'dismissed', 'superseded', 'pending')",

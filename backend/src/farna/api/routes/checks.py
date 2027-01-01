@@ -79,7 +79,7 @@ from farna.core.check_engine.policy_gate import (
     is_policy_gate_weakening,
     validate_binding,
 )
-from farna.core.check_engine.result_serialization import serialize_result_display
+from farna.core.check_engine.result_serialization import serialize_result_display, summarize_suite_costs
 from farna.core.check_engine.suite_run import (
     CHECK_LEADERBOARD_DEFAULT_DAYS,
     CHECK_LEADERBOARD_MAX_DAYS,
@@ -3066,6 +3066,8 @@ class RunCheckResultResponse(BaseModel):
     resolved_at: str | None
     resolved_by: str | None
     escalated: bool = False
+    cascade_heuristic: bool = False
+    cascade_heuristic_label: str | None = None
     vetoed: bool = False
     confidence: float | None = None
     confidence_kind: str | None = None
@@ -3077,6 +3079,7 @@ class RunCheckResultResponse(BaseModel):
     cost_basis: str | None = None
     estimated_cost_usd: float | None = None
     cost_available: bool = False
+    cost_applicable: bool = False
     cost_label: str | None = None
 
 
@@ -3087,6 +3090,8 @@ class RunCheckListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+    suite_estimated_cost_usd: float | None = None
+    suite_cost_label: str | None = None
 
 
 @router.get("/runs/{run_id}/checks", status_code=status.HTTP_200_OK, response_model=RunCheckListResponse)
@@ -3152,6 +3157,21 @@ async def list_run_checks(
             offset = (page - 1) * page_size
             q = select(CheckResult).where(*base_filters).order_by(CheckResult.evaluated_at.desc()).offset(offset).limit(page_size)
             rows = (await session.execute(q)).scalars().all()
+            all_rows = (
+                (
+                    await session.execute(
+                        select(CheckResult).where(
+                            CheckResult.run_id == run_id,
+                            CheckResult.organisation_id == principal.organisation_id,
+                            non_guardrail_rows_clause(),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            displays = [serialize_result_display(r) for r in all_rows]
+            suite_costs = summarize_suite_costs(displays)
     except HTTPException:
         raise
     except IntegrityError:
@@ -3207,6 +3227,7 @@ async def list_run_checks(
         "total": total,
         "page": page,
         "page_size": page_size,
+        **suite_costs,
     }
 
 
