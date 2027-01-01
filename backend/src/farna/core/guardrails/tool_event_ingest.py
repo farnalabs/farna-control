@@ -406,6 +406,93 @@ async def record_auth_rejection(
     )
 
 
+async def _sweep_org_ids(factory: Any) -> list[uuid.UUID]:
+    from farna.db.models.organisation import Organisation
+
+    async with factory() as session, session.begin():
+        return list((await session.execute(select(Organisation.id))).scalars())
+
+
+async def _scan_org_absence(
+    factory: Any,
+    *,
+    org_id: uuid.UUID,
+    cutoff: datetime,
+    batch_size: int,
+    now: datetime,
+    deadline: float,
+) -> tuple[int, list[tuple[uuid.UUID, int]]]:
+    from farna.core.cron_helpers import _bound_org
+    from farna.db.rls import set_rls_org
+
+    scanned = 0
+    transitioned: list[tuple[uuid.UUID, int]] = []
+    async with _bound_org(org_id), factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        stale_expression = or_(
+            and_(RunToolEventStream.last_accepted_at.is_not(None), RunToolEventStream.last_accepted_at <= cutoff),
+            and_(RunToolEventStream.last_accepted_at.is_(None), RunToolEventStream.created_at <= cutoff),
+        )
+        streams = list(
+            (
+                await session.execute(
+                    select(RunToolEventStream)
+                    .join(Run, Run.id == RunToolEventStream.run_id)
+                    .where(
+                        RunToolEventStream.organisation_id == org_id,
+                        RunToolEventStream.unavailable.is_(False),
+                        Run.status.not_in(sorted(TERMINAL_STATUSES)),
+                        stale_expression,
+                    )
+                    .order_by(RunToolEventStream.created_at, RunToolEventStream.run_id)
+                    .limit(batch_size)
+                    .with_for_update(skip_locked=True)
+                )
+            ).scalars()
+        )
+        for stream in streams:
+            if time.monotonic() > deadline:
+                break
+            scanned += 1
+            if await _mark_unavailable(
+                session,
+                stream,
+                org_id=org_id,
+                run_id=stream.run_id,
+                reason=UNAVAILABLE_REASON_ABSENCE_WINDOW,
+                now=now,
+            ):
+                transitioned.append((stream.run_id, stream.rejected_count))
+    return scanned, transitioned
+
+
+async def _notify_transitioned_streams(
+    *,
+    engine: AsyncEngine | None,
+    org_id: uuid.UUID,
+    transitioned: list[tuple[uuid.UUID, int]],
+    notifier: Any,
+    deadline: float,
+    results: dict[str, int],
+) -> None:
+    for run_id, rejected_count in transitioned:
+        if time.monotonic() > deadline:
+            results["notify_failed"] += 1
+            continue
+        alerted = await dispatch_stream_unavailable_alert(
+            engine=engine,
+            org_id=org_id,
+            run_id=run_id,
+            reason=UNAVAILABLE_REASON_ABSENCE_WINDOW,
+            rejected_count=rejected_count,
+            notifier=notifier,
+        )
+        if alerted:
+            results["notified"] += 1
+        else:
+            results["notify_failed"] += 1
+
+
 async def sweep_tool_event_stream_absence(
     factory: Any,
     *,
@@ -416,94 +503,45 @@ async def sweep_tool_event_stream_absence(
     engine: AsyncEngine | None = None,
 ) -> dict[str, int]:
     """Mark stale non-terminal tool-event streams unavailable as a reported fact."""
-    from farna.core.cron_helpers import _bound_org
-    from farna.db.models.organisation import Organisation
-    from farna.db.rls import set_rls_org
-
     current = now if now is not None else datetime.now(UTC)
     cutoff = current - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS)
     deadline = time.monotonic() + budget_seconds
-    scanned = 0
-    marked = 0
-    notified = 0
-    notify_failed = 0
-    errors = 0
+    results = {"scanned": 0, "marked": 0, "notified": 0, "notify_failed": 0, "errors": 0}
     try:
-        async with factory() as session, session.begin():
-            org_ids = list((await session.execute(select(Organisation.id))).scalars())
+        org_ids = await _sweep_org_ids(factory)
         for org_id in org_ids:
             if time.monotonic() > deadline:
                 break
-            transitioned: list[tuple[uuid.UUID, int]] = []
             try:
-                org_scanned = 0
-                org_marked = 0
-                async with _bound_org(org_id), factory() as session, session.begin():
-                    await set_rls_org(session, org_id)
-                    stale_expression = or_(
-                        and_(RunToolEventStream.last_accepted_at.is_not(None), RunToolEventStream.last_accepted_at <= cutoff),
-                        and_(RunToolEventStream.last_accepted_at.is_(None), RunToolEventStream.created_at <= cutoff),
-                    )
-                    streams = list(
-                        (
-                            await session.execute(
-                                select(RunToolEventStream)
-                                .join(Run, Run.id == RunToolEventStream.run_id)
-                                .where(
-                                    RunToolEventStream.organisation_id == org_id,
-                                    RunToolEventStream.unavailable.is_(False),
-                                    Run.status.not_in(sorted(TERMINAL_STATUSES)),
-                                    stale_expression,
-                                )
-                                .order_by(RunToolEventStream.created_at, RunToolEventStream.run_id)
-                                .limit(batch_size)
-                                .with_for_update(skip_locked=True)
-                            )
-                        ).scalars()
-                    )
-                    for stream in streams:
-                        if time.monotonic() > deadline:
-                            break
-                        org_scanned += 1
-                        if await _mark_unavailable(
-                            session,
-                            stream,
-                            org_id=org_id,
-                            run_id=stream.run_id,
-                            reason=UNAVAILABLE_REASON_ABSENCE_WINDOW,
-                            now=current,
-                        ):
-                            transitioned.append((stream.run_id, stream.rejected_count))
-                            org_marked += 1
-                scanned += org_scanned
-                marked += org_marked
-                for run_id, rejected_count in transitioned:
-                    if time.monotonic() > deadline:
-                        notify_failed += 1
-                        continue
-                    alerted = await dispatch_stream_unavailable_alert(
-                        engine=engine,
-                        org_id=org_id,
-                        run_id=run_id,
-                        reason=UNAVAILABLE_REASON_ABSENCE_WINDOW,
-                        rejected_count=rejected_count,
-                        notifier=notifier,
-                    )
-                    if alerted:
-                        notified += 1
-                    else:
-                        notify_failed += 1
+                scanned, transitioned = await _scan_org_absence(
+                    factory,
+                    org_id=org_id,
+                    cutoff=cutoff,
+                    batch_size=batch_size,
+                    now=current,
+                    deadline=deadline,
+                )
+                results["scanned"] += scanned
+                results["marked"] += len(transitioned)
+                await _notify_transitioned_streams(
+                    engine=engine,
+                    org_id=org_id,
+                    transitioned=transitioned,
+                    notifier=notifier,
+                    deadline=deadline,
+                    results=results,
+                )
             except asyncio.CancelledError:
                 raise
             except Exception:
-                errors += 1
+                results["errors"] += 1
                 _log.warning("guardrail.tool_event_stream_absence_sweep_org_failed", extra={"org_id": str(org_id)}, exc_info=True)
     except asyncio.CancelledError:
         raise
     except Exception:
-        errors += 1
+        results["errors"] += 1
         _log.warning("guardrail.tool_event_stream_absence_sweep_failed", exc_info=True)
-    return {"scanned": scanned, "marked": marked, "notified": notified, "notify_failed": notify_failed, "errors": errors}
+    return results
 
 
 def _build_notifier(engine: AsyncEngine | None) -> Any:
