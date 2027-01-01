@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "f5adf95d11ab1582f3aa872e3dadd52211cd6efe",
-  "batch_head_sha": "f5adf95d11ab1582f3aa872e3dadd52211cd6efe",
+  "batch_head_sha": "7a89329a7c06132d658394009821b71834052d1f",
   "batch_id": "1798803328-2eecb17f",
   "branch": "batch/1798803328-2eecb17f",
-  "checkpointed_at": "2027-01-01T11:35:42Z",
+  "checkpointed_at": "2027-01-01T11:35:46Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2027-01-01T11:35:46Z",
+      "head_sha": "7a89329a7c06132d658394009821b71834052d1f",
+      "included_count": 1,
+      "pending_count": 3,
+      "pr_number": 4724
+    }
+  ],
   "created_at": "2027-01-01T11:35:28Z",
   "dispatched_at": null,
   "excluded": [
@@ -137,12 +145,7 @@
       "title": "feat: FAR-3806 - build/runs"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3529-pipeline-picker",
       "head_sha": "455c2321f6ab4e5ab3bc2f34cd9955f93bd123d1",
@@ -156,7 +159,13 @@
       ],
       "number": 4724,
       "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3805-trace-tags",
       "head_sha": "1d4e3094cea59609a2c13229e9607371469739a7",
@@ -201,6 +210,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-01T11:35:42Z",
+  "updated_at": "2027-01-01T11:35:46Z",
   "version": 1
 }
