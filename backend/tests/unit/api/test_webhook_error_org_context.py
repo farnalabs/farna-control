@@ -1,26 +1,3 @@
-"""FAR-1484 — webhook ingress must attribute its ERRORs to the trigger's org.
-
-The webhook route resolves its organisation ONLY at the trigger bootstrap
-(``load_trigger_and_org_global``): the unauthenticated HMAC delivery path has
-no principal at all. Before FAR-1484 nothing bound ``org_id_var`` there, so
-every ERROR logged after the bootstrap — including the ``db_transient`` 503s
-of the 2026-09-04 incident — was dropped by ``ErrorTrackingLogHandler`` with
-only a ``no_org_context`` WARNING.
-
-These tests drive the REAL route through a real ASGI app (real
-``CorrelationIdMiddleware`` + ``CatchAllMiddleware``, real bootstrap helper,
-real ``handle_db_errors``/``log_service_unavailable``, real
-``ErrorTrackingLogHandler``) and deliberately do NOT set ``org_id_var``
-themselves:
-
-1. a DB failure AFTER the bootstrap is forwarded with the trigger's org, and
-   the scope carrier (``request.state.organisation_id``) is published for the
-   outer middleware;
-2. a failure BEFORE the bootstrap (malformed body) has no organisation to
-   resolve — it keeps the announced drop, pinning that the bind sits at the
-   resolution point and is never fabricated earlier.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -217,17 +194,11 @@ async def test_db_failure_after_the_bootstrap_is_attributed_to_the_trigger_org(
     assert org_id_var.get() is None
 
 
-async def test_failure_before_the_bootstrap_keeps_the_announced_drop(
+async def test_failure_before_the_bootstrap_is_retained_as_unattributed(
     capture: object,
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A pre-resolution ERROR has no organisation — the drop stays, never fabricated.
-
-    A JSON-array body fails the object check BEFORE the trigger bootstrap, so
-    there is no org to attribute: the handler must announce ``no_org_context``
-    rather than forward a record (or worse, inherit a previous request's org).
-    """
     app, seen = _build_app()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -239,7 +210,8 @@ async def test_failure_before_the_bootstrap_keeps_the_announced_drop(
         await _drain()
 
     assert resp.status_code == 400
-    assert not sink.messages
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert any("webhooks.receive_webhook" in message for message in sink.messages)
+    assert sink.orgs == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert seen["state_organisation_id"] is None
     assert org_id_var.get() is None
