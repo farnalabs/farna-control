@@ -490,6 +490,15 @@ class TestOrgTargetResolution:
         ):
             await resolve_langfuse_target_for_org(_FakeSession(), _ORG_ID)
 
+    async def test_non_dict_org_settings_yield_unconfigured_target(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+        monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
+        with patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=["not", "a", "dict"])):
+            target = await resolve_langfuse_target_for_org(_FakeSession(), _ORG_ID)
+
+        assert target.host is None
+        assert target.project_id is None
+
 
 class TestContractSerialization:
     def test_contract_includes_shared_keys_and_iso_confirmed_at(self) -> None:
