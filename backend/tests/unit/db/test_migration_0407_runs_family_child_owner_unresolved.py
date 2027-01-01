@@ -48,7 +48,6 @@ def test_revision_continues_the_single_linear_head() -> None:
     assert module.down_revision == "0406_break_glass_function_ownership"
     head = assert_single_linear_head(script_directory())
     assert head == "0420_definition_workspace_scope"
-    assert head == "0420_definition_workspace_scope"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:

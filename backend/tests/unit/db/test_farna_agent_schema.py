@@ -859,7 +859,6 @@ def test_remove_mode_migration_metadata_and_gate() -> None:
     assert not classify_file(_REMOVE_MODE_MIGRATION_PATH)
     assert classify_stop(_REMOVE_MODE_MIGRATION_PATH) is None
     assert assert_single_linear_head(script_directory()) == "0420_definition_workspace_scope"
-    assert assert_single_linear_head(script_directory()) == "0420_definition_workspace_scope"
 
 
 async def test_remove_mode_columns_accept_null_payloads_and_reject_missing_include_payloads(db: AsyncEngine) -> None:
