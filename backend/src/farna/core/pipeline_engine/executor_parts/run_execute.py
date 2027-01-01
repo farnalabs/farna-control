@@ -522,7 +522,6 @@ else:
 
 
 def _resolve_onboarding_policy(snapshot: Any) -> tuple[Any, Any, bool]:
-    from farna.core.onboarding_jobs.contracts import JobKind
     from farna.core.onboarding_jobs.policy import OnboardingJobPolicyError, parse_onboarding_job_policy
 
     try:
@@ -530,8 +529,6 @@ def _resolve_onboarding_policy(snapshot: Any) -> tuple[Any, Any, bool]:
     except OnboardingJobPolicyError as exc:
         return None, exc, True
     if policy is None:
-        return None, None, False
-    if policy.job not in (JobKind.FIND_AND_FIX, JobKind.DELIVER_A_TICKET, JobKind.REVIEW_A_PR):
         return None, None, False
     return policy, None, True
 
@@ -547,18 +544,29 @@ def _onboarding_exception_code(exc: BaseException) -> str:
     return str(code or type(exc).__name__)
 
 
-def _resolve_onboarding_placeholder_node(graph_json: Any) -> str:
+def _resolve_onboarding_placeholder_node(graph_json: Any, *, job: Any = None) -> str:
     """Resolve the single placeholder node an onboarding job executes.
 
     The onboarding job runtime replaces the graph's execution, so any other
     node, edge or unexpected node shape would be silently skipped while the
     run is marked complete. Fail closed unless the graph is exactly the one
-    shipped manual placeholder node carrying the job's input schema (the
-    deliver-a-ticket or review-a-pr placeholder contract).
+    shipped manual placeholder node carrying the selected job's input schema
+    (the deliver-a-ticket or review-a-pr placeholder contract).
     """
     from farna.core.library_service.onboarding_review_pr import REVIEW_INPUT_SCHEMA
+    from farna.core.onboarding_jobs.contracts import JobKind
     from farna.core.onboarding_jobs.deliver_ticket import DELIVER_INPUT_SCHEMA, DeliverValidationError
 
+    try:
+        selected_job = JobKind.DELIVER_A_TICKET if job is None else JobKind(job)
+    except ValueError as exc:
+        raise DeliverValidationError(f"onboarding job {job!r} is not supported by the executor") from exc
+    if selected_job is JobKind.DELIVER_A_TICKET:
+        expected_schema: Any = DELIVER_INPUT_SCHEMA
+    elif selected_job is JobKind.REVIEW_A_PR:
+        expected_schema = REVIEW_INPUT_SCHEMA
+    else:
+        raise DeliverValidationError(f"onboarding job {selected_job.value} has no manual placeholder input schema")
     if not isinstance(graph_json, Mapping):
         raise DeliverValidationError("onboarding job pipeline graph must be an object")
     nodes = graph_json.get("nodes")
@@ -575,7 +583,7 @@ def _resolve_onboarding_placeholder_node(graph_json: Any) -> str:
         raise DeliverValidationError("onboarding job placeholder node must have a non-empty id")
     if node.get("node_type") != "manual":
         raise DeliverValidationError("onboarding job placeholder node must be a manual node")
-    if node.get("input_schema_json") not in (DELIVER_INPUT_SCHEMA, REVIEW_INPUT_SCHEMA):
+    if node.get("input_schema_json") != expected_schema:
         raise DeliverValidationError("onboarding job placeholder node must carry the onboarding input schema")
     return node_id
 
@@ -1728,7 +1736,7 @@ class RunExecuteMixin(_ExecutorHost):
         try:
             if policy_error is not None:
                 raise policy_error
-            node_id = _resolve_onboarding_placeholder_node(graph_json)
+            node_id = _resolve_onboarding_placeholder_node(graph_json, job=policy.job)
             records = (await self._load_onboarding_operation_records(run_id=run_id, org_id=org_id)) if scope is not None else ()
             outcome = await run_deliver_ticket_onboarding_job(
                 run_id=str(run_id),
@@ -2087,7 +2095,7 @@ class RunExecuteMixin(_ExecutorHost):
         error_code: str | None = None
         error_detail: str | None = None
         try:
-            node_id = _resolve_onboarding_placeholder_node(graph_json)
+            node_id = _resolve_onboarding_placeholder_node(graph_json, job=policy.job)
             records = (await self._load_onboarding_operation_records(run_id=run_id, org_id=org_id)) if scope is not None else ()
             outcome = await run_review_pr_onboarding_job(
                 run_id=str(run_id),

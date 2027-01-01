@@ -110,6 +110,20 @@ def test_derive_installation_scope_query_repository_and_read_permissions() -> No
     assert scope.to_dict() == {"repositories": ["hello"], "permissions": {"pull_requests": "read"}}
 
 
+def test_derive_installation_scope_maps_review_read_resources() -> None:
+    scope = derive_github_installation_scope(
+        capability_scope={},
+        operation="query",
+        resources=("pull_reviews", "checks"),
+        filters={"repo": "octo/hello"},
+        data={},
+    )
+
+    assert scope.repositories == ("hello",)
+    assert scope.permissions == {"checks": "read", "pull_requests": "read"}
+    assert scope.request_body() == {"repositories": ["hello"], "permissions": {"checks": "read", "pull_requests": "read"}}
+
+
 def test_derive_installation_scope_unions_write_permissions_for_multiple_resources() -> None:
     scope = derive_github_installation_scope(
         capability_scope={},

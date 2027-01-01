@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
@@ -22,7 +23,9 @@ from farna.connectors.code_source import (
 from farna.core.onboarding_jobs.audit import AuditEvent, AuditEventType, build_audit_event
 from farna.core.onboarding_jobs.contracts import JobKind, validate_credential_scopes
 from farna.core.onboarding_jobs.idempotency import DuplicateOperationError, OperationRecord, operation_key, reject_duplicate
-from farna.core.onboarding_jobs.untrusted import data_boundary, hash_input, redact_secrets
+from farna.core.onboarding_jobs.untrusted import data_boundary, hash_input, mask_prompt_secrets, redact_secrets
+
+_log = logging.getLogger(__name__)
 
 REVIEW_DECISIONS = ("approve", "request_changes", "comment")
 FINDING_SEVERITIES = ("critical", "major", "minor")
@@ -126,6 +129,7 @@ class ReviewContext:
     checks: tuple[dict[str, Any], ...]
     prompt_input: str
     input_sha256: str
+    checks_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,11 +273,11 @@ def _prompt_sections(
     bounded_diff = _bounded_text(diff, max_diff_bytes)
     return "\n\n".join(
         (
-            "Pull request metadata:\n" + data_boundary(redact_secrets(str(dict(pull_request))), label="pull_request"),
-            "Diff:\n" + data_boundary(redact_secrets(bounded_diff), label="diff"),
-            "Changed files:\n" + data_boundary(redact_secrets(str([dict(item) for item in files])), label="files"),
-            "Relevant file contents:\n" + data_boundary(redact_secrets(str([dict(item) for item in file_contents])), label="file_contents"),
-            "Available checks:\n" + data_boundary(redact_secrets(str([dict(item) for item in checks])), label="checks"),
+            "Pull request metadata:\n" + data_boundary(mask_prompt_secrets(str(dict(pull_request))), label="pull_request"),
+            "Diff:\n" + data_boundary(mask_prompt_secrets(bounded_diff), label="diff"),
+            "Changed files:\n" + data_boundary(mask_prompt_secrets(str([dict(item) for item in files])), label="files"),
+            "Relevant file contents:\n" + data_boundary(mask_prompt_secrets(str([dict(item) for item in file_contents])), label="file_contents"),
+            "Available checks:\n" + data_boundary(mask_prompt_secrets(str([dict(item) for item in checks])), label="checks"),
         )
     )
 
@@ -311,8 +315,18 @@ async def collect_review_context(
         except CodeSourceNotFoundError:
             continue
         file_contents.append({"path": path, "content": _bounded_text(str(content.get("content") or ""), max_file_bytes)})
-    checks_list = await adapter.list_checks(number, ref, repository=repository, owner=owner)
-    checks = tuple(checks_list.items)
+    checks: tuple[dict[str, Any], ...] = ()
+    checks_error: str | None = None
+    try:
+        checks_list = await adapter.list_checks(number, ref, repository=repository, owner=owner)
+    except (CodeSourceError, ConnectorPermissionError) as exc:
+        checks_error = str(getattr(exc, "error_code", "") or type(exc).__name__)
+        _log.warning(
+            "review_pr.checks_unavailable",
+            extra={"provider": provider, "checks_error_code": checks_error},
+        )
+    else:
+        checks = tuple(checks_list.items)
     location = f"{owner}/{repository}" if owner and repository else str(repository or "")
     prompt_input = _prompt_sections(pull_request, diff, files, file_contents, checks, max_diff_bytes=max_diff_bytes)
     input_sha256 = hash_input(
@@ -336,6 +350,7 @@ async def collect_review_context(
         checks=checks,
         prompt_input=prompt_input,
         input_sha256=input_sha256,
+        checks_error=checks_error,
     )
 
 
@@ -379,31 +394,29 @@ def _evidence(
     target: str,
     marker: str,
 ) -> dict[str, Any]:
-    return cast(
-        "dict[str, Any]",
-        _redact_evidence(
-            {
-                "operation_key": key,
-                "target": target,
-                "provider": context.provider,
-                "pull_request": {
-                    "number": context.pull_request.get("number"),
-                    "title": context.pull_request.get("title"),
-                    "state": context.pull_request.get("state"),
-                    "url": context.pull_request.get("url"),
-                    "head_sha": context.pull_request.get("head_sha"),
-                },
-                "input_sha256": context.input_sha256,
-                "diff_sha256": context.diff_sha256,
-                "changed_files": [item.get("path") for item in context.files],
-                "checks": [dict(item) for item in context.checks],
-                "findings": [finding.to_dict() for finding in review.findings],
-                "summary": review.summary,
-                "decision": review.decision,
-                "marker": marker,
-            }
-        ),
-    )
+    payload: dict[str, Any] = {
+        "operation_key": key,
+        "target": target,
+        "provider": context.provider,
+        "pull_request": {
+            "number": context.pull_request.get("number"),
+            "title": context.pull_request.get("title"),
+            "state": context.pull_request.get("state"),
+            "url": context.pull_request.get("url"),
+            "head_sha": context.pull_request.get("head_sha"),
+        },
+        "input_sha256": context.input_sha256,
+        "diff_sha256": context.diff_sha256,
+        "changed_files": [item.get("path") for item in context.files],
+        "checks": [dict(item) for item in context.checks],
+        "findings": [finding.to_dict() for finding in review.findings],
+        "summary": review.summary,
+        "decision": review.decision,
+        "marker": marker,
+    }
+    if context.checks_error is not None:
+        payload["checks_error"] = context.checks_error
+    return cast("dict[str, Any]", _redact_evidence(payload))
 
 
 def _generated_not_posted(

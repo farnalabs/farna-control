@@ -216,7 +216,11 @@ refused), verifies the forge declares `post_pull_request_review` through the
 common code-source contract (an unsupported forge raises
 `UnsupportedCodeSourceCapabilityError`, never a fallback to another provider)
 and reads the selected pull request's diff, changed files, relevant file
-contents and available checks through `CodeSourceAdapter`.
+contents and available checks through `CodeSourceAdapter`. A checks-list read
+failure (`CodeSourceError` or `ConnectorPermissionError`) degrades to an empty
+checks list, records the safe error code as `evidence["checks_error"]` and logs
+a warning, so the review still proceeds; the review-post failure paths stay
+fail-closed.
 
 A review target that is closed raises `ReviewTargetClosedError`, a merged one
 raises `ReviewTargetMergedError`, and a private/inaccessible pull request

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
 
-from farna.connectors.base import ConnectorPartialWriteError
+from farna.connectors.base import ConnectorPartialWriteError, ConnectorPermissionError
 from farna.connectors.code_source import (
     CodeSourceAccessDeniedError,
     CodeSourceCapability,
@@ -83,6 +84,7 @@ class FakeReviewAdapter:
     post_result: Any = field(default_factory=lambda: {"id": 77})
     post_error: Exception | None = None
     list_reviews_error: Exception | None = None
+    list_checks_error: Exception | None = None
     read_error_paths: set[str] = field(default_factory=set)
     default_owner: str | None = None
     default_repository: str | None = None
@@ -110,6 +112,8 @@ class FakeReviewAdapter:
 
     async def list_checks(self, number: str, ref: str, **kwargs: Any) -> Any:
         self.calls.append(("list_checks", number, ref, kwargs))
+        if self.list_checks_error is not None:
+            raise self.list_checks_error
         return _List(self.provider, list(self.checks))
 
     async def list_pull_request_reviews(self, number: str, **kwargs: Any) -> Any:
@@ -822,3 +826,51 @@ async def test_collect_review_context_refuses_a_pull_request_without_a_head_ref(
     assert caught.value.error_code == "review_target_ref_missing"
     assert {call[0] for call in adapter.calls} == {"get_pull_request"}
     assert ReviewInputError("bad input").error_code == "review_input_invalid"
+
+
+async def test_collect_review_context_preserves_source_identifiers_while_masking_secrets() -> None:
+    adapter = FakeReviewAdapter()
+    source = "def connect(api_key: str, token_budget: int = 1000):\n    return '" + SECRET_TOKEN + "'\n"
+    adapter.diff = "diff --git a/src/db.py b/src/db.py\n+def connect(api_key: str, token_budget: int = 1000):\n+    return '" + SECRET_TOKEN + "'\n"
+    adapter.files = [{"path": "src/db.py", "status": "modified"}]
+    adapter.file_contents = {"src/db.py": source}
+    context = await collect_review_context(adapter, "7", repository="repo", owner="owner")
+    assert "def connect(api_key: str, token_budget: int = 1000):" in context.prompt_input
+    assert SECRET_TOKEN not in context.prompt_input
+    assert "[REDACTED]" in context.prompt_input
+
+
+async def test_collect_review_context_degrades_when_checks_read_fails(caplog: pytest.LogCaptureFixture) -> None:
+    adapter = FakeReviewAdapter(list_checks_error=CodeSourceMissingScopeError("checks: read permission missing"))
+    with caplog.at_level(logging.WARNING, logger="farna.core.onboarding_jobs.review_pr"):
+        context = await collect_review_context(adapter, "7", repository="repo", owner="owner")
+    assert not context.checks
+    assert context.checks_error == "missing_scope"
+    assert "Available checks:" in context.prompt_input
+    record = next(record for record in caplog.records if record.message == "review_pr.checks_unavailable")
+    assert record.checks_error_code == "missing_scope"
+
+
+async def test_execute_review_job_posts_when_checks_read_fails() -> None:
+    adapter = FakeReviewAdapter(list_checks_error=ConnectorPermissionError("checks denied"))
+    generated_contexts: list[Any] = []
+
+    async def _generate(context: Any) -> dict[str, Any]:
+        generated_contexts.append(context)
+        return VALID_REVIEW
+
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generate,
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+    assert not outcome.evidence["checks"]
+    assert outcome.evidence["checks_error"] == "ConnectorPermissionError"
+    assert generated_contexts
+    assert not generated_contexts[0].checks
+    assert [call[0] for call in adapter.calls].count("post_pull_request_review") == 1

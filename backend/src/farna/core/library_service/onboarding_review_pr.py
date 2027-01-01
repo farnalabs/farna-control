@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from farna.core.library_service.primitive_types import BUILTIN_TRUST_SOURCE
+
 AUTHOR = "Farna Control"
 SCHEMA_SLUG = "onboarding-review-decision"
 PIPELINE_SLUG = "onboarding-review-pr-pipeline"
@@ -129,6 +131,31 @@ REVIEW_RESULT_SCHEMA: dict[str, Any] = {
             },
         },
         "model_cost_usd": {"type": "number", "minimum": 0},
+        "model_tokens_input": {"type": "integer"},
+        "model_tokens_output": {"type": "integer"},
+        "model_tokens_total": {"type": "integer"},
+        "token_usage": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "input": {"type": "integer"},
+                "output": {"type": "integer"},
+                "total": {"type": "integer"},
+            },
+        },
+        "operation_records": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["key", "operation", "identifier"],
+                "additionalProperties": False,
+                "properties": {
+                    "key": {"type": "string"},
+                    "operation": {"type": "string"},
+                    "identifier": {"type": ["string", "null"]},
+                },
+            },
+        },
     },
 }
 
@@ -208,6 +235,7 @@ REVIEW_COLLECTION: dict[str, Any] = {
     "version": "1.0.0",
     "author": AUTHOR,
     "tags": ["library_collection", "review", "pull-request", "onboarding", "quick-start"],
+    "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
     "manifest_pins": [
         {"slug": SCHEMA_SLUG, "version": "1.0"},
         {"slug": PIPELINE_SLUG, "version": "1.0"},

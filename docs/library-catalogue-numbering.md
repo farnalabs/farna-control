@@ -9,12 +9,13 @@ seed data, the collection cards or the collection detail page.
 At the time of this pass the built-in set (seeded in
 `backend/src/farna/core/library_service/_seed_data.py`, with the Find and Fix
 onboarding starter entries defined in
-`backend/src/farna/core/library_service/onboarding_find_fix.py`, the Deliver a
-Ticket onboarding starter entries registered from
-`backend/src/farna/core/library_service/onboarding_deliver_ticket.py` and the
-Review a Pull Request onboarding starter entries defined in
-`backend/src/farna/core/library_service/onboarding_review_pr.py`, all registered
-through `backend/src/farna/core/library_service/__init__.py`) is:
+`backend/src/farna/core/library_service/onboarding_find_fix.py` and the Review a
+Pull Request onboarding starter entries defined in
+`backend/src/farna/core/library_service/onboarding_review_pr.py`, both appended
+to the seed primitives in `_seed_data.py`, plus the Deliver a Ticket onboarding
+starter entries registered from
+`backend/src/farna/core/library_service/onboarding_deliver_ticket.py` through
+`backend/src/farna/core/library_service/__init__.py`) is:
 
 - **17 `library_collection` entries** (the Collections tab);
 - **85 built-in primitives in total** across every primitive type, including

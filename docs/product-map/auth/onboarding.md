@@ -214,6 +214,32 @@ Pinned by
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
 
+## Review a PR starter bundle (FAR-3563)
+
+The **Review a Pull Request** library collection (`onboarding-review-pr` in
+`backend/src/farna/core/library_service/onboarding_review_pr.py`) is the
+onboarding starter job for reviewing an existing pull request. It carries a
+decision schema, a pipeline template with a manual placeholder node executed by
+the `review-a-pr` onboarding policy, and the collection entry with connector and
+model-backend prerequisites for GitHub, GitLab, Gitea and Bitbucket (Azure Repos
+has no review-posting capability and is excluded). The job
+(`backend/src/farna/core/onboarding_jobs/review_pr.py`) reads the selected pull
+request's diff, relevant files and available checks through the shared
+code-source contract, requires only the `pr.review` credential scope, produces
+findings with file and line evidence and posts an approve, request-changes or
+comment review once. A checks read failure degrades to no available checks with
+a logged evidence note so the review still proceeds; a review that cannot be
+posted is preserved as `generated_not_posted` evidence and a retry never posts a
+duplicate review. The executor dispatches a run whose snapshot carries the
+`review-a-pr` onboarding policy into
+`backend/src/farna/core/onboarding_jobs/review_pr_runtime.py` and validates the
+placeholder node against the input schema bound to the selected job kind.
+Pinned by
+`backend/tests/unit/library_service/test_onboarding_review_pr_bundle.py`,
+`backend/tests/unit/core/onboarding_jobs/test_review_pr.py`,
+`backend/tests/unit/core/onboarding_jobs/test_review_pr_runtime.py` and
+`backend/tests/unit/core/onboarding_jobs/test_review_pr_dispatch.py`.
+
 ## Onboarding model step
 
 The reusable model step (`frontend/src/components/onboarding/OnboardingModelStep.vue`)

@@ -9,10 +9,11 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from farna.core.library_service import onboarding_review_pr
-from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_CHECK_TAG
+from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, BUILTIN_TRUST_SOURCE, NO_QUALITY_CHECK_TAG
 from farna.core.library_service.install import CollectionInstallError, _build_bundle_from_pins, _build_connector_checklist
 from farna.core.library_service.runnability import _unmet_connector_requirements
 from farna.core.onboarding_jobs import JobKind, parse_onboarding_job_policy
+from farna.core.onboarding_jobs.deliver_ticket import DeliverValidationError
 from farna.db.models.library_primitive import LibraryPrimitive
 
 
@@ -34,6 +35,7 @@ def test_bundle_is_seeded_published_and_discoverable() -> None:
     assert bundle.status == "published"
     assert bundle.name == "Review a Pull Request"
     assert bundle.tags[0] == NO_QUALITY_CHECK_TAG
+    assert bundle.content_json["trust_header"] == {"source": BUILTIN_TRUST_SOURCE, "verified": True}
     assert {"library_collection", "review", "pull-request", "onboarding", "quick-start"}.issubset(set(bundle.tags))
 
 
@@ -108,7 +110,9 @@ def test_pipeline_placeholder_node_is_accepted_by_the_executor_validator() -> No
 
     content = _pipeline().content_json
     graph = {"nodes": content["graph_nodes"], "edges": content["edges"]}
-    assert _resolve_onboarding_placeholder_node(graph) == "review-pr"
+    assert _resolve_onboarding_placeholder_node(graph, job=JobKind.REVIEW_A_PR) == "review-pr"
+    with pytest.raises(DeliverValidationError, match="onboarding job"):
+        _resolve_onboarding_placeholder_node(graph, job=JobKind.DELIVER_A_TICKET)
 
 
 def test_bundle_build_carries_onboarding_job_config() -> None:
@@ -227,6 +231,11 @@ def test_review_result_schema_describes_the_runtime_outcome() -> None:
         "review_url": "https://forge.test/pr/7#pullrequestreview-77",
         "model_usage": {"input_tokens": 1, "output_tokens": 2, "total_tokens": 3},
         "model_cost_usd": 0.01,
+        "model_tokens_input": 1,
+        "model_tokens_output": 2,
+        "model_tokens_total": 3,
+        "token_usage": {"input": 1, "output": 2, "total": 3},
+        "operation_records": [{"key": "k", "operation": "review.post", "identifier": "77"}],
     }
     assert not list(validator.iter_errors(payload))
     assert not validator.is_valid({**payload, "status": "unknown"})

@@ -14,7 +14,7 @@ from farna.connectors.base import ConnectorPartialWriteError, ConnectorQuery, Co
 from farna.core.connector_hub import ConnectorNotFoundError
 from farna.core.library_service import onboarding_review_pr as bundle
 from farna.core.onboarding_jobs.contracts import JobKind
-from farna.core.onboarding_jobs.deliver_ticket import DeliverValidationError
+from farna.core.onboarding_jobs.deliver_ticket import DELIVER_INPUT_SCHEMA, DeliverValidationError
 from farna.core.onboarding_jobs.idempotency import OperationRecord, operation_key
 from farna.core.onboarding_jobs.review_pr import ReviewJobError
 from farna.core.onboarding_jobs.review_pr_runtime import ReviewJobOnboardingOutcome
@@ -205,7 +205,8 @@ def test_resolve_onboarding_policy_accepts_review_a_pr_and_placeholder_accepts_t
     assert policy_error is None
     assert applies is True
     assert policy.job is JobKind.REVIEW_A_PR
-    assert _resolve_onboarding_placeholder_node({"nodes": list(_GRAPH_NODES), "edges": []}) == "review-pr"
+    assert _resolve_onboarding_placeholder_node({"nodes": list(_GRAPH_NODES), "edges": []}, job=policy.job) == "review-pr"
+    assert _resolve_onboarding_placeholder_node({"nodes": list(_GRAPH_NODES), "edges": []}, job=JobKind.REVIEW_A_PR) == "review-pr"
 
 
 def test_placeholder_validation_still_refuses_multi_node_edge_and_wrong_type_review_graphs() -> None:
@@ -218,7 +219,20 @@ def test_placeholder_validation_still_refuses_multi_node_edge_and_wrong_type_rev
     ]
     for graph in bad_graphs:
         with pytest.raises(DeliverValidationError, match="onboarding job"):
-            _resolve_onboarding_placeholder_node(graph)
+            _resolve_onboarding_placeholder_node(graph, job=JobKind.REVIEW_A_PR)
+
+
+def test_placeholder_validation_binds_the_input_schema_to_the_job_kind() -> None:
+    deliver_node = {"id": "deliver-ticket", "node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}
+    review_node = dict(_GRAPH_NODES[0])
+    with pytest.raises(DeliverValidationError, match="onboarding job"):
+        _resolve_onboarding_placeholder_node({"nodes": [deliver_node], "edges": []}, job=JobKind.REVIEW_A_PR)
+    with pytest.raises(DeliverValidationError, match="onboarding job"):
+        _resolve_onboarding_placeholder_node({"nodes": [review_node], "edges": []}, job=JobKind.DELIVER_A_TICKET)
+    with pytest.raises(DeliverValidationError, match="onboarding job"):
+        _resolve_onboarding_placeholder_node({"nodes": [review_node], "edges": []}, job=JobKind.FIND_AND_FIX)
+    with pytest.raises(DeliverValidationError, match="onboarding job"):
+        _resolve_onboarding_placeholder_node({"nodes": [review_node], "edges": []}, job="unknown-job")
 
 
 async def test_executor_review_job_end_to_end_posts_the_review_through_the_runtime() -> None:
@@ -369,7 +383,7 @@ async def test_executor_review_attempt_handles_failure_outcome_without_placehold
             org_id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
             input_payload={},
-            policy=object(),
+            policy=SimpleNamespace(job=JobKind.REVIEW_A_PR),
             graph_json={"nodes": list(_GRAPH_NODES), "edges": []},
             completed_node_outputs=completed,
             model_backend_hub=None,

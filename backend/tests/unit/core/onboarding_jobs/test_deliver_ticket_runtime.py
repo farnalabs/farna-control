@@ -1337,10 +1337,14 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
 
 
 def test_resolve_onboarding_placeholder_node_accepts_only_single_manual_placeholder() -> None:
+    from farna.core.library_service.onboarding_review_pr import REVIEW_INPUT_SCHEMA
     from farna.core.onboarding_jobs.deliver_ticket import DELIVER_INPUT_SCHEMA
     from farna.core.pipeline_engine.executor_parts.run_execute import _resolve_onboarding_placeholder_node
 
     assert _resolve_onboarding_placeholder_node({"nodes": [{"id": "n2", "node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}]}) == "n2"
+    assert _resolve_onboarding_placeholder_node({"nodes": [{"id": "n2", "node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}]}, job=JobKind.DELIVER_A_TICKET) == "n2"
+    with pytest.raises(DeliverValidationError, match="onboarding job"):
+        _resolve_onboarding_placeholder_node({"nodes": [{"id": "n2", "node_type": "manual", "input_schema_json": REVIEW_INPUT_SCHEMA}]})
     bad_graphs: list[Any] = [
         None,
         {"nodes": "not-a-list"},
