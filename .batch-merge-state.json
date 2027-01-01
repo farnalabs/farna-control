@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "ec969c8d51a3cbb176d599c6d812a9b3bea8eca2",
-  "batch_head_sha": "ec969c8d51a3cbb176d599c6d812a9b3bea8eca2",
+  "batch_head_sha": "28879abd8564a5173a690077b877302e331b9eb0",
   "batch_id": "1798832731-31756a2c",
   "branch": "batch/1798832731-31756a2c",
   "checkpointed_at": "2027-01-01T19:45:44Z",
@@ -107,12 +107,7 @@
       "title": "feat(FAR-3769): add approved justified-addition path for read-credential ratchet"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3681-workspace-management-page",
       "head_sha": "3072983bb5d87de65325b6a49e628000bac155b1",
@@ -125,7 +120,13 @@
       ],
       "number": 5054,
       "title": "feat(FAR-3681): workspace management page (create, rename, visibility, delete guard)"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3831-upgrade-backup-freshness",
       "head_sha": "f16cfb33768e5b73fe56abe139d30b658689912d",
@@ -141,6 +142,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T19:45:48Z",
+  "updated_at": "2027-01-01T19:50:37Z",
   "version": 1
 }
