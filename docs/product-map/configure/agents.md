@@ -6,6 +6,11 @@ code:
   - frontend/src/views/agents
   - frontend/src/components/agents
   - frontend/src/views/AgentEditorView.vue
+  - frontend/src/views/PipelineEditorView.vue
+  - frontend/src/components/pipeline/NodeAgentVersionSection.vue
+  - frontend/src/components/pipeline/NodeRunnerSection.vue
+  - frontend/src/components/pipeline/nodeAgentVersion.ts
+  - frontend/src/components/pipeline/useNodeAgentVersions.ts
   - frontend/src/composables/useAgentDisplay.ts
   - frontend/src/composables/useAgentInheritance.ts
   - frontend/src/composables/useAgentResources.ts
@@ -30,12 +35,14 @@ unit-tests:
   - frontend/src/__tests__/RunAgentProvenance.spec.ts
   - frontend/src/__tests__/RunDetailAgentProvenance.spec.ts
   - frontend/src/__tests__/CommandPalette.spec.ts
+  - frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts
   - frontend/tests/e2e/agents-management.spec.ts
   - frontend/tests/e2e/run-detail-agent-provenance.spec.ts
+  - frontend/tests/e2e/pipeline-editor-agent-picker.spec.ts
   - backend/tests/unit/api/test_farna_agents_api.py
   - backend/tests/unit/api/test_agents_endpoint.py
   - backend/tests/unit/api/test_runs_agent_provenance.py
-status: partial
+status: covered
 ---
 
 # Farna Agents
@@ -103,9 +110,20 @@ stay live.
       (`frontend/src/views/agents/AgentSnippetsView.vue`,
       `frontend/src/__tests__/AgentSnippetsView.spec.ts`)
       <!-- behaviour: agents-06 | tests: frontend/src/__tests__/AgentSnippetsView.spec.ts::loads snippets and renders source as escaped plain text, frontend/src/__tests__/AgentSnippetsView.spec.ts::supports search query state and creates a snippet from the editor, frontend/src/__tests__/AgentSnippetsView.spec.ts::shows the empty folder state when a folder filter matches no snippets, frontend/src/__tests__/AgentSnippetsView.spec.ts::creates a folder and refreshes the folder list, frontend/src/__tests__/AgentSnippetsView.spec.ts::does not create a new version when the edited body is unchanged, frontend/src/__tests__/AgentSnippetsView.spec.ts::blocks deletion with the server usage conflict and keeps the snippet, frontend/src/__tests__/AgentSnippetsView.spec.ts::removes a deleted snippet and announces success -->
-- [ ] Pipeline node picker selects an exact published agent version and runner
-      profile
-      <!-- behaviour: agents-07 | tests: none -->
+- [x] The pipeline editor's sandbox_agent inspector selects an agent and pins
+      one exact published version UUID for save (bound non-published legacy pins
+      remain visible as disabled unavailable options), shows the
+      agent-on-runner summary beside the existing runner selector/effective
+      runner/source, keeps legacy inline prompt/commands when no version is
+      pinned, blocks saving a newly chosen agent until an exact version is
+      pinned (or the explicit legacy no-pinned-version option is chosen), and
+      displays server-owned validation for kind, published state,
+      harness/capability, model-class resolution and environment-profile
+      failures without client-fabricated mismatch badges
+      (`frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts`,
+      `frontend/src/components/pipeline/NodeAgentVersionSection.spec.ts`,
+      `frontend/tests/e2e/pipeline-editor-agent-picker.spec.ts`)
+      <!-- behaviour: agents-07 | tests: frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts::pins an exact agent version on save and shows the agent-on-runner summary, frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts::blocks saving a chosen agent without an exact version and names the node, frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts::shows a server agent-version save refusal next to the node, frontend/tests/e2e/pipeline-editor-agent-picker.spec.ts::pins an exact version and saves it on the pipeline graph -->
 - [x] Run detail renders the dispatched agent pin provenance: the pinned agent
       version number and id, resolved and bundle digests, harness, model class
       and model id, bootstrapper requirement and effective runner environment
@@ -150,8 +168,6 @@ stay live.
 
 ## Known Gaps
 
-- Pipeline node picker pinned-version selection of an exact published agent
-  version and runner profile is not part of the management UI slices.
 - The secret reference picker accepts validated `secretref://` references and
   inherits known environment keys; no REST endpoint lists vault key names, so a
   live vault key catalogue is not shown in the UI.

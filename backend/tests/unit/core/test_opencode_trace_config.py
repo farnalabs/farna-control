@@ -80,9 +80,38 @@ def test_build_agent_trace_tags_exact_values() -> None:
     )
 
 
-def test_build_agent_trace_tags_rejects_empty_value() -> None:
+def test_build_agent_trace_tags_appends_instance_tag_when_supplied() -> None:
+    assert build_agent_trace_tags(run_id="r1", node_id="n1", attempt=3, instance="acme-org") == (
+        "farna:run_id=r1",
+        "farna:node_id=n1",
+        "farna:attempt=3",
+        "farna:instance=acme-org",
+    )
+
+
+def test_build_agent_trace_tags_omits_unusable_instance_slug() -> None:
+    assert build_agent_trace_tags(run_id="r1", node_id="n1", attempt=3, instance="bad slug") == (
+        "farna:run_id=r1",
+        "farna:node_id=n1",
+        "farna:attempt=3",
+    )
+
+
+def test_build_trace_config_carries_the_instance_tag_when_present() -> None:
+    tags = build_agent_trace_tags(run_id="r1", node_id="n1", attempt=3, instance="acme-org")
+    parsed = json.loads(build_opencode_trace_config(None, OPENCODE_TRACE_PLUGIN_SPEC, tags))
+    assert parsed["plugin"][0][1]["tags"] == [
+        "farna:run_id=r1",
+        "farna:node_id=n1",
+        "farna:attempt=3",
+        "farna:instance=acme-org",
+    ]
+
+
+@pytest.mark.parametrize(("run_id", "node_id"), [("", "n1"), ("r1", ""), (" ", "n1"), ("r1", " ")])
+def test_build_agent_trace_tags_rejects_empty_value(run_id: str, node_id: str) -> None:
     with pytest.raises(AgentTraceUnavailableError):
-        build_agent_trace_tags(run_id="", node_id="n1", attempt=1)
+        build_agent_trace_tags(run_id=run_id, node_id=node_id, attempt=1)
 
 
 def test_attempt_number_from_attempt_key_uses_shared_parser() -> None:

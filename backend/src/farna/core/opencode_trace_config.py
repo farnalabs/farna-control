@@ -161,21 +161,28 @@ def build_agent_trace_tags(
     run_id: str,
     node_id: str,
     attempt: int,
+    instance: str | None = None,
 ) -> tuple[str, ...]:
-    """Return the farna correlation tags via the shared ``trace_refs.build_tags`` formatter."""
+    """Return the farna correlation tags via the shared ``trace_refs.build_tags`` formatter.
+
+    Three base tags without a usable ``instance`` slug; a fourth
+    ``farna:instance=<slug>`` tag is appended when one is supplied.
+    """
     for name, value in (("run_id", run_id), ("node_id", node_id)):
         if not isinstance(value, str) or not value.strip():
             raise AgentTraceUnavailableError(f"agent trace tag {name} cannot be built from an empty value")
     from farna.core.trace_refs import build_tags
 
-    return build_tags(run_id=run_id, node_id=node_id, attempt=attempt)
+    return build_tags(run_id=run_id, node_id=node_id, attempt=attempt, instance=instance)
 
 
 def attempt_number_from_attempt_key(attempt_key: str | None) -> int:
     """Return the attempt number for the ``farna:attempt`` tag.
 
     The dispatch attempt_key has the shape
-    ``run:<run_id>:node:<node_id>:<claim_count>``. This reuses the shared
+    ``run:<run_id>:node:<node_id>:<claim_count>`` where the suffix is the
+    per-node dispatch claim number (increments on re-claim/re-dispatch, not a
+    model-retry count inside one sandbox). This reuses the shared
     ``trace_refs.parse_attempt_number`` parser so the plugin tag and the
     trace-ref discovery row carry the same attempt value and cannot drift.
     """
