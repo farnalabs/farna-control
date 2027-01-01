@@ -9,6 +9,8 @@ only an explicit forward upgrade clears it and lets the boot migrate forward.
 from __future__ import annotations
 
 import json
+import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -382,6 +384,32 @@ def test_schema_pin_record_validation_fails_closed_other_shapes(tmp_path: Path) 
     assert restore.load_schema_pin(tmp_path / "absent") is None
 
 
+def test_a_huge_pinned_at_fails_closed_and_clear_removes_the_record(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _write_pin_raw(data_dir, _valid_pin_payload(pinned_at=10**400))
+    with pytest.raises(restore.SchemaPinError, match="outside the finite numeric range"):
+        restore.load_schema_pin(data_dir)
+    assert restore.clear_schema_pin(data_dir) is True
+    assert not restore.schema_pin_path(data_dir).exists()
+
+
+def test_container_entrypoints_do_not_reference_the_schema_pin() -> None:
+    repo_root = Path(__file__).resolve().parents[4]
+    entrypoints = (
+        repo_root / "backend" / "entrypoint.sh",
+        repo_root / "deploy" / "supervisor" / "entrypoint.sh",
+        repo_root / "deploy" / "fly" / "entrypoint.sh",
+        repo_root / "deploy" / "fly" / "release.sh",
+    )
+    for path in entrypoints:
+        assert path.is_file(), path
+        text = path.read_text(encoding="utf-8")
+        assert "farna.db.alignment --report" in text
+        assert "schema-pin.json" not in text
+        assert "load_schema_pin" not in text
+        assert "clear_schema_pin" not in text
+
+
 # ---------------------------------------------------------------------------
 # The mirror of the alignment guard: release head vs restored pin.
 # ---------------------------------------------------------------------------
@@ -424,6 +452,15 @@ def test_evaluate_schema_pin_allows_a_release_that_does_not_ship_the_pin(
     monkeypatch.setattr(alignment, "release_revision_ids", _unreadable)
     with pytest.raises(alignment.AlignmentCheckError, match="tree unreadable"):
         alignment.evaluate_schema_pin("only_rev")
+
+
+def test_evaluate_schema_pin_allows_an_older_release_to_serve_a_newer_restored_schema() -> None:
+    newer_restored_revision = "a_revision_from_a_newer_release_this_one_does_not_ship"
+    report = alignment.evaluate_schema_pin(newer_restored_revision)
+    assert report.state == alignment.STATE_OK
+    assert report.message is None
+    result = alignment.check_alignment([newer_restored_revision], alignment.release_revision_ids())
+    assert not result.aligned
 
 
 # ---------------------------------------------------------------------------
@@ -798,3 +835,258 @@ def test_explicit_native_upgrade_clears_the_pin_after_preflight_before_swap(
 
     assert events == ["preflight", "marker"]
     assert restore.load_schema_pin(data_dir) is None
+
+
+class _DetachExitError(Exception):
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def test_detached_handshake_marks_a_pin_refusal_for_exit_77() -> None:
+    assert entry._parse_detached_handshake_line("ready") is None
+    failed = entry._parse_detached_handshake_line("failed: boom")
+    assert failed is not None
+    assert "boom" in failed
+    assert entry._detached_outcome_exit_code(failed) == 1
+    refused = entry._parse_detached_handshake_line("refused: SCHEMA PIN REFUSED: pinned")
+    assert refused is not None
+    assert "SCHEMA PIN REFUSED: pinned" in refused
+    assert entry._detached_outcome_exit_code(refused) == alignment.EXIT_SCHEMA_PIN_REFUSED
+
+
+def test_await_detached_handshake_maps_a_refusal_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entry.select, "select", lambda r, w, x, timeout: (r, [], []))
+    chunks = iter([b"refused: SCHEMA PIN REFUSED: pinned\n"])
+    monkeypatch.setattr(os, "read", lambda fd, size: next(chunks))
+    outcome = entry._await_detached_handshake(0)
+    assert outcome is not None
+    assert "SCHEMA PIN REFUSED: pinned" in outcome
+    assert entry._detached_outcome_exit_code(outcome) == alignment.EXIT_SCHEMA_PIN_REFUSED
+
+
+def test_detach_grandchild_signals_a_pin_refusal_and_returns_77(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "fork", lambda: 0, raising=False)
+    monkeypatch.setattr(os, "setsid", lambda: None, raising=False)
+    monkeypatch.setattr(os, "pipe", lambda: (101, 102))
+    monkeypatch.setattr(os, "close", lambda fd: None)
+    written: list[tuple[int, bytes]] = []
+
+    def _write(fd: int, data: bytes) -> int:
+        written.append((fd, data))
+        return len(data)
+
+    monkeypatch.setattr(os, "write", _write)
+    monkeypatch.setattr(entry, "_redirect_stdio", lambda log: None)
+
+    def _refuse(*_args: Any, **_kwargs: Any) -> int:
+        raise entry.SchemaPinRefusedError("SCHEMA PIN REFUSED: pinned above this release")
+
+    monkeypatch.setattr(entry, "_run_foreground", _refuse)
+
+    code = entry.run_start(tmp_path / "data", detach=True)
+
+    assert code == alignment.EXIT_SCHEMA_PIN_REFUSED
+    assert written == [(102, b"refused: SCHEMA PIN REFUSED: pinned above this release\n")]
+    assert "SCHEMA PIN REFUSED" in capsys.readouterr().err
+
+    pipe_bytes = written[0][1]
+    monkeypatch.setattr(entry.select, "select", lambda r, w, x, timeout: (r, [], []))
+    chunks = iter([pipe_bytes])
+    monkeypatch.setattr(os, "read", lambda fd, size: next(chunks))
+    outcome = entry._await_detached_handshake(0)
+
+    assert outcome is not None
+    assert "SCHEMA PIN REFUSED: pinned above this release" in outcome
+    assert entry._detached_outcome_exit_code(outcome) == alignment.EXIT_SCHEMA_PIN_REFUSED
+
+
+def test_detach_grandchild_generic_failure_speaks_the_failed_handshake(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "fork", lambda: 0, raising=False)
+    monkeypatch.setattr(os, "setsid", lambda: None, raising=False)
+    monkeypatch.setattr(os, "pipe", lambda: (101, 102))
+    monkeypatch.setattr(os, "close", lambda fd: None)
+    written: list[tuple[int, bytes]] = []
+    monkeypatch.setattr(os, "write", lambda fd, data: written.append((fd, data)) or len(data))
+    monkeypatch.setattr(entry, "_redirect_stdio", lambda log: None)
+
+    def _fail(*_args: Any, **_kwargs: Any) -> int:
+        raise entry.BootError("boom")
+
+    monkeypatch.setattr(entry, "_run_foreground", _fail)
+
+    code = entry.run_start(tmp_path / "data", detach=True)
+
+    assert code == 1
+    assert written == [(102, b"failed: boom\n")]
+    assert "boom" in capsys.readouterr().err
+
+
+def test_detach_grandchild_system_exit_speaks_the_failed_handshake(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "fork", lambda: 0, raising=False)
+    monkeypatch.setattr(os, "setsid", lambda: None, raising=False)
+    monkeypatch.setattr(os, "pipe", lambda: (101, 102))
+    monkeypatch.setattr(os, "close", lambda fd: None)
+    written: list[tuple[int, bytes]] = []
+    monkeypatch.setattr(os, "write", lambda fd, data: written.append((fd, data)) or len(data))
+    monkeypatch.setattr(entry, "_redirect_stdio", lambda log: None)
+
+    def _exit(*_args: Any, **_kwargs: Any) -> int:
+        raise SystemExit(3)
+
+    monkeypatch.setattr(entry, "_run_foreground", _exit)
+
+    with pytest.raises(SystemExit) as exc_info:
+        entry.run_start(tmp_path / "data", detach=True)
+
+    assert exc_info.value.code == 3
+    assert written == [(102, b"failed: 3\n")]
+
+
+def test_detach_intermediate_parent_exits_77_on_a_pin_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    forks = iter([0, 4242])
+    monkeypatch.setattr(os, "fork", lambda: next(forks), raising=False)
+    monkeypatch.setattr(os, "setsid", lambda: None, raising=False)
+    monkeypatch.setattr(os, "pipe", lambda: (101, 102))
+    monkeypatch.setattr(os, "close", lambda fd: None)
+    refused = entry._parse_detached_handshake_line("refused: SCHEMA PIN REFUSED: pinned")
+    monkeypatch.setattr(entry, "_await_detached_handshake", lambda read_fd: refused)
+    exits: list[int] = []
+
+    def _fake_exit(code: int) -> None:
+        exits.append(code)
+        raise _DetachExitError(code)
+
+    monkeypatch.setattr(os, "_exit", _fake_exit)
+
+    with pytest.raises(_DetachExitError) as exc_info:
+        entry.run_start(tmp_path / "data", detach=True)
+
+    assert exc_info.value.code == alignment.EXIT_SCHEMA_PIN_REFUSED
+    assert exits == [alignment.EXIT_SCHEMA_PIN_REFUSED]
+    assert "SCHEMA PIN REFUSED" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("decoded_status", "expected"),
+    [(77, 77), (-9, 1)],
+    ids=["clean-exit-code", "signal-terminated"],
+)
+def test_detach_original_parent_propagates_the_child_exit_status(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    decoded_status: int,
+    expected: int,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "fork", lambda: 1234, raising=False)
+    monkeypatch.setattr(os, "pipe", lambda: (101, 102))
+    monkeypatch.setattr(os, "close", lambda fd: None)
+    monkeypatch.setattr(os, "waitpid", lambda pid, options: (pid, 0))
+    monkeypatch.setattr(os, "waitstatus_to_exitcode", lambda status: decoded_status)
+    exits: list[int] = []
+
+    def _fake_exit(code: int) -> None:
+        exits.append(code)
+        raise _DetachExitError(code)
+
+    monkeypatch.setattr(os, "_exit", _fake_exit)
+
+    with pytest.raises(_DetachExitError) as exc_info:
+        entry.run_start(tmp_path / "data", detach=True)
+
+    assert exc_info.value.code == expected
+    assert exits == [expected]
+
+
+def test_upgrade_forward_clears_pin_before_a_failed_boot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    older, _head = _older_revision_and_head()
+    data_dir = tmp_path / "data"
+    _record_pin(data_dir, older)
+
+    def _boot_fails(resolved: Path, *, detach: bool = False) -> int:
+        assert restore.load_schema_pin(resolved) is None
+        raise entry.BootError("boot failed after the pin was cleared")
+
+    monkeypatch.setattr(entry, "run_start", _boot_fails)
+
+    result = CliRunner().invoke(cli_main.cli, ["upgrade", "forward", "--data-dir", str(data_dir)])
+
+    assert result.exit_code == 1
+    assert restore.load_schema_pin(data_dir) is None
+    cleared = json.loads(restore.schema_pin_path(data_dir).read_text(encoding="utf-8"))
+    assert cleared["state"] == restore.SCHEMA_PIN_STATE_CLEARED
+
+
+@pytest.mark.skipif(os.name != "posix", reason="posix symlink swap only (TODO(P3) windows seam)")
+def test_a_failed_forward_boot_leaves_the_pin_cleared_with_the_snapshot_as_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    patched_trust_store: Any,
+) -> None:
+    from tests.unit.launcher.test_launcher_shared import (
+        _upgrade_dump_seam,
+        _upgrade_fetch_seam,
+        _upgrade_release_fixture,
+        _upgrade_seed_data_dir,
+        _upgrade_seed_install_root,
+    )
+
+    data_dir = tmp_path / "data"
+    install_root = tmp_path / "install-root"
+    _upgrade_seed_data_dir(data_dir)
+    _upgrade_seed_install_root(install_root)
+    _record_pin(data_dir, "0394_restored")
+    staging = tmp_path / "releases"
+    staging.mkdir()
+    release_fixture = _upgrade_release_fixture(staging)
+
+    monkeypatch.setattr(upgrade, "assert_upgrade_platform", lambda: None)
+    monkeypatch.setattr(upgrade, "stop_running_stack", lambda data_dir, **kwargs: None)
+    monkeypatch.setattr(upgrade, "no_live_process_inside", lambda root: None)
+    monkeypatch.setattr(upgrade, "scrub_os_environment", lambda: None)
+    monkeypatch.setattr(upgrade, "live_database_revisions", lambda _data_dir: ["unknown"])
+    monkeypatch.setattr(upgrade, "pre_upgrade_dump", _upgrade_dump_seam(data_dir))
+    monkeypatch.setattr(upgrade, "_bundle_alembic_revisions", lambda _bundle: {"3ab2c1d"})
+
+    def _boot(boot_argv: Any, *, api_port: int) -> int:
+        assert restore.load_schema_pin(data_dir) is None
+        raise upgrade.UpgradeError("the new bundle boot FAILED")
+
+    with pytest.raises(upgrade.UpgradeError) as caught:
+        upgrade.perform_upgrade(
+            data_dir,
+            install_root=install_root,
+            target_version="bundle-v1.2.0",
+            fetch=_upgrade_fetch_seam(release_fixture),
+            boot=_boot,
+        )
+
+    refusal_text = str(caught.value)
+    assert "Exact manual restore command:" in refusal_text
+    assert "pre-upgrade-dump-fake-1" in refusal_text
+    assert restore.load_schema_pin(data_dir) is None
+    cleared = json.loads(restore.schema_pin_path(data_dir).read_text(encoding="utf-8"))
+    assert cleared["state"] == restore.SCHEMA_PIN_STATE_CLEARED

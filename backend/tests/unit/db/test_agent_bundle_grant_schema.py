@@ -62,7 +62,7 @@ def test_migration_passes_the_expand_only_gate() -> None:
 
 def test_migration_keeps_a_single_linear_head() -> None:
     head = assert_single_linear_head(script_directory())
-    assert head == "0418_scim_managed_marker"
+    assert head == "0419_scim_managed_marker"
 
 
 def test_migration_carries_claims_fks_rls_and_lookup_function() -> None:
