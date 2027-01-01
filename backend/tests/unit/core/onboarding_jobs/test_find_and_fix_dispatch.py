@@ -2595,6 +2595,7 @@ async def test_resolve_workspace_root_reports_missing_allowlisted_folder(tmp_pat
         await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     message = str(excinfo.value)
     assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "allowlisted workspace folder is invalid" in message
     assert "workspace_path_changed" not in message
     assert str(folder_path) not in message
     assert excinfo.value.__cause__ is not None
@@ -2634,6 +2635,7 @@ async def test_resolve_workspace_root_reports_allowlisted_folder_that_is_not_a_d
         await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     message = str(excinfo.value)
     assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "allowlisted workspace folder is invalid" in message
     assert "workspace_path_changed" not in message
     assert str(folder_path) not in message
     assert excinfo.value.__cause__ is not None
@@ -2673,6 +2675,7 @@ async def test_resolve_workspace_root_refuses_retargeted_allowlisted_symlink(tmp
     ):
         await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "no longer resolves to its stored path" in str(excinfo.value)
 
     valid = tmp_path / "valid"
     valid.mkdir()
@@ -2756,6 +2759,7 @@ async def test_resolve_workspace_root_refuses_retargeted_requested_folder_among_
     ):
         await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "no longer resolves to its stored path" in str(excinfo.value)
 
 
 async def test_resolve_workspace_root_allows_stored_folder_requested_via_symlink_alias(tmp_path: Path) -> None:
