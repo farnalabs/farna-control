@@ -887,8 +887,13 @@ class ApplyExecutor:
         that specific reason.
 
         The workspace lookup (/workspaces) is fetched LAZILY — only when the
-        config declares pipelines — and its fetch failure or ambiguous rows
-        are stored so the affected pipelines block during planning.
+        config declares pipelines — and a fetch failure is contained the same
+        way: stored as ``workspaces_error`` so only the workspace-declaring
+        pipelines block with that reason. A workspace name or id matched by
+        more than one row is reported as ``ambiguous_workspace_names`` /
+        ``ambiguous_workspace_ids`` (key -> match count; ambiguous keys are
+        EXCLUDED from the lookup maps, so resolution blocks the affected
+        pipelines instead of silently picking a row).
 
         Triggers are keyed by ``pipeline/name`` (pre-name rows and triggers
         whose pipeline is invisible are unmanaged by apply); the ``agents``
