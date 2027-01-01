@@ -1,5 +1,5 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "2d8614dc6e34ad46461759ba0abafd36117d91cd",
   "batch_head_sha": "6d5d84eba9b2475e70e405aa51d3357a024a6e85",
   "batch_id": "1798813594-7c87575f",
@@ -17,7 +17,7 @@
   ],
   "continuation_run_id": "ef96abcc-b2ff-49a0-a1e0-f2b53432048d",
   "created_at": "2027-01-01T14:26:34Z",
-  "dispatched_at": null,
+  "dispatched_at": "2027-01-01T14:38:37Z",
   "excluded": [
     {
       "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
@@ -126,6 +126,12 @@
       "number": 5054,
       "reason": "not approved",
       "title": "feat(FAR-3681): workspace management page (create, rename, visibility, delete guard)"
+    },
+    {
+      "head_sha": "a205288a94fa64561c65517ad172dfdec8c4cf5e",
+      "number": 5076,
+      "reason": "PR head changed before compose (PR checks are not green)",
+      "title": "fix(FAR-3825): scope conflict dispatch to what the merge queue can own, add per-PR cooldown"
     }
   ],
   "included": [
@@ -208,23 +214,10 @@
     "batch_size": 7,
     "max_batch_size": 8
   },
-  "pending_prs": [
-    {
-      "head_ref": "fix/far-3825-conflict-scope-v2",
-      "head_sha": "a205288a94fa64561c65517ad172dfdec8c4cf5e",
-      "labels": [
-        "agent-generated",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: ci"
-      ],
-      "number": 5076,
-      "title": "fix(FAR-3825): scope conflict dispatch to what the merge queue can own, add per-PR cooldown"
-    }
-  ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2027-01-01T14:37:46Z",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 53153042699,
+  "updated_at": "2027-01-01T14:39:07Z",
+  "validation_pr_number": 5077,
   "version": 1
 }
