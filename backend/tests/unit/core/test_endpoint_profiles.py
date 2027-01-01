@@ -166,8 +166,6 @@ def test_permitted_networks_for_endpoint_matches_the_validator_contract() -> Non
     assert permitted_networks_for_endpoint("http://127.0.0.1:8080") == ("127.0.0.1/32", "::1/128")
     assert permitted_networks_for_endpoint("http://localhost:8080") == ("127.0.0.1/32", "::1/128")
     assert permitted_networks_for_endpoint("http://[::1]:8080") == ("127.0.0.1/32", "::1/128")
-    # The URL the validator accepts is covered by the same permitted networks
-    # the broker proxy and adapter pass to the pinned client.
     loopback_url = "http://127.0.0.1:8080"
     validated = validate_endpoint_profile_configuration(GATEWAY_PROFILE, {"profile": GATEWAY_PROFILE, "base_url": loopback_url})
     assert permitted_networks_for_endpoint(validated["base_url"]) == ("127.0.0.1/32", "::1/128")

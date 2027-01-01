@@ -31,10 +31,6 @@ from farna.model_endpoint_capabilities import OPENAI_COMPATIBLE_PROVIDERS
 
 DIRECT_PROVIDER_PROFILE: Final[str] = "direct_provider"
 GATEWAY_PROFILE: Final[str] = "gateway"
-#: The pipeline ``config_json`` member that selects the run's model-endpoint
-#: profile. The API, GraphValidator and run-binding mint all read it through
-#: :func:`endpoint_profile_from_pipeline_config` so bind-time and mint-time
-#: validation cannot drift.
 ENDPOINT_PROFILE_CONFIG_KEY: Final[str] = "endpoint_profile"
 ENDPOINT_PROFILES: Final[tuple[str, ...]] = (DIRECT_PROVIDER_PROFILE, GATEWAY_PROFILE)
 

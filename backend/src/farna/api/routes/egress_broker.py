@@ -169,10 +169,6 @@ async def _send_upstream_request(
     request_timeout: float = _UPSTREAM_TIMEOUT_SECONDS,
     allow_networks: tuple[str, ...] | None = None,
 ) -> tuple[Any, Any]:
-    # The pinned client applies the SSRF floor; allow_networks carries the same
-    # loopback permit the endpoint-profile validator granted (None for the
-    # public default provider table) so a validated self-hosted loopback
-    # gateway is reachable at connect time instead of refused.
     client = await pinned_async_client(upstream_url, timeout=request_timeout, allow_networks=allow_networks)
     try:
         upstream_request = client.build_request(method, upstream_url, content=body, headers=dict(headers))
