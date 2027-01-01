@@ -55,6 +55,17 @@ async function loadAllWorkspaces(): Promise<Workspace[] | null> {
   }
 }
 
+export function blockingPipelineCount(err: unknown, fallback: number | null): number | null {
+  if (err && typeof err === 'object') {
+    const detail = (err as { detail?: unknown }).detail
+    if (typeof detail === 'string') {
+      const match = detail.match(/(\d+)\s+pipeline/i)
+      if (match) return Number(match[1])
+    }
+  }
+  return fallback
+}
+
 /**
  * Resolve the workspace a new or copied pipeline belongs to.
  *

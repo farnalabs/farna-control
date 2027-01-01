@@ -2173,7 +2173,11 @@
     "variants-13": "ccc5f1ddfc8b8e18",
     "workspace-rules-01": "ee4c075833d00e93",
     "workspace-rules-02": "b73f01ba3b4e3207",
-    "workspace-rules-03": "de39423250d6cd92"
+    "workspace-rules-03": "de39423250d6cd92",
+    "workspaces-01": "36a8e7ebc4271005",
+    "workspaces-02": "102c9a81ea6fa7c6",
+    "workspaces-03": "21fc1fd9570ce426",
+    "workspaces-04": "28854cd4df53db25"
   },
   "approved_removals": []
 }
