@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "9ff6aab994c4c60eb504998ae4d500209951c3de",
-  "batch_head_sha": "0ee83afe19e0eccd6303fed379950bb8fb3f42c9",
+  "batch_head_sha": "c9f19ee346ef35bd118740f391692abc66d28867",
   "batch_id": "1798774954-a5c4297a",
   "branch": "batch/1798774954-a5c4297a",
   "checkpointed_at": "2027-01-01T03:42:46Z",
@@ -9,7 +9,7 @@
   "compose_checkpoints": [],
   "continuation_run_id": "5156f3cb-e81b-44ba-b359-10c89e4a33fd",
   "created_at": "2027-01-01T03:42:34Z",
-  "dispatched_at": null,
+  "dispatched_at": "2027-01-01T03:50:37Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -159,13 +159,7 @@
       ],
       "number": 5002,
       "title": "feat(FAR-3752): retain pre-auth errors as unattributed error events"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "renovate/javascript-dependencies",
       "head_sha": "92cf9bb0bf52cdf6a24517288cc719871d5a669d",
@@ -176,8 +170,14 @@
       "title": "chore(deps): update javascript dependencies"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2027-01-01T03:49:20Z",
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 53084620962,
+  "updated_at": "2027-01-01T03:51:08Z",
+  "validation_pr_number": 5055,
   "version": 1
 }
