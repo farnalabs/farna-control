@@ -227,10 +227,12 @@ has no review-posting capability and is excluded). The job
 request's diff, relevant files and available checks through the shared
 code-source contract, requires only the `pr.review` credential scope, produces
 findings with file and line evidence and posts an approve, request-changes or
-comment review once. A checks read failure degrades to no available checks with
-a logged evidence note so the review still proceeds; a review that cannot be
-posted is preserved as `generated_not_posted` evidence and a retry never posts a
-duplicate review. The executor dispatches a run whose snapshot carries the
+comment review once. A checks or per-file content read failure degrades to an
+empty checks list or a skipped file with a logged evidence note so the review
+still proceeds, the changed-files prompt section is bounded, and generated
+review text is masked so credential-shaped values are not echoed. A review that
+cannot be posted is preserved as `generated_not_posted` evidence and a retry
+never posts a duplicate review. The executor dispatches a run whose snapshot carries the
 `review-a-pr` onboarding policy into
 `backend/src/farna/core/onboarding_jobs/review_pr_runtime.py` and validates the
 placeholder node against the input schema bound to the selected job kind.

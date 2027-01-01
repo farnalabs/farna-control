@@ -86,6 +86,7 @@ class FakeReviewAdapter:
     list_reviews_error: Exception | None = None
     list_checks_error: Exception | None = None
     read_error_paths: set[str] = field(default_factory=set)
+    read_errors: dict[str, Exception] = field(default_factory=dict)
     default_owner: str | None = None
     default_repository: str | None = None
     calls: list[tuple[str, Any]] = field(default_factory=list)
@@ -106,6 +107,8 @@ class FakeReviewAdapter:
 
     async def read_file(self, path: str, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("read_file", path, kwargs))
+        if path in self.read_errors:
+            raise self.read_errors[path]
         if path in self.read_error_paths:
             raise CodeSourceNotFoundError("file not found")
         return {"path": path, "content": self.file_contents.get(path, "")}
@@ -835,9 +838,13 @@ async def test_collect_review_context_preserves_source_identifiers_while_masking
     adapter.files = [{"path": "src/db.py", "status": "modified"}]
     adapter.file_contents = {"src/db.py": source}
     context = await collect_review_context(adapter, "7", repository="repo", owner="owner")
-    assert "def connect(api_key: str, token_budget: int = 1000):" in context.prompt_input
+    diff_block = context.prompt_input.split('label="diff"', 1)[1].split("</untrusted-data>", 1)[0]
+    contents_block = context.prompt_input.split('label="file_contents"', 1)[1].split("</untrusted-data>", 1)[0]
+    assert "def connect(api_key: str, token_budget: int = 1000):" in diff_block
+    assert "def connect(api_key: str, token_budget: int = 1000):" in contents_block
     assert SECRET_TOKEN not in context.prompt_input
-    assert "[REDACTED]" in context.prompt_input
+    assert "[REDACTED]" in diff_block
+    assert "[REDACTED]" in contents_block
 
 
 async def test_collect_review_context_degrades_when_checks_read_fails(caplog: pytest.LogCaptureFixture) -> None:
@@ -874,3 +881,77 @@ async def test_execute_review_job_posts_when_checks_read_fails() -> None:
     assert generated_contexts
     assert not generated_contexts[0].checks
     assert [call[0] for call in adapter.calls].count("post_pull_request_review") == 1
+
+
+async def test_collect_review_context_bounds_the_changed_files_section_in_prompt_input() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.files = [{"path": "src/app.py", "status": "modified", "patch": "p" * 5000}]
+    adapter.file_contents = {}
+    context = await collect_review_context(adapter, "7", repository="repo", owner="owner", max_diff_bytes=100)
+    files_block = context.prompt_input.split('label="files"', 1)[1].split("</untrusted-data>", 1)[0]
+    assert "[truncated]" in files_block
+    assert "p" * 5000 not in files_block
+    assert context.files[0]["patch"] == "p" * 5000
+
+
+async def test_collect_review_context_degrades_when_a_file_read_fails(caplog: pytest.LogCaptureFixture) -> None:
+    adapter = FakeReviewAdapter()
+    adapter.files = [{"path": "src/app.py", "status": "modified"}, {"path": "src/big.py", "status": "modified"}]
+    adapter.file_contents = {"src/app.py": "ok = 1\n"}
+    adapter.read_errors["src/big.py"] = CodeSourceAccessDeniedError("file too large")
+    with caplog.at_level(logging.WARNING, logger="farna.core.onboarding_jobs.review_pr"):
+        context = await collect_review_context(adapter, "7", repository="repo", owner="owner")
+    assert [item["path"] for item in context.file_contents] == ["src/app.py"]
+    assert context.file_read_errors == ({"path": "src/big.py", "error_code": "no_access"},)
+    assert "Diff:" in context.prompt_input
+    record = next(record for record in caplog.records if record.message == "review_pr.file_unreadable")
+    assert record.file_error_code == "no_access"
+
+
+async def test_execute_review_job_posts_when_a_file_read_fails() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.files = [{"path": "src/app.py", "status": "modified"}]
+    adapter.read_errors["src/app.py"] = CodeSourceAccessDeniedError("file too large")
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+    assert outcome.evidence["file_read_errors"] == [{"path": "src/app.py", "error_code": "no_access"}]
+    assert [call[0] for call in adapter.calls].count("post_pull_request_review") == 1
+
+
+async def test_execute_review_job_masks_generated_review_content_before_persisting_and_posting() -> None:
+    adapter = FakeReviewAdapter()
+    payload = {
+        "decision": "comment",
+        "summary": f"Summary with {SECRET_TOKEN}",
+        "findings": [
+            {
+                "severity": "minor",
+                "file": "src/app.py",
+                "line": 2,
+                "comment": f"Prefer api_key: str here, never echo {SECRET_TOKEN}",
+            }
+        ],
+    }
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(payload),
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+    assert SECRET_TOKEN not in repr(outcome.to_dict())
+    assert "api_key: str" in outcome.review["findings"][0]["comment"]
+    posted_body = next(call for call in adapter.calls if call[0] == "post_pull_request_review")[3]["body"]
+    assert SECRET_TOKEN not in posted_body
+    assert "api_key: str" in posted_body

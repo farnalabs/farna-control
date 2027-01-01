@@ -130,6 +130,7 @@ class ReviewContext:
     prompt_input: str
     input_sha256: str
     checks_error: str | None = None
+    file_read_errors: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,11 +272,12 @@ def _prompt_sections(
     max_diff_bytes: int,
 ) -> str:
     bounded_diff = _bounded_text(diff, max_diff_bytes)
+    bounded_files = _bounded_text(str([dict(item) for item in files]), max_diff_bytes)
     return "\n\n".join(
         (
             "Pull request metadata:\n" + data_boundary(mask_prompt_secrets(str(dict(pull_request))), label="pull_request"),
             "Diff:\n" + data_boundary(mask_prompt_secrets(bounded_diff), label="diff"),
-            "Changed files:\n" + data_boundary(mask_prompt_secrets(str([dict(item) for item in files])), label="files"),
+            "Changed files:\n" + data_boundary(mask_prompt_secrets(bounded_files), label="files"),
             "Relevant file contents:\n" + data_boundary(mask_prompt_secrets(str([dict(item) for item in file_contents])), label="file_contents"),
             "Available checks:\n" + data_boundary(mask_prompt_secrets(str([dict(item) for item in checks])), label="checks"),
         )
@@ -304,6 +306,7 @@ async def collect_review_context(
     listed_files = await adapter.list_pull_request_files(number, repository=repository, owner=owner)
     files = tuple(listed_files.items)
     file_contents: list[dict[str, Any]] = []
+    file_read_errors: list[dict[str, str]] = []
     for item in files[:max_files]:
         path = item.get("path")
         if not isinstance(path, str) or not path:
@@ -313,6 +316,15 @@ async def collect_review_context(
         try:
             content = await adapter.read_file(path, ref=ref, repository=repository, owner=owner)
         except CodeSourceNotFoundError:
+            _log.info("review_pr.file_unavailable", extra={"provider": provider, "path": redact_secrets(path)})
+            continue
+        except (CodeSourceError, ConnectorPermissionError) as exc:
+            error_code = str(getattr(exc, "error_code", "") or type(exc).__name__)
+            file_read_errors.append({"path": path, "error_code": error_code})
+            _log.warning(
+                "review_pr.file_unreadable",
+                extra={"provider": provider, "file_error_code": error_code},
+            )
             continue
         file_contents.append({"path": path, "content": _bounded_text(str(content.get("content") or ""), max_file_bytes)})
     checks: tuple[dict[str, Any], ...] = ()
@@ -351,6 +363,7 @@ async def collect_review_context(
         prompt_input=prompt_input,
         input_sha256=input_sha256,
         checks_error=checks_error,
+        file_read_errors=tuple(file_read_errors),
     )
 
 
@@ -416,6 +429,8 @@ def _evidence(
     }
     if context.checks_error is not None:
         payload["checks_error"] = context.checks_error
+    if context.file_read_errors:
+        payload["file_read_errors"] = [dict(item) for item in context.file_read_errors]
     return cast("dict[str, Any]", _redact_evidence(payload))
 
 
@@ -527,6 +542,23 @@ async def _post_review(
     return await adapter.post_pull_request_review(number, review.decision, body=body, repository=repository, owner=owner)
 
 
+def _mask_review(review: GeneratedReview) -> GeneratedReview:
+    """Mask credential-shaped values in model-generated review text before use."""
+    return GeneratedReview(
+        decision=review.decision,
+        summary=mask_prompt_secrets(review.summary),
+        findings=tuple(
+            ReviewFinding(
+                severity=finding.severity,
+                file=mask_prompt_secrets(finding.file),
+                line=finding.line,
+                comment=mask_prompt_secrets(finding.comment),
+            )
+            for finding in review.findings
+        ),
+    )
+
+
 async def execute_review_job(
     adapter: CodeSourceAdapter,
     *,
@@ -554,7 +586,7 @@ async def execute_review_job(
     generated = generate_review(context)
     if inspect.isawaitable(generated):
         generated = await generated
-    review = validate_generated_review(generated)
+    review = _mask_review(validate_generated_review(generated))
     target = _target_label(context.location, context.number)
     key = operation_key(job=JobKind.REVIEW_A_PR, target=target, operation="review.post", run_id=run_id)
     marker = review_marker(key)

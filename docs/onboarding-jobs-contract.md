@@ -218,15 +218,23 @@ common code-source contract (an unsupported forge raises
 and reads the selected pull request's diff, changed files, relevant file
 contents and available checks through `CodeSourceAdapter`. A checks-list read
 failure (`CodeSourceError` or `ConnectorPermissionError`) degrades to an empty
-checks list, records the safe error code as `evidence["checks_error"]` and logs
-a warning, so the review still proceeds; the review-post failure paths stay
-fail-closed.
+checks list, records the safe error code (or exception class name when the
+error carries no code) as `evidence["checks_error"]` and logs a warning, so the
+review still proceeds. A per-file content read that is missing or fails with a
+code-source or connector permission error skips that file, records a hard
+failure in `evidence["file_read_errors"]` and logs it, never aborting the
+review. The changed-files prompt section is bounded like the diff. The
+review-post failure paths stay fail-closed.
 
 A review target that is closed raises `ReviewTargetClosedError`, a merged one
 raises `ReviewTargetMergedError`, and a private/inaccessible pull request
 (`not_found`, `no_access` or `missing_scope` from the code-source contract)
 raises `ReviewTargetAccessError`. Generated reviews are validated to require
-decision, summary and per-finding severity, file, line and comment.
+decision, summary and per-finding severity, file, line and comment. The review
+summary, finding file paths and finding comments are masked with
+`mask_prompt_secrets` before the review is returned, persisted or posted, so
+credential-shaped values are never echoed while source identifiers remain
+intact.
 
 The `review.post` operation key is derived with `operation_key`, embedded in a
 deterministic review-body marker and checked across every page of the forge's
@@ -257,7 +265,9 @@ idempotency records. The pipeline executor calls it from
 `config_json.onboarding_job` policy selects `review-a-pr`; the shipped template's
 manual placeholder node carries `REVIEW_INPUT_SCHEMA` and
 `REVIEW_RESULT_SCHEMA` and is validated by the same single-node/no-edges guard
-as the deliver-a-ticket placeholder. An unposted or partially posted review
+as the deliver-a-ticket placeholder, with the accepted input schema bound to
+the selected job kind (`REVIEW_INPUT_SCHEMA` for `review-a-pr`,
+`DELIVER_INPUT_SCHEMA` for `deliver-a-ticket`). An unposted or partially posted review
 fails the run with a `review.generated_not_posted` or `review.partially_posted`
 error code while the generated review stays recorded. The job reads and posts
 only through the code-source adapter, never edits code, pushes branches,
