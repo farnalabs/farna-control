@@ -20,8 +20,13 @@
         :message="error"
         data-testid="workspaces-form-error"
       />
-      <Field :label="$t('views.WorkspacesView.field_name')" required>
+      <Field
+        v-slot="{ id: fieldId }"
+        :label="$t('views.WorkspacesView.field_name')"
+        required
+      >
         <Input
+          :id="fieldId"
           v-model="name"
           class="w-full"
           autocomplete="off"
@@ -29,10 +34,12 @@
         />
       </Field>
       <Field
+        v-slot="{ id: fieldId }"
         :label="$t('views.WorkspacesView.field_description')"
         :help="$t('views.WorkspacesView.field_description_help')"
       >
         <Textarea
+          :id="fieldId"
           v-model="description"
           rows="3"
           class="w-full"
