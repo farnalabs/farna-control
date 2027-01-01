@@ -34,7 +34,6 @@ functions are invoked directly with a synthetic request node instead.
 from __future__ import annotations
 
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -43,28 +42,12 @@ import farna.core.audit_coverage as _audit_coverage
 import tests.conftest as _root_conftest
 import tests.unit.conftest as _unit_conftest
 from tests.helpers.audit_session import AUDIT_SESSION_DOUBLE_MARKER_ATTR, install_audit_session_double
+from tests.helpers.gate_request import fake_request as _fake_request
 
 _FAKE_MODNAME = "gate_audit_probe_mod"
 
 #: The real factory captured at import time, before any test patches it.
 _REAL_FACTORY = _audit_coverage._shared_session_factory
-
-
-def _fake_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> types.SimpleNamespace:
-    """A synthetic FixtureRequest whose ``node.obj`` resolves to *source*.
-
-    Registers a throwaway module named ``_FAKE_MODNAME`` whose ``__file__``
-    points at a temp file with the given source, so
-    ``_test_module_mentions`` reads exactly that text. Registered through
-    ``monkeypatch.setitem`` so ``sys.modules`` is restored at teardown.
-    """
-    path = tmp_path / f"{_FAKE_MODNAME}.py"
-    path.write_text(source, encoding="utf-8")
-    mod = types.ModuleType(_FAKE_MODNAME)
-    mod.__file__ = str(path)
-    monkeypatch.setitem(sys.modules, _FAKE_MODNAME, mod)
-    obj = types.SimpleNamespace(__module__=_FAKE_MODNAME)
-    return types.SimpleNamespace(node=types.SimpleNamespace(obj=obj))
 
 
 def _drop_audit_markers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,7 +71,7 @@ def test_gate_skips_without_hint_and_does_not_import_audit_stack(
     not: module resolution walks the already-imported parent package, so the
     ungated install never re-imports the module it patches.)
     """
-    request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
+    request = _fake_request(tmp_path, monkeypatch, "value = 1\n", _FAKE_MODNAME)
     _drop_audit_markers(monkeypatch)
 
     gen = _unit_conftest._isolated_audit_session.__wrapped__(request, monkeypatch)
@@ -113,7 +96,7 @@ def test_isolated_audit_session_consults_the_gate_predicate(
     the spy True also drives the install path through the fixture's own gate,
     so the assertion below proves the gate's True branch patches.
     """
-    request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
+    request = _fake_request(tmp_path, monkeypatch, "value = 1\n", _FAKE_MODNAME)
     _drop_audit_markers(monkeypatch)
     consulted: list[object] = []
 
@@ -138,7 +121,7 @@ def test_gate_patches_when_surface_already_loaded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``sys.modules`` marker alone is sufficient — source need not mention it."""
-    request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
+    request = _fake_request(tmp_path, monkeypatch, "value = 1\n", _FAKE_MODNAME)
     assert "farna.core.audit_coverage" in sys.modules
 
     gen = _unit_conftest._isolated_audit_session.__wrapped__(request, monkeypatch)
@@ -159,7 +142,7 @@ def test_gate_patches_on_source_mention_of_lazy_import(
     test body imports the surface, so the source scan is the only signal.
     """
     source = "def go():\n    from farna.api.main import app\n    return app\n"
-    request = _fake_request(tmp_path, monkeypatch, source)
+    request = _fake_request(tmp_path, monkeypatch, source, _FAKE_MODNAME)
     _drop_audit_markers(monkeypatch)
 
     gen = _unit_conftest._isolated_audit_session.__wrapped__(request, monkeypatch)
@@ -180,7 +163,7 @@ def test_gate_teardown_restores_real_factory(
     finalization) depends on this: the double must be live for the whole
     test body and gone once the generator closes.
     """
-    request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
+    request = _fake_request(tmp_path, monkeypatch, "value = 1\n", _FAKE_MODNAME)
     assert "farna.core.audit_coverage" in sys.modules
 
     gen = _unit_conftest._isolated_audit_session.__wrapped__(request, monkeypatch)
@@ -196,7 +179,7 @@ def test_gate_predicate_is_conservative_on_mention(
 ) -> None:
     """A comment/docstring mention still counts — false positives are safe."""
     source = "# touches farna.api in comments only\nvalue = 1\n"
-    request = _fake_request(tmp_path, monkeypatch, source)
+    request = _fake_request(tmp_path, monkeypatch, source, _FAKE_MODNAME)
     _drop_audit_markers(monkeypatch)
 
     needed = _unit_conftest._audit_session_double_needed(request)
@@ -208,7 +191,7 @@ def test_layered_module_patch_does_not_leak_the_audit_double(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
+    request = _fake_request(tmp_path, monkeypatch, "value = 1\n", _FAKE_MODNAME)
 
     def _layered_factory() -> object:
         return object()
