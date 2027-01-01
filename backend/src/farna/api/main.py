@@ -349,7 +349,11 @@ def _env_file_role_urls() -> dict[str, str]:
     from farna.db.migrations.env import load_env_file
 
     env_values: dict[str, str] = {}
-    load_env_file(environ=env_values)
+    try:
+        load_env_file(environ=env_values)
+    except Exception:
+        logger.warning("startup.role_env_file_read_failed", exc_info=True)
+        return {}
     return {key: env_values[key].strip() for key in _ROLE_BOOTSTRAP_ENV_KEYS if env_values.get(key, "").strip()}
 
 
