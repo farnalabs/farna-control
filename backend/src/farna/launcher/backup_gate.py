@@ -5,21 +5,25 @@ import os
 import re
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from farna.db import alignment
 
 ACK_ENV: Final[str] = "FARNA_CONTROL_UPGRADE_BACKUP_ACK"
-_ACK_KEYS: Final[frozenset[str]] = frozenset({"backup", "release", "head"})
+_ACK_KEYS: Final[frozenset[str]] = frozenset({"backup", "release", "backed_up_at"})
+_TIMESTAMP_EXPECTED: Final[str] = "an ISO-8601 UTC timestamp with an explicit offset (for example 2027-01-01T06:58:34Z)"
+_FRESHNESS_WINDOW: Final[timedelta] = timedelta(hours=24)
+_FUTURE_SKEW_TOLERANCE: Final[timedelta] = timedelta(minutes=5)
 _OWNER_LABELS: Final[dict[str, str]] = {
     "fly-release": "The Fly [release] command",
     "railway-boot": "The backend boot entrypoint (backend/entrypoint.sh)",
     "all-in-one-boot": "The all-in-one container entrypoint (deploy/supervisor/entrypoint.sh)",
 }
 _OWNER_SET_INSTRUCTIONS: Final[dict[str, str]] = {
-    "fly-release": ("  flyctl secrets set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};head={heads}' -a <fly-app>\n  then re-run the deploy (flyctl deploy)."),
-    "railway-boot": ("  set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};head={heads}'\n  in the deployment environment (Railway service Variables, or your container environment), then redeploy."),
-    "all-in-one-boot": ("  set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};head={heads}'\n  in the container environment, then restart the container."),
+    "fly-release": ("  flyctl secrets set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>' -a <fly-app>\n  then re-run the deploy (flyctl deploy)."),
+    "railway-boot": ("  set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>'\n  in the deployment environment (Railway service Variables, or your container environment), then redeploy."),
+    "all-in-one-boot": ("  set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release={release};backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>'\n  in the container environment, then restart the container."),
 }
 
 
@@ -31,7 +35,7 @@ class GateError(ValueError):
 class Ack:
     backup: str
     release: str
-    heads: frozenset[str]
+    backed_up_at: datetime
 
 
 def _redact(value: str) -> str:
@@ -47,7 +51,7 @@ def _split_ack_part(raw_part: str) -> tuple[str, str]:
     key, raw_value = part.split("=", 1)
     key = key.strip()
     if key not in _ACK_KEYS:
-        raise GateError(f"unknown acknowledgement key {_redact(key)!r} (expected backup, release, head)")
+        raise GateError(f"unknown acknowledgement key {_redact(key)!r} (expected backup, release, backed_up_at)")
     return key, raw_value
 
 
@@ -70,6 +74,22 @@ def _concrete_value(value: str, message: str) -> str:
     return value
 
 
+def _format_utc(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _parse_backed_up_at(raw: str) -> datetime:
+    if "<" in raw or ">" in raw:
+        raise GateError(f"backed_up_at is still the placeholder text; give the backup's completion time as {_TIMESTAMP_EXPECTED}")
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise GateError(f"backed_up_at {_redact(raw)!r} is not a valid ISO-8601 timestamp; give the backup's completion time as {_TIMESTAMP_EXPECTED}") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise GateError(f"backed_up_at {_redact(raw)!r} has no timezone offset; give the backup's completion time as {_TIMESTAMP_EXPECTED}")
+    return parsed.astimezone(UTC)
+
+
 def parse_ack(value: str | None) -> Ack:
     if value is None or not value.strip():
         raise GateError(f"{ACK_ENV} is not set")
@@ -81,14 +101,23 @@ def parse_ack(value: str | None) -> Ack:
         fields["backup"],
         "the backup reference is still the placeholder text; name the actual backup path, archive or provider backup id",
     )
-    ack_heads = frozenset(part.strip() for part in fields["head"].split(",") if part.strip())
-    if not ack_heads:
-        raise GateError("the acknowledgement names no target migration head")
     release = _concrete_value(
         fields["release"],
         "the release is still the placeholder text; name the actual target release version",
     )
-    return Ack(backup=backup, release=release, heads=ack_heads)
+    backed_up_at = _parse_backed_up_at(fields["backed_up_at"])
+    return Ack(backup=backup, release=release, backed_up_at=backed_up_at)
+
+
+def check_freshness(ack: Ack, *, now: datetime | None = None) -> None:
+    reference = now if now is not None else datetime.now(UTC)
+    if reference.tzinfo is None or reference.utcoffset() is None:
+        raise GateError("the freshness reference clock must be a timezone-aware UTC timestamp")
+    age = reference.astimezone(UTC) - ack.backed_up_at
+    if age < -_FUTURE_SKEW_TOLERANCE:
+        raise GateError(f"the backup timestamp {_format_utc(ack.backed_up_at)} is {-age} in the future, beyond the 5-minute clock-skew tolerance; check the system clock and set backed_up_at to the backup's completion time in UTC")
+    if age > _FRESHNESS_WINDOW:
+        raise GateError(f"the backup timestamp {_format_utc(ack.backed_up_at)} is {age} old, beyond the 24-hour freshness window (stale); take a fresh backup and set backed_up_at to the backup's completion time in UTC")
 
 
 def migration_state(
@@ -130,7 +159,7 @@ def _blocked_message(
     heads = ",".join(sorted(expected_heads))
     database = ",".join(sorted(db_revisions)) or "<none recorded>"
     label = _OWNER_LABELS[owner]
-    set_instructions = _OWNER_SET_INSTRUCTIONS[owner].format(release=expected_release, heads=heads)
+    set_instructions = _OWNER_SET_INSTRUCTIONS[owner].format(release=expected_release)
     return (
         f"FATAL: {label} is about to apply a schema-changing migration and cannot proceed: {reason}.\n"
         f"  Database revision(s): {database}\n"
@@ -143,12 +172,14 @@ def _blocked_message(
         "  (use the synchronous postgresql:// form if DATABASE_ADMIN_URL carries postgresql+asyncpg://)\n"
         '  pg_restore --list "pre-upgrade-<timestamp>.dump" > /dev/null\n'
         '  or: farna-control backup --db-url "$DATABASE_ADMIN_URL" --output-dir "<off-host-path>/pre-upgrade-$(date +%Y%m%d-%H%M%S)"\n'
-        "A provider-managed database backup (Fly Managed Postgres backup, or Railway Postgres backup) is also a valid recovery point; record its backup id or timestamp as the reference.\n"
+        "A provider-managed database backup (Fly Postgres WAL backups, FullBackupFrequency 24h, listed by `fly postgres backup list`; "
+        "Fly Managed Postgres; Railway Postgres) is also a valid recovery point; record the newest DONE backup's id as the backup "
+        "reference and its completion time in UTC as backed_up_at.\n"
         "\n"
-        f"Then acknowledge THIS release and head, and re-run the deploy:\n"
-        f'  export {ACK_ENV}="backup=<backup-reference>;release={expected_release};head={heads}"\n'
+        f"Then acknowledge THIS release and a backup taken within the last 24 hours, and re-run the deploy:\n"
+        f'  export {ACK_ENV}="backup=<backup-reference>;release={expected_release};backed_up_at=<ISO-8601 UTC timestamp, e.g. 2027-01-01T06:58:34Z>"\n'
         f"{set_instructions}\n"
-        f"The acknowledgement is bound to release {expected_release} and head {heads}; an old {ACK_ENV} copied from a different schema-changing release names another head/release and is rejected."
+        f"The acknowledgement is bound to release {expected_release} and to a backup taken within the last 24 hours; an old {ACK_ENV} copied from a different schema-changing release or naming a stale backup is rejected."
     )
 
 
@@ -178,8 +209,7 @@ def _evaluate(owner: str) -> int:
         ack = parse_ack(os.environ.get(ACK_ENV))
         if ack.release != expected_release:
             raise GateError(f"the acknowledgement names release {_redact(ack.release)!r} but this image is target release {expected_release!r} (stale)")
-        if ack.heads != code_heads:
-            raise GateError(f"the acknowledgement names head {_redact(','.join(sorted(ack.heads)))!r} but this release migrates to head {','.join(sorted(code_heads))!r} (stale)")
+        check_freshness(ack)
     except GateError as exc:
         sys.stderr.write(
             _blocked_message(
@@ -193,7 +223,7 @@ def _evaluate(owner: str) -> int:
         )
         return 1
 
-    sys.stdout.write(f"Migration backup gate: schema-changing migration pending; backup acknowledgement accepted: backup={_redact(ack.backup)};release={expected_release};head={','.join(sorted(code_heads))}\n")
+    sys.stdout.write(f"Migration backup gate: schema-changing migration pending; backup acknowledgement accepted: backup={_redact(ack.backup)};release={expected_release};backed_up_at={_format_utc(ack.backed_up_at)}\n")
     return 0
 
 

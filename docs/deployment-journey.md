@@ -109,10 +109,14 @@ Two images are published: the all-in-one image (`ghcr.io/farnalabs/farna-control
 entrypoint `deploy/supervisor/entrypoint.sh`) and the backend image
 (`ghcr.io/farnalabs/farna-control/backend`, entrypoint `backend/entrypoint.sh`).
 A schema-changing deploy on `backend/entrypoint.sh` with
-`FARNA_CONTROL_SNAPSHOT_DIR` unset requires
-`FARNA_CONTROL_UPGRADE_BACKUP_ACK` before it migrates (see the upgrade
-runbook). The all-in-one supervisor entrypoint applies the same gate when the
-snapshot directory is unset. Compose production sets
+`FARNA_CONTROL_SNAPSHOT_DIR` unset requires a fresh
+`FARNA_CONTROL_UPGRADE_BACKUP_ACK` (bound to the target release and to a backup
+taken within the last 24 hours) before it migrates (see the upgrade runbook).
+A provider-managed backup is a valid recovery point (Fly Postgres WAL backups
+listed by `fly postgres backup list`, Fly Managed Postgres, Railway Postgres);
+record the newest DONE backup's id as the backup reference and its completion
+time in UTC as `backed_up_at`. The all-in-one supervisor entrypoint applies the
+same gate when the snapshot directory is unset. Compose production sets
 `FARNA_CONTROL_SNAPSHOT_DIR` and takes the automatic snapshot.
 
 ### How agents run

@@ -489,12 +489,16 @@ mandatory for a schema-changing deploy: the release command calls the shared
 gate (`farna.launcher.backup_gate`), which compares the database revision
 with this image's migration head and, when a migration is pending, fails before
 `alembic upgrade heads` unless
-`FARNA_CONTROL_UPGRADE_BACKUP_ACK="backup=<backup-reference>;release=<target-version>;head=<migration-head>"`
-names this target release and head. A missing, malformed or stale
-acknowledgement (one carried over from a different schema-changing release)
-stops the deploy; a fresh, at-head or ahead database needs no acknowledgement.
-A Fly Managed Postgres backup is also a valid recovery point to record as the
-backup reference.
+`FARNA_CONTROL_UPGRADE_BACKUP_ACK="backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 UTC timestamp with an explicit offset>"`
+names this target release and a backup taken within the last 24 hours. A
+missing, malformed or stale acknowledgement (one carried over from a different
+schema-changing release, or naming a backup older than 24 hours, or more than
+5 minutes in the future) stops the deploy; a fresh, at-head or ahead database
+needs no acknowledgement. A provider-managed backup is also a valid recovery
+point: Fly Postgres WAL backups (`FullBackupFrequency 24h`, listed by
+`fly postgres backup list`) and Fly Managed Postgres. Record the newest DONE
+backup's id as the backup reference and its completion time in UTC as
+`backed_up_at`.
 
 The Fly boot entrypoint (`deploy/fly/entrypoint.sh`) no longer migrates at
 all - the unguarded 10-attempt `alembic upgrade heads` fallback is gone. An
@@ -519,9 +523,12 @@ A Railway deployment of the backend container image runs
 that entrypoint runs `alembic upgrade heads` with no durable snapshot directory
 (`FARNA_CONTROL_SNAPSHOT_DIR` is unset). It applies the same FAR-3272 gate: a
 pending migration requires
-`FARNA_CONTROL_UPGRADE_BACKUP_ACK="backup=<backup-reference>;release=<target-version>;head=<migration-head>"`
-(or the deploy stops before migrating), a fresh/at-head/ahead database needs
-none, and a Railway Postgres backup is a valid recovery point. A Railway
+`FARNA_CONTROL_UPGRADE_BACKUP_ACK="backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 UTC timestamp with an explicit offset>"`
+naming this target release and a backup taken within the last 24 hours (or the
+deploy stops before migrating), a fresh/at-head/ahead database needs none, and
+a Railway Postgres backup is a valid recovery point (record the newest DONE
+backup's id as the backup reference and its completion time in UTC as
+`backed_up_at`). A Railway
 deployment of the all-in-one image runs `deploy/supervisor/entrypoint.sh`,
 which calls the same gate when `FARNA_CONTROL_SNAPSHOT_DIR` is unset. The
 production Compose stack keeps its automatic pre-upgrade snapshot via
