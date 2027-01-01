@@ -210,6 +210,25 @@ describe('RunTraceRefsBlock (FAR-3765)', () => {
     expect(status.classes()).not.toContain('text-success-text')
   })
 
+  it('styles an inline clipboard failure as an error', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'))
+    Object.assign(navigator, { clipboard: { writeText } })
+
+    const wrapper = mount(RunTraceRefsBlock, {
+      props: {
+        traceRefs: [traceRef({ node_id: 'agent-node' })],
+        runStatus: 'complete',
+        nodeId: 'agent-node',
+      },
+    })
+
+    await wrapper.get('[data-testid="run-detail-node-trace-ref-copy-tag"]').trigger('click')
+    const status = wrapper.get('[data-testid="run-detail-node-trace-ref-copy-status"]')
+    expect(status.text()).toContain('Could not copy the tag.')
+    expect(status.classes()).toContain('text-destructive-text')
+    expect(status.classes()).not.toContain('text-success-text')
+  })
+
   it('renders only the matching node refs inline for the execution table', () => {
     const wrapper = mount(RunTraceRefsBlock, {
       props: {
