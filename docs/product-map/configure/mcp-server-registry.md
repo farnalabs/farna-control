@@ -9,6 +9,7 @@ code:
   - backend/src/farna/db/models/mcp_server.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
   - backend/src/farna/db/migrations/versions/0351_baseline_rls.py
+  - backend/src/farna/db/migrations/versions/0420_definition_workspace_scope.py
   - backend/src/farna/auth/permissions.py
   - backend/src/farna/auth/secret_storage.py
   - backend/src/farna/api/team_scope.py
@@ -39,7 +40,8 @@ S2 (tool-definition pinning).
 
 - [x] CRUD over `/api/v1/mcp-servers`: `GET ""` lists paginated rows
       (`page` >= 1, `page_size` 1..100, ordered `created_at` DESC then `id`
-      DESC, envelope `items`/`total`/`page`/`page_size`), `POST ""` creates and
+      DESC, envelope `items`/`total`/`page`/`page_size`, optional `workspace_id`
+      filter validated as an open workspace), `POST ""` creates and
       returns 201, `GET /{server_id}` reads one, `PATCH /{server_id}` updates,
       and `DELETE /{server_id}` soft-deletes and returns 204
       (`api/routes/mcp_servers.py`, `db/crud/mcp_server.py`;
@@ -47,12 +49,14 @@ S2 (tool-definition pinning).
       <!-- behaviour: mcp-server-registry-01 | tests: backend/tests/unit/api/routes/test_far1692_registry_routes.py -->
 - [x] The create shape is constrained: `name` 1..255, `transport` one of
       `stdio` / `sse` / `http` / `websocket`, `endpoint` and `command` <= 2000,
-      `declared_scopes` a list of strings, optional `credentials`, and
-      `visibility` one of `org` / `team` (default `org`). The creator's account
+      `declared_scopes` a list of strings, optional `credentials`, `workspace_id`
+      required (missing gives 422 `workspace_required`, and the workspace must
+      be open), and `visibility` one of `org` / `team` (default `org`). The
+      response carries `workspace_id`. The creator's account
       is stamped as `owner_account_id`, and the model enforces the transport /
       approval-status / visibility vocabulary plus `owner_team_id NOT NULL`
       whenever `visibility = 'team'` (`db/models/mcp_server.py`,
-      `0350_baseline_schema.py`).
+      `0350_baseline_schema.py`, `0420_definition_workspace_scope.py`).
       <!-- behaviour: mcp-server-registry-02 | tests: backend/tests/unit/api/routes/test_far1692_registry_routes.py::test_create_mcp_server_rejects_out_of_shape_requests, backend/tests/unit/api/routes/test_far1692_registry_routes.py::test_create_mcp_server_applies_defaults_and_stamps_owner -->
 - [x] A supplied credential is encrypted at rest with Fernet through the shared
       `encrypt_stored_secret` helper and is never returned: the response carries

@@ -192,7 +192,7 @@ async def _seed_parameter_schema(db_engine: AsyncEngine, org_id: uuid.UUID, acco
     schema_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO parameter_schemas (id, organisation_id, account_id, name, version, parameters) VALUES (:id, :oid, :aid, :name, 1, '[]'::jsonb)"),
+            text("INSERT INTO parameter_schemas (id, organisation_id, workspace_id, account_id, name, version, parameters) VALUES (:id, :oid, test_default_workspace(:oid), :aid, :name, 1, '[]'::jsonb)"),
             {"id": str(schema_id), "oid": str(org_id), "aid": str(account_id), "name": f"params-{schema_id.hex[:6]}"},
         )
     return schema_id

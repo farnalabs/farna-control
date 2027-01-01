@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/api/routes/schemas.py
   - backend/src/farna/api/routes/parameter_schemas.py
+  - backend/src/farna/db/migrations/versions/0420_definition_workspace_scope.py
   - backend/src/farna/core/schema_registry
 unit-tests:
   - backend/tests/unit/api/test_schemas_endpoint.py
@@ -87,7 +88,10 @@ applied migration between versions (`core/schema_registry/*`).
       `test_update_agent_detaches_output_schema`)
       <!-- behaviour: schemas-09 | tests: backend/tests/bdd/features/agents/schema_assignment.feature -->
 - [x] Parameter-schema CRUD for pipeline parameters is an admin surface under the same
-      feature (`api/routes/parameter_schemas.py`, `test_parameter_schemas_endpoint.py`)
+      feature: create requires an open `workspace_id` (missing gives 422
+      `workspace_required`), the response carries `workspace_id`, and list
+      accepts an optional `workspace_id` filter (`api/routes/parameter_schemas.py`,
+      `test_parameter_schemas_endpoint.py`, `test_parameter_schemas_routes.py`)
       <!-- behaviour: schemas-10 | tests: backend/tests/unit/api/test_parameter_schemas_endpoint.py -->
 
 ## Known Gaps

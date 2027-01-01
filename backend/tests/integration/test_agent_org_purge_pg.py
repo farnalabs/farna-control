@@ -25,6 +25,7 @@ from farna.db.crud.parameter_schema import create_schema as create_parameter_sch
 from farna.db.crud.parameter_schema import delete_schema as delete_parameter_schema
 from farna.db.crud.parameter_schema import get_schema_references
 from farna.db.crud.schema import SchemaDeletionProtectedError, create_schema, create_schema_version, delete_schema
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.agent_version import AgentVersion
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
@@ -113,9 +114,11 @@ async def test_soft_deleted_agent_still_blocks_schema_parameter_and_backend_dele
         definition_json={"type": "object"},
         account_id=test_user,
     )
+    workspace = await ensure_default_workspace(rls_session, org_id=test_org, created_by=test_user)
     parameter_schema = await create_parameter_schema(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace.id,
         name=f"SoftParams-{uuid.uuid4().hex[:6]}",
         description=None,
         parameters=[],

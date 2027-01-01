@@ -230,6 +230,7 @@ import PortDefinitionPanel from '../../components/pipeline/composite/PortDefinit
 import PublishCompositeFlow from '../../components/pipeline/composite/PublishCompositeFlow.vue'
 import type { ParameterPort } from '../../types/pipeline'
 import { formatApiError, throwOnError } from '../../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../../lib/api/workspaces'
 import { api } from '../../lib/api/client'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 import Field from '../../components/ui/Field.vue'
@@ -627,11 +628,13 @@ async function handleSaveAs() {
   saving.value = true
   saveAsError.value = null
   try {
+    const workspaceId = await resolveDefaultWorkspaceId()
     throwOnError(await api.POST('/api/v1/composite-templates', {
       body: {
         name: saveAsName.value,
         description: saveAsDescription.value || null,
         version: '1.0.0',
+        workspace_id: workspaceId,
         sub_pipeline_graph_json: {
           nodes: rawNodes.value,
           edges: rawEdges.value,
