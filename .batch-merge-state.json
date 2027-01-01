@@ -1,5 +1,189 @@
 {
-  "phase": "idle",
-  "updated_at": "2027-01-01T09:11:01Z",
+  "attempt": 0,
+  "base_sha": "09768b32710d354278face1227c0678721607042",
+  "batch_head_sha": "09768b32710d354278face1227c0678721607042",
+  "batch_id": "1798794813-5fc54313",
+  "branch": "batch/1798794813-5fc54313",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2027-01-01T09:13:33Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "184b3198e407bf91f145d11c69d498f8be01dc57",
+      "number": 4868,
+      "reason": "not approved",
+      "title": "test(FAR-265): guard full BDD suite inventory and document restored CI"
+    },
+    {
+      "head_sha": "fdd9522c11dd926d789a96436774664ac7626fb2",
+      "number": 4875,
+      "reason": "not approved",
+      "title": "feat(FAR-3390): build the Components page from the generated inventory"
+    },
+    {
+      "head_sha": "4a1262b38afff4de4c1bdc706e59371d33212cb0",
+      "number": 4884,
+      "reason": "not approved",
+      "title": "feat(FAR-3403): run digest-pinned job container with enforcement sidecar"
+    },
+    {
+      "head_sha": "2f0087fa6c1ae4a755ea0d8ce61bf58081122753",
+      "number": 4885,
+      "reason": "not approved",
+      "title": "ci(FAR-3675): trim high-frequency workflow triggers and runner spend"
+    },
+    {
+      "head_sha": "1d8d65e38fa9e9bf7a074dc67ab9bdbad9cbcdd0",
+      "number": 4958,
+      "reason": "not approved",
+      "title": "feat(FAR-3726): ship separate Reviewer Starter bundle and review recipe"
+    },
+    {
+      "head_sha": "fc97b3af38d9f4af34843c19a071bc3f99cfa506",
+      "number": 4964,
+      "reason": "not approved",
+      "title": "feat(FAR-1626): per-pipeline lost-run requeue policy with truthful worker-loss failure code"
+    },
+    {
+      "head_sha": "7745c65c9bf956b625f57e285ba685d77e7b24ea",
+      "number": 4996,
+      "reason": "not approved",
+      "title": "feat(FAR-1691): resolve changed sets on the platform and evaluate diff_policy checks"
+    },
+    {
+      "head_sha": "247d72dc142d25d8ddd03783d80baabdbaeff024",
+      "number": 5004,
+      "reason": "merge conflict",
+      "title": "fix(FAR-3646): lock SCIM-managed users and teams against hand edits"
+    },
+    {
+      "head_sha": "6f029c31ce7faff09c8b39f9fa5a797c233397f4",
+      "number": 5016,
+      "reason": "not approved",
+      "title": "fix(FAR-3785): quickstart host-dev role bootstrap uses the app role and admin URL"
+    },
+    {
+      "head_sha": "ded09468305bfe9cc25b5718966200dfb010f068",
+      "number": 5022,
+      "reason": "not approved",
+      "title": "fix(FAR-3788): order deactivation advisory locks across active target orgs"
+    },
+    {
+      "head_sha": "b3a2d89e7e009eb2977087997932a3c2b9a1a596",
+      "number": 5023,
+      "reason": "merge conflict",
+      "title": "fix(FAR-3789): re-run deactivation team lock set before the advisory lock"
+    },
+    {
+      "head_sha": "f7e74266e2254d0f305e2ce2cf7133cdd0256a88",
+      "number": 5024,
+      "reason": "not approved",
+      "title": "fix(FAR-3790): disable SCIM reset-password for managed-anywhere users and show inline hint"
+    },
+    {
+      "head_sha": "22f57842c6a9a445794fb2153c496cf1d85669f6",
+      "number": 5025,
+      "reason": "not approved",
+      "title": "docs(FAR-3791): correct FAR-3646 lock refs migration wording and ignore reasons"
+    },
+    {
+      "head_sha": "7a436aebca55bfe3bf25e29f8ef5627f6273fb90",
+      "number": 5032,
+      "reason": "not approved",
+      "title": "feat(FAR-3427): surface capture-degraded state on run record and evidence pack"
+    },
+    {
+      "head_sha": "a210db7f53e8d63cd5b047700c146ee54f447eff",
+      "number": 5033,
+      "reason": "stack dependency #4875 not eligible: not approved",
+      "title": "feat(FAR-3395): show component compatibility declarations per stack and version"
+    },
+    {
+      "head_sha": "d10353e661fe8e8682cae7a1abc6d1f8c13e9426",
+      "number": 5037,
+      "reason": "not approved",
+      "title": "feat(FAR-3651): persist loop edge metadata in pipeline graphs"
+    },
+    {
+      "head_sha": "00be14dc44e3d86bf2efb3e46b2822a2d9395a3c",
+      "number": 5038,
+      "reason": "not approved",
+      "title": "test(FAR-3766): prove trace reference end to end from harness stream to API and MCP"
+    },
+    {
+      "head_sha": "7a453a0ebc2273109b1140984d87112e9d295211",
+      "number": 5046,
+      "reason": "not approved",
+      "title": "feat(FAR-3769): add approved justified-addition path for read-credential ratchet"
+    },
+    {
+      "head_sha": "165cba4972c119a11d9d8776df69842951cbf8f8",
+      "number": 5054,
+      "reason": "not approved",
+      "title": "feat(FAR-3681): workspace management page (create, rename, visibility, delete guard)"
+    },
+    {
+      "head_sha": "df48299e60dffc79b03c617373880a61cccccdd6",
+      "number": 5064,
+      "reason": "not approved",
+      "title": "feat(FAR-3804): add agent trace settings UI"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3759-workspace-allowlist-final",
+      "head_sha": "d4b8942cd7d5639671829bb97c8fa36982938e01",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend"
+      ],
+      "number": 5061,
+      "title": "fix(FAR-3759): match allowlisted workspace by stored path before revalidating"
+    },
+    {
+      "head_ref": "deliver/far-3760-pr-marker-docstring-final",
+      "head_sha": "3c177aaeac557ee73c41823bf128ff4bb85e32e3",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend"
+      ],
+      "number": 5063,
+      "title": "fix(FAR-3760): correct pr_marker docstring"
+    },
+    {
+      "head_ref": "deliver/far-3814-cli-workspace-cleanup",
+      "head_sha": "c899cc533d10375ec70ea032cc88a640bf72b1d2",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend"
+      ],
+      "number": 5065,
+      "title": "fix(FAR-3814): harden CLI apply workspace ambiguity handling"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2027-01-01T09:13:33Z",
   "version": 1
 }
