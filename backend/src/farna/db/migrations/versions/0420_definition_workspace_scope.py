@@ -226,20 +226,7 @@ def _verify(bind: sa.Connection, before: dict[str, int]) -> None:
             raise RuntimeError(f"0420_definition_workspace_scope: {table} row count changed from {before[table]} to {after}")
 
 
-def _assert_migration_privileges(bind: sa.Connection) -> None:
-    if bind.dialect.name != "postgresql":
-        return
-    # The migration-gate classifier executes ``upgrade`` with a stub bind that
-    # has no SQLAlchemy engine; real migrations always reach this on a
-    # Connection, so the privilege checks only run against a real database.
-    if getattr(bind, "engine", None) is None:
-        return
-    role_rows = bind.execute(sa.text("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user")).all()  # migration-gate: data-only
-    if not role_rows:
-        raise RuntimeError("0420_definition_workspace_scope could not determine migration role privileges: no pg_roles row found for current_user")
-    current_role = str(role_rows[0][0])
-    if bool(role_rows[0][1]):
-        return
+def _assert_owned_tables(bind: sa.Connection, current_role: str) -> None:
     unowned: list[str] = []
     for raw_table in (*_WORKSPACE_TABLES, "workspaces"):
         table = _validate_identifier(raw_table)
@@ -261,16 +248,30 @@ def _assert_migration_privileges(bind: sa.Connection) -> None:
             "Helm migrations transfer table ownership to farna_control_migrate, so DATABASE_ADMIN_URL must connect as a superuser "
             "(CREATEROLE + CREATEDB alone is insufficient; see deploy/helm/farna-control/README.md)."
         )
+
+
+def _assert_required_privileges(bind: sa.Connection, current_role: str) -> None:
     privilege_rows = bind.execute(sa.text("SELECT has_table_privilege(current_user, 'public.organisations', 'SELECT'), has_table_privilege(current_user, 'public.teams', 'REFERENCES')")).all()  # migration-gate: data-only
     if not privilege_rows:
         raise RuntimeError("0420_definition_workspace_scope could not determine migration role privileges: has_table_privilege returned no row for current_user")
-    missing_privileges: list[str] = []
-    if not bool(privilege_rows[0][0]):
-        missing_privileges.append("SELECT on public.organisations")
-    if not bool(privilege_rows[0][1]):
-        missing_privileges.append("REFERENCES on public.teams")
+    missing_privileges = [privilege for granted, privilege in zip(privilege_rows[0], ("SELECT on public.organisations", "REFERENCES on public.teams"), strict=True) if not bool(granted)]
     if missing_privileges:
         raise RuntimeError(f"0420_definition_workspace_scope requires the migration connection to hold {' and '.join(missing_privileges)} (missing for role {current_role!r}). Grant those privileges to the migration role or connect as a PostgreSQL superuser.")
+
+
+def _assert_migration_privileges(bind: sa.Connection) -> None:
+    if bind.dialect.name != "postgresql":
+        return
+    if getattr(bind, "engine", None) is None:
+        return
+    role_rows = bind.execute(sa.text("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user")).all()  # migration-gate: data-only
+    if not role_rows:
+        raise RuntimeError("0420_definition_workspace_scope could not determine migration role privileges: no pg_roles row found for current_user")
+    current_role = str(role_rows[0][0])
+    if bool(role_rows[0][1]):
+        return
+    _assert_owned_tables(bind, current_role)
+    _assert_required_privileges(bind, current_role)
 
 
 def _set_force_rls(force: bool) -> None:
