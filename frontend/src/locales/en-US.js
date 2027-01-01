@@ -3942,7 +3942,7 @@ export default {
       "failed_to_load_settings": "Failed to load settings:",
       "viewer_readonly_note": "You have view-only access to observability settings. An operator or admin can make changes.",
       "agent_trace": "Agent trace",
-      "agent_trace_description": "Your agent harness writes the trace to your own Langfuse instance. Farna links to it and does not receive or store the trace. Tracing is off by default.",
+      "agent_trace_description": "Your agent harness writes the trace to your own Langfuse instance. Farna links to it and does not receive or store the trace content. Tracing is off by default.",
       "agent_trace_provider": "Provider",
       "agent_trace_provider_langfuse": "Langfuse",
       "toggle_agent_trace": "Toggle agent trace",
@@ -3952,7 +3952,8 @@ export default {
       "agent_trace_public_key_ref": "Public key vault key",
       "agent_trace_secret_key_ref": "Secret key vault key",
       "agent_trace_vault_key_placeholder": "Vault key name or secretref://<key>",
-      "agent_trace_key_already_stored": "Already stored, leave blank to keep."
+      "agent_trace_key_already_stored": "Already stored, leave blank to keep.",
+      "agent_trace_invalid_reference": "Enter a vault key name or secretref://<key> reference, not a secret value."
     },
     "AdminCostBreakdownView": {
       "cost_breakdown": "Cost Breakdown",

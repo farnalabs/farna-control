@@ -203,6 +203,8 @@
                 type="button"
                 class="relative inline-flex h-6 w-11 items-center"
                 data-testid="settings-observability-agent-trace-toggle"
+                role="switch"
+                :aria-checked="agentTraceEnabled"
                 :aria-label="$t('views.SettingsObservabilityView.toggle_agent_trace')"
                 @click="agentTraceEnabled = !agentTraceEnabled"
               >
@@ -229,11 +231,11 @@
                 <Input v-model="agentTraceProjectId" type="text" data-testid="settings-observability-agent-trace-project-id" class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
               </Field>
               <Field id="settingsobservabilityview-agent-trace-public-key-ref" :label="$t('views.SettingsObservabilityView.agent_trace_public_key_ref')">
-                <Input v-model="agentTracePublicKeyRef" type="password" autocomplete="off" data-testid="settings-observability-agent-trace-public-key-ref" :placeholder="hasAgentTracePublicKeyRef ? $t('views.SettingsObservabilityView.leave_blank_to_keep_existing_key') : $t('views.SettingsObservabilityView.agent_trace_vault_key_placeholder')" class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                <Input v-model="agentTracePublicKeyRef" type="text" autocomplete="off" data-testid="settings-observability-agent-trace-public-key-ref" :placeholder="hasAgentTracePublicKeyRef ? $t('views.SettingsObservabilityView.leave_blank_to_keep_existing_key') : $t('views.SettingsObservabilityView.agent_trace_vault_key_placeholder')" class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
                 <span v-if="hasAgentTracePublicKeyRef && !agentTracePublicKeyRef" data-testid="settings-observability-agent-trace-public-key-stored" class="mt-1 block text-xs text-muted-foreground">{{ $t('views.SettingsObservabilityView.agent_trace_key_already_stored') }}</span>
               </Field>
               <Field id="settingsobservabilityview-agent-trace-secret-key-ref" :label="$t('views.SettingsObservabilityView.agent_trace_secret_key_ref')">
-                <Input v-model="agentTraceSecretKeyRef" type="password" autocomplete="off" data-testid="settings-observability-agent-trace-secret-key-ref" :placeholder="hasAgentTraceSecretKeyRef ? $t('views.SettingsObservabilityView.leave_blank_to_keep_existing_key') : $t('views.SettingsObservabilityView.agent_trace_vault_key_placeholder')" class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                <Input v-model="agentTraceSecretKeyRef" type="text" autocomplete="off" data-testid="settings-observability-agent-trace-secret-key-ref" :placeholder="hasAgentTraceSecretKeyRef ? $t('views.SettingsObservabilityView.leave_blank_to_keep_existing_key') : $t('views.SettingsObservabilityView.agent_trace_vault_key_placeholder')" class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
                 <span v-if="hasAgentTraceSecretKeyRef && !agentTraceSecretKeyRef" data-testid="settings-observability-agent-trace-secret-key-stored" class="mt-1 block text-xs text-muted-foreground">{{ $t('views.SettingsObservabilityView.agent_trace_key_already_stored') }}</span>
               </Field>
             </div>
@@ -314,6 +316,7 @@ import Input from '../components/ui/Input.vue'
 import Textarea from '../components/ui/Textarea.vue'
 import Button from '../components/ui/Button.vue'
 import { X } from '@lucide/vue'
+import { normalizeVaultKeyNameReference } from '../composables/useAgentResources'
 
 type OtelSettingsResponse = components['schemas']['OtelSettingsResponse']
 type TestSpanResult = components['schemas']['TestSpanResult']
@@ -330,24 +333,7 @@ const { loading, error: loadError, load: loadSettings } = useDataFetch(
   async () => {
     const res = await api.GET('/api/v1/settings/observability')
     if (res.data) {
-      const s = res.data as unknown as OtelSettingsResponse
-      otlpEndpoint.value = s.otlp_endpoint
-      savedOtlpHeaders.value = { ...s.otlp_headers }
-      otlpHeaders.value = headersToRows(s.otlp_headers)
-      exportIntervalSeconds.value = s.export_interval_seconds
-      langsmithEnabled.value = s.langsmith_enabled
-      hasLangsmithKey.value = s.has_langsmith_api_key
-      const trace = s.agent_trace
-      agentTraceEnabled.value = trace?.enabled ?? false
-      agentTraceProvider.value = trace?.provider ?? ''
-      agentTraceHost.value = trace?.host ?? ''
-      agentTraceProjectId.value = trace?.project_id ?? ''
-      hasAgentTracePublicKeyRef.value = trace?.has_public_key_ref ?? false
-      hasAgentTraceSecretKeyRef.value = trace?.has_secret_key_ref ?? false
-      agentTracePublicKeyRef.value = ''
-      agentTraceSecretKeyRef.value = ''
-      envOverrideActive.value = s.env_override_active
-      effectiveOtlpEndpoint.value = s.effective_otlp_endpoint
+      applySettingsResponse(res.data as unknown as OtelSettingsResponse)
     }
     return res
   },
@@ -407,10 +393,24 @@ function rowsToHeaders(rows: HeaderRow[]): Record<string, string> {
   return result
 }
 
-function normalizeSecretRef(value: string): string {
-  const trimmed = value.trim()
-  const key = trimmed.startsWith('secretref://') ? trimmed.slice('secretref://'.length) : trimmed
-  return `secretref://${key}`
+function applySettingsResponse(s: OtelSettingsResponse) {
+  otlpEndpoint.value = s.otlp_endpoint
+  savedOtlpHeaders.value = { ...s.otlp_headers }
+  otlpHeaders.value = headersToRows(s.otlp_headers)
+  exportIntervalSeconds.value = s.export_interval_seconds
+  langsmithEnabled.value = s.langsmith_enabled
+  hasLangsmithKey.value = s.has_langsmith_api_key
+  const trace = s.agent_trace
+  agentTraceEnabled.value = trace?.enabled ?? false
+  agentTraceProvider.value = trace?.provider ?? ''
+  agentTraceHost.value = trace?.host ?? ''
+  agentTraceProjectId.value = trace?.project_id ?? ''
+  hasAgentTracePublicKeyRef.value = trace?.has_public_key_ref ?? false
+  hasAgentTraceSecretKeyRef.value = trace?.has_secret_key_ref ?? false
+  agentTracePublicKeyRef.value = ''
+  agentTraceSecretKeyRef.value = ''
+  envOverrideActive.value = s.env_override_active
+  effectiveOtlpEndpoint.value = s.effective_otlp_endpoint
 }
 
 function resetForm() {
@@ -450,6 +450,34 @@ async function saveSettings() {
     return
   }
 
+  let normalizedPublicKeyRef: string | null = null
+  let normalizedSecretKeyRef: string | null = null
+  if (agentTraceEnabled.value) {
+    const publicRaw = agentTracePublicKeyRef.value.trim()
+    const secretRaw = agentTraceSecretKeyRef.value.trim()
+    if ((!publicRaw && !hasAgentTracePublicKeyRef.value) || (!secretRaw && !hasAgentTraceSecretKeyRef.value)) {
+      formError.value = t('views.SettingsObservabilityView.agent_trace_invalid_reference')
+      saving.value = false
+      return
+    }
+    if (publicRaw) {
+      normalizedPublicKeyRef = normalizeVaultKeyNameReference(publicRaw)
+      if (!normalizedPublicKeyRef) {
+        formError.value = t('views.SettingsObservabilityView.agent_trace_invalid_reference')
+        saving.value = false
+        return
+      }
+    }
+    if (secretRaw) {
+      normalizedSecretKeyRef = normalizeVaultKeyNameReference(secretRaw)
+      if (!normalizedSecretKeyRef) {
+        formError.value = t('views.SettingsObservabilityView.agent_trace_invalid_reference')
+        saving.value = false
+        return
+      }
+    }
+  }
+
   try {
     const headers = rowsToHeaders(otlpHeaders.value)
     const body: Record<string, unknown> = {}
@@ -465,8 +493,8 @@ async function saveSettings() {
       host: agentTraceHost.value,
       project_id: agentTraceProjectId.value,
     }
-    if (agentTracePublicKeyRef.value.trim()) agentTrace.public_key_ref = normalizeSecretRef(agentTracePublicKeyRef.value)
-    if (agentTraceSecretKeyRef.value.trim()) agentTrace.secret_key_ref = normalizeSecretRef(agentTraceSecretKeyRef.value)
+    if (normalizedPublicKeyRef) agentTrace.public_key_ref = normalizedPublicKeyRef
+    if (normalizedSecretKeyRef) agentTrace.secret_key_ref = normalizedSecretKeyRef
     body.agent_trace = agentTrace
     if (langsmithApiKey.value) {
       body.langsmith_api_key = langsmithApiKey.value
@@ -479,25 +507,8 @@ async function saveSettings() {
     if (err) {
       formError.value = t('views.SettingsObservabilityView.save_failed') + ' ' + formatApiError(err)
     } else if (data) {
-      const s = data as unknown as OtelSettingsResponse
-      otlpEndpoint.value = s.otlp_endpoint
-      savedOtlpHeaders.value = { ...s.otlp_headers }
-      otlpHeaders.value = headersToRows(s.otlp_headers)
-      exportIntervalSeconds.value = s.export_interval_seconds
-      langsmithEnabled.value = s.langsmith_enabled
-      hasLangsmithKey.value = s.has_langsmith_api_key
+      applySettingsResponse(data as unknown as OtelSettingsResponse)
       langsmithApiKey.value = ''
-      const trace = s.agent_trace
-      agentTraceEnabled.value = trace?.enabled ?? false
-      agentTraceProvider.value = trace?.provider ?? ''
-      agentTraceHost.value = trace?.host ?? ''
-      agentTraceProjectId.value = trace?.project_id ?? ''
-      hasAgentTracePublicKeyRef.value = trace?.has_public_key_ref ?? false
-      hasAgentTraceSecretKeyRef.value = trace?.has_secret_key_ref ?? false
-      agentTracePublicKeyRef.value = ''
-      agentTraceSecretKeyRef.value = ''
-      envOverrideActive.value = s.env_override_active
-      effectiveOtlpEndpoint.value = s.effective_otlp_endpoint
       formSuccess.value = t('views.SettingsObservabilityView.settings_saved_successfully')
       if (observabilityFormTimeout) clearTimeout(observabilityFormTimeout)
       observabilityFormTimeout = setTimeout(() => { formSuccess.value = null }, 3000)
