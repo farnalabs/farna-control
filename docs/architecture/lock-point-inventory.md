@@ -17,15 +17,16 @@
 ## 1. Method (reproducible enumeration)
 
 > **FAR-1825 re-derivation (this branch).** §1's commands were re-run against the
-> branch tip, not trusted from the previous snapshot: **77**
-> `.with_for_update(` + **4** `with_for_update=` = **81** SQLAlchemy call sites
-> (+2 raw SQL = **83** runtime row-lock sites; FAR-3516 added C26 `append_published_version` and C27 `update_agent`, alongside FAR-3577 C24/C25, the composed FAR-3518 batch added C28 `create_snippet_version`, C29 `lock_agent` and C30 `lock_agent_version`, and FAR-3546 added C31 `_lock_org_settings`). The kwarg grep returns **5** lines, but one
+> branch tip, not trusted from the previous snapshot: **80**
+> `.with_for_update(` + **4** `with_for_update=` = **84** SQLAlchemy call sites
+> (+2 raw SQL = **86** runtime row-lock sites; FAR-3516 added C26 `append_published_version` and C27 `update_agent`, alongside FAR-3577 C24/C25, the composed FAR-3518 batch added C28 `create_snippet_version`, C29 `lock_agent` and C30 `lock_agent_version`, and FAR-3546 added C31 `_lock_org_settings`). The kwarg grep returns **5** lines, but one
 > (`cron_helpers.py:7947`) is the FAR-1914 docstring mention, not a call site, so 4
 > kwarg code sites are counted (`api_keys.py:393`, `account.py:207`,
 > `cron_helpers.py:6732`, `cron_helpers.py:8089`). The prior 73-call-site snapshot
 > missed four locks already on the branch tip (D23-D26: two login-lockout locks and
 > two budget-reservation locks); FAR-3646 adds four category-D SCIM access-control
-> serialisation guards (D19-D22), bringing the measured totals to **81** SQLAlchemy
+> serialisation guards (D19-D22), and FAR-3700 adds D27-D28; combined with main's
+> FAR-1177 A20 site, the measured totals are **84** SQLAlchemy
 > call sites. The +5 since the FAR-1833
 > cutover are **new sites landed by other work**, neither category C:
 >
@@ -285,13 +286,13 @@ unrelated writer or is held across non-lock work.
 | D19 | `db/crud/org_membership.py:32` | `get_membership_by_account_and_org` (`for_update=True`) | FOR UPDATE + `populate_existing` | caller txn | FAR-3646 access-control serialisation guard: locks the target organisation-membership row before a hand-admin/SCIM/invitation/SSO membership read or write guard and mutation. Canonical order: membership rows by ascending `organisation_id`, then team rows by ascending `team_id`, then the last-admin advisory lock. | watch – cross-table guard lock, short-lived inside the caller's mutation transaction. Postgres deadlock verification is CI-only. |
 | D20 | `db/crud/org_membership.py:60` | `lock_memberships_for_account` | FOR UPDATE + `populate_existing`, ordered by `organisation_id` | caller txn, inside the bootstrap read where cross-org locking is required | FAR-3646 target-membership serialisation: locks every target membership row in ascending organisation-id order before team row locks and the last-admin advisory lock; used by cross-org SCIM/admin deactivation guards and SCIM mutation CRUD. | watch – cross-table guard lock, short-lived in the caller's mutation transaction; ordered org-id locking is what avoids inverted lock acquisition. Postgres deadlock verification is CI-only. |
 | D21 | `db/crud/org_membership.py:161` | `get_org_member` (`for_update=True`) | FOR UPDATE OF `org_memberships` (`of=OrgMembership`) + `populate_existing` | caller txn | FAR-3646 system-admin org-member guard: locks the membership row before role update, removal and restore checks/mutations; the row lock precedes any team row lock and the last-admin advisory lock. | watch – cross-table guard lock, short-lived in the caller's mutation transaction. Postgres deadlock verification is CI-only. |
-| D22 | `db/crud/team.py:64` | `get_team_for_update` | FOR UPDATE + `populate_existing` | caller txn | FAR-3646 access-control serialisation guard: locks one team row before hand/SCIM team mutations, team-membership guards and SSO group mappings; target teams are taken in ascending `team_id` order after membership rows and before the last-admin advisory lock. | watch – cross-table guard lock, short-lived in the caller's mutation transaction. Postgres deadlock verification is CI-only. |
+| D22 | `db/crud/team.py:64` | `get_team_for_update` | FOR UPDATE + `populate_existing` | caller txn | FAR-3646 access-control serialisation guard: locks one team row before hand/SCIM team mutations, team-membership guards and SSO group mappings; target teams are taken in ascending `team_id` order after membership rows and before the last-admin advisory lock. | watch – cross-table guard lock, short-lived inside the caller's mutation transaction. Postgres deadlock verification is CI-only. |
 | D23 | `auth/login_lockout.py:185` | `_load_for_update` | FOR UPDATE | caller txn | Locks the per-email `LoginLockout` row for the failed-login strike read-modify-write. | watch – authentication lockout counter; not bounded by the FAR-1825 category-C sweep. |
 | D24 | `auth/login_lockout.py:196` | `_create_row` | FOR UPDATE | caller txn (insert in a nested savepoint) | After a concurrent insert wins the unique race, re-reads the existing `LoginLockout` row under `FOR UPDATE` so the strike increment serializes on it. | no – per-identity contention only; short-lived. |
 | D25 | `db/crud/daily_run_count.py:548` | `settle_run_budget` | FOR UPDATE | caller txn | Locks the active `RunBudgetReservation` rows for one run while settling them and decrementing daily scope counters. | no – per-run budget settlement; short ledger critical section. |
 | D26 | `db/crud/daily_run_count.py:566` | `release_abandoned_budget_reservations` | FOR UPDATE OF `run_budget_reservations` (`of=RunBudgetReservation`, `skip_locked=True`) | caller txn | Sweep claims a bounded batch of abandoned active budget reservations without waiting on rows another sweep is settling. | no – `SKIP LOCKED` makes the batch non-blocking. |
-| D27 | `db/crud/daily_run_count.py:590` | `prune_terminal_budget_reservations` | FOR UPDATE (`skip_locked=True`) | caller txn | Retention sweep claims a bounded batch of terminal budget-reservation ids with `SKIP LOCKED` before deleting them without waiting on a settling sweep. | no – `SKIP LOCKED` makes the batch non-blocking. |
-| D28 | `db/crud/daily_run_count.py:613` | `delete_run_budget_reservations_for_runs` | FOR UPDATE | caller txn | Locks active `RunBudgetReservation` rows for the given runs while settling and deleting them on run removal. | no – per-run budget cleanup; short critical section. |
+| D27 | `db/crud/daily_run_count.py:590` | `prune_terminal_budget_reservations` | FOR UPDATE (`skip_locked=True`) | own system-sweep txn (`cron_helpers._sweep_budget_reservations`) | FAR-3700 terminal run-budget reservation retention: claims a bounded batch of terminal reservation rows without waiting on a locked row, then deletes them. | no – `SKIP LOCKED` makes the batch non-blocking. |
+| D28 | `db/crud/daily_run_count.py:613` | `delete_run_budget_reservations_for_runs` | FOR UPDATE | caller txn | FAR-3700 run-purge cleanup: locks active reservations for the purged runs before settling and deleting them. | no – per-run cleanup; short ledger critical section. |
 
 > **D9 is retired (FAR-1833).** The org spend-ceiling gate
 > (`core/cost_controller/finalize.py::_apply_spend_ceiling_gate`) no longer takes
@@ -341,13 +342,13 @@ and C27 `update_agent` sites, the composed FAR-3518 batch's C28 `create_snippet_
 C29 `lock_agent` and C30 `lock_agent_version` sites, the FAR-3546 C31
 `_lock_org_settings` site, B11/B12, the FAR-1177 A20 `get_pipeline_for_update` site,
 the FAR-3646 D19-D22 SCIM serialisation guards, the D23-D26 branch-tip
-reconciliation locks (`login_lockout` and `daily_run_count`), and the D27-D28
-`daily_run_count` budget-reservation prune/delete locks, bringing the measured
-totals to **84** SQLAlchemy sites (80 `.with_for_update(` + 4 kwarg code sites)
-and **86** total row-lock sites (plus 2 raw SQL); category C is **28** sites.
-See §3, §5 and §10.
+reconciliation locks (`login_lockout` and `daily_run_count`), and the FAR-3700
+D27-D28 `daily_run_count` budget-reservation retention/prune/delete locks, bringing
+the measured totals to **84** SQLAlchemy sites (80 `.with_for_update(` + 4 kwarg
+code sites) and **86** total row-lock sites (plus 2 raw SQL); category C is **28**
+sites. See §3, §5 and §10.
 
-Distinct **locked tables** (by frequency): `runs` (heaviest – A5, A6, A7, A14, A15, A18, R2, D10, D15, D16, D17, R1), `organisations` (C5, C6-generic-fallback, **D1–D3**; D4 is now "none"), `pipelines` (A1–A4, A10–A13, A16, A17, A19, A20), `accounts` (B9, C8), `token_families` (B4–B6), `ScheduledReport` (D8), `login_lockouts` (D23–D24), `run_budget_reservations` (D25–D28), plus
+Distinct **locked tables** (by frequency): `runs` (heaviest – A5, A6, A7, A14, A15, A18, R2, D10, D15, D16, D17, R1), `organisations` (C5, C6-generic-fallback, **D1–D3**; D4 is now "none"), `pipelines` (A1–A4, A10–A13, A16, A17, A19, A20), `accounts` (B9, C8), `token_families` (B4–B6), `ScheduledReport` (D8), `organisation_memberships` (D19–D21), `teams` (D22), `login_lockouts` (D23–D24), `run_budget_reservations` (D25–D28), plus
 single-use rows for credentials/entities.
 
 ---
@@ -682,9 +683,9 @@ in §3, so it is not counted as a row-lock site. D18 is the additional FAR-2028 
 listed in §3. The current merged branch-tip totals are **80** `.with_for_update(` +
 4 kwarg = **84** SQLAlchemy call sites, plus 2 runtime raw SQL = **86** runtime
 row-lock sites (category C = **28**). The delta from the 69/73/75 snapshot is the
-FAR-1177 A20 `get_pipeline_for_update` site, the FAR-3646 D19-D22 SCIM guards, the
-D23-D26 reconciliation locks and the D27-D28 budget-reservation prune/delete locks
-listed in §3 (see §1's FAR-1177 re-derivation).
+FAR-1177 A20 `get_pipeline_for_update` site, the FAR-3646 D19-D22 SCIM serialisation
+guards, the D23-D26 reconciliation locks and the FAR-3700 D27-D28 budget-reservation
+retention/prune/delete locks listed in §3 (see §1's FAR-1177 re-derivation).
 
 **Disposition of every category-C site** (the `txn` column in §3 carries the per-row note):
 
