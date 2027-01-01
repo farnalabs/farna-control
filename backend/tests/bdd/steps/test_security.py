@@ -224,7 +224,15 @@ def _patch_runs_trigger(patches, pipeline, snapshot) -> None:
 @when("I POST /api/pipelines with empty JSON body")
 def step_post_pipeline_empty_body(client, request: pytest.FixtureRequest) -> None:
     """POST a pipeline with an empty body — Pydantic rejects the missing name."""
-    _store_response(request, client.post("/api/v1/pipelines", json={}))
+    _store_response(
+        request,
+        client.post(
+            "/api/v1/pipelines",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        ),
+    )
 
 
 @when(parsers.parse('I create a cron trigger with expression "{expression}"'))
@@ -391,7 +399,7 @@ def step_viewer_create_pipeline(name: str, viewer_client):
     """
     return viewer_client.post(
         "/api/v1/pipelines",
-        json={"name": name, "description": ""},
+        json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": name, "description": ""},
     )
 
 

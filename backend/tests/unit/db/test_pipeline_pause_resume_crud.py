@@ -81,6 +81,7 @@ async def _seed(
             run_enabled=run_enabled,
             run_disabled_reason=run_disabled_reason,
             run_disabled_at=run_disabled_at,
+            workspace_id=uuid.uuid4(),
         )
     )
     await session.flush()

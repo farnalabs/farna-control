@@ -124,6 +124,14 @@
                 data-testid="library-wizard-model-backend"
               />
             </div>
+
+            <ErrorAlert
+              v-if="showModelBackendLoadError"
+              :message="modelBackendsError"
+              :on-retry="loadModelBackends"
+              retry-test-id="library-wizard-model-backends-retry"
+              compact
+            />
           </div>
         </DataCard>
 
@@ -286,8 +294,13 @@ const creating = ref(false)
 const createError = ref<string | null>(null)
 const result = ref<CreatePipelineResponse | null>(null)
 const modelBackends = ref<ModelBackend[]>([])
+const modelBackendsLoading = ref(true)
+const modelBackendsError = ref<string | null>(null)
 const selectedModelBackendId = ref<string | null>(null)
 const templateNeedsCompanionAgent = ref(false)
+
+const MODEL_BACKEND_PAGE_SIZE = 100
+const MAX_MODEL_BACKEND_PAGES = 50
 
 const templateAgents = ref<Array<{ name: string; description?: string; connector_type_refs?: Array<{ connector_type: string }> }>>([])
 
@@ -320,16 +333,42 @@ const modelBackendOptions = computed(() => usableModelBackends.value.map(backend
 
 const showModelBackendSelect = computed(() => templateNeedsCompanionAgent.value && usableModelBackends.value.length > 1)
 
-const createDisabled = computed(() => creating.value || (showModelBackendSelect.value && !selectedModelBackendId.value))
+const showModelBackendLoadError = computed(() => templateNeedsCompanionAgent.value && modelBackendsError.value !== null)
+
+const modelBackendListUnresolved = computed(() =>
+  templateNeedsCompanionAgent.value && (modelBackendsLoading.value || modelBackendsError.value !== null))
+
+const createDisabled = computed(() =>
+  creating.value
+  || modelBackendListUnresolved.value
+  || (showModelBackendSelect.value && !selectedModelBackendId.value))
+
+async function fetchAllModelBackends(): Promise<ModelBackend[]> {
+  const collected: ModelBackend[] = []
+  for (let page = 1; page <= MAX_MODEL_BACKEND_PAGES; page += 1) {
+    const { data, error: backendError } = await api.GET('/api/v1/model-backends', {
+      params: { query: { page, page_size: MODEL_BACKEND_PAGE_SIZE } },
+    })
+    if (backendError) throw backendError
+    const response = data as ModelBackendListResponse
+    collected.push(...response.items)
+    if (response.items.length < MODEL_BACKEND_PAGE_SIZE || collected.length >= response.total) {
+      return collected
+    }
+  }
+  throw new Error(t('views.LibraryPipelineWizard.model_backends_too_many'))
+}
 
 async function loadModelBackends(): Promise<void> {
+  modelBackendsLoading.value = true
+  modelBackendsError.value = null
   try {
-    const { data, error: backendError } = await api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } })
-    if (backendError) console.warn('Failed to load model backends', backendError)
-    modelBackends.value = backendError ? [] : (data as ModelBackendListResponse).items
+    modelBackends.value = await fetchAllModelBackends()
   } catch (e) {
-    console.warn('Failed to load model backends', e)
     modelBackends.value = []
+    modelBackendsError.value = t('views.LibraryPipelineWizard.model_backends_load_failed', { detail: formatApiError(e) })
+  } finally {
+    modelBackendsLoading.value = false
   }
 }
 

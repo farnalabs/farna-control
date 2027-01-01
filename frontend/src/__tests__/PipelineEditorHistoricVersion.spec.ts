@@ -371,6 +371,38 @@ function isVersionChipQuery(init?: unknown): boolean {
   return Array.isArray(requestInit(init).params?.query?.exclude_created_kind)
 }
 
+/**
+ * The plan bootstrap payload the editor resolves on mount before it decides
+ * whether the owner-team endpoint is available. Serving a real payload keeps
+ * the store loaded and stops every mount from logging the missing-payload
+ * fallback warning. The feature flags cover the gates the editor exposes.
+ */
+const PLAN_PAYLOAD = {
+  license: { tier: 'team', expires_at: null, org_id: 'org-1' },
+  dev_mode: false,
+  flags: [
+    { name: 'pipeline_delete', description: 'Delete pipelines', currently_active: true, source: 'default' },
+    { name: 'environment_profiles', description: 'Environment profiles', currently_active: true, source: 'default' },
+    {
+      name: 'node_environment_profile_binding',
+      description: 'Bind nodes to environment profiles',
+      currently_active: true,
+      source: 'default',
+    },
+  ],
+  entitlements: [],
+}
+
+/** Default GET answers for endpoints a test does not override. */
+function defaultGet(url: string): ApiResponse {
+  const okResponse = { status: 200, ok: true }
+  if (url.includes('/api/v1/plan')) {
+    return { data: structuredClone(PLAN_PAYLOAD), error: undefined, response: okResponse }
+  }
+  if (url.includes('/pipeline-folders')) return { data: [], error: undefined, response: okResponse }
+  return { data: { items: [] }, error: undefined, response: okResponse }
+}
+
 // Every payload is CLONED: the editor holds the response objects by
 // reference (rawNodes IS result.nodes), so a test that mutates the editable
 // state must never poison the shared fixture for the next mount.
@@ -394,7 +426,7 @@ function seedApi(opts: { liveGraph?: TestGraph; frozenGraph?: TestGraph } = {}) 
     if (url.includes('/pipelines/{pipeline_id}')) {
       return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
     }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
+    return Promise.resolve(defaultGet(url))
   })
   apiPostMock.mockResolvedValue({ data: {}, error: undefined })
   apiPatchMock.mockResolvedValue({ data: {}, error: undefined })
@@ -456,7 +488,7 @@ function seedPagedSnapshots(versions: number[], opts: { drop?: number[] } = {}) 
     if (url.includes('/pipelines/{pipeline_id}')) {
       return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
     }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
+    return Promise.resolve(defaultGet(url))
   })
   apiPostMock.mockResolvedValue({ data: {}, error: undefined })
   apiPatchMock.mockResolvedValue({ data: {}, error: undefined })
@@ -513,7 +545,7 @@ function seedRunHeavySnapshots(runCount: number) {
     if (url.includes('/pipelines/{pipeline_id}')) {
       return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
     }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
+    return Promise.resolve(defaultGet(url))
   })
   apiPostMock.mockResolvedValue({ data: {}, error: undefined })
   apiPatchMock.mockResolvedValue({ data: {}, error: undefined })
@@ -741,7 +773,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve(defaultGet(url))
     })
     const wrapper = mountPipelineEditor({ tier: 'team', features: null })
     await flushPromises()
@@ -887,7 +919,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve(defaultGet(url))
     })
     const wrapper = mountPipelineEditor({ tier: 'team', features: null })
     await flushPromises()
@@ -911,7 +943,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve(defaultGet(url))
     })
     await error.trigger('click')
     await flushPromises()
@@ -958,7 +990,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve(defaultGet(url))
     })
     const wrapper = mountPipelineEditor()
     await flushPromises()
@@ -1013,7 +1045,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve(defaultGet(url))
     })
 
     const first = vm.loadCurrentVersionSnapshot()
@@ -1064,7 +1096,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve(defaultGet(url))
     })
 
     const stale = vm.loadCurrentVersionSnapshot()
@@ -1118,7 +1150,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve(defaultGet(url))
     })
     const wrapper = mountPipelineEditor({ tier: 'team', features: null })
     await flushPromises()
@@ -1151,7 +1183,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
         if (url.includes('/pipelines/{pipeline_id}')) {
           return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
         }
-        return Promise.resolve({ data: { items: [] }, error: undefined })
+        return Promise.resolve(defaultGet(url))
       })
     })
 
@@ -1602,7 +1634,7 @@ function seedApiWith(overrides: {
     if (url.includes('/pipelines/{pipeline_id}')) {
       return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
     }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
+    return Promise.resolve(defaultGet(url))
   })
   apiPostMock.mockResolvedValue({ data: {}, error: undefined })
   apiPatchMock.mockResolvedValue({ data: {}, error: undefined })
@@ -2017,7 +2049,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve(defaultGet(url))
     })
 
     const stale = vm.resolveVersionAlias()
@@ -2066,7 +2098,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
       if (url.includes('/pipelines/{pipeline_id}')) {
         return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
       }
-      return Promise.resolve({ data: { items: [] }, error: undefined })
+      return Promise.resolve(defaultGet(url))
     })
 
     const stale = vm.resolveVersionAlias()

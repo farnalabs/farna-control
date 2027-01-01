@@ -127,17 +127,23 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
       `content_json.nodes` names agent steps and an organisation with more than one
       usable model backend (active, credentialed, not `in_dev`, org-visible), the
       wizard offers a required Model backend select loaded from
-      `GET /api/v1/model-backends` and sends the chosen id as `model_backend_id`;
-      exactly one usable backend, zero usable backends or a template with no agent
-      steps shows no select and keeps the automatic path; the success notice's View
-      pipeline link opens `/pipelines/:id/editor`
+      `GET /api/v1/model-backends` (every page is fetched, and a read that cannot be
+      completed surfaces an inline error with Retry rather than looking like "no
+      backends") and sends the chosen id as `model_backend_id`; Create is blocked for
+      an agent-step template while the list read is in flight or after it fails,
+      while a template with no agent steps creates without waiting for the list;
+      exactly one usable backend or zero usable backends shows no select and keeps
+      the automatic path; the success notice's View pipeline link opens
+      `/pipelines/:id/editor`
       (`frontend/src/__tests__/LibraryPipelineWizard.spec.ts`)
       <!-- behaviour: library-12 | tests: frontend/src/__tests__/LibraryPipelineWizard.spec.ts::filters unusable model backends out of the select, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no select and posts no model_backend_id when exactly one backend is usable, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no model backend select for a template with no agent steps, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::links View pipeline to the pipeline editor -->
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
-The shipped catalogue is **fifteen `library_collection` entries among
-seventy-five built-in primitives**. Simplest Workflow is a `workflow` primitive,
+The shipped catalogue is **fourteen `library_collection` entries among
+seventy-six built-in primitives**, including the three stack-independent
+generic default roles (`implementer`, `reviewer`, `fixer`). Simplest Workflow
+is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 

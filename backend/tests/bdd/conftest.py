@@ -276,6 +276,7 @@ def make_mock_pipeline(**kwargs: Any) -> MagicMock:
     p.description = kwargs.get("description")
     p.visibility = kwargs.get("visibility", "org")
     p.max_concurrent_runs = kwargs.get("max_concurrent_runs", 5)
+    p.queue_priority = kwargs.get("queue_priority", 5)
     p.lock_wait_timeout_seconds = kwargs.get("lock_wait_timeout_seconds", 300)
     p.node_timeout_seconds = kwargs.get("node_timeout_seconds", 300)
     p.run_context_defaults = kwargs.get("run_context_defaults", {})
@@ -317,6 +318,7 @@ def make_mock_run(**kwargs: Any) -> MagicMock:
     r.trigger_type = kwargs.get("trigger_type", "manual")
     r.final_state = kwargs.get("final_state")
     r.run_number = kwargs.get("run_number", 1)
+    r.queue_priority = kwargs.get("queue_priority", 5)
     r.total_tokens = kwargs.get("total_tokens", 0)
     r.total_cost_usd = kwargs.get("total_cost_usd")
     r.node_token_usage = kwargs.get("node_token_usage")
@@ -455,6 +457,7 @@ def _make_mock_pipeline_full(name: str = "Test Pipeline", **kwargs: Any) -> Magi
     p.description = kwargs.get("description")
     p.visibility = kwargs.get("visibility", "org")
     p.max_concurrent_runs = kwargs.get("max_concurrent_runs", 5)
+    p.queue_priority = kwargs.get("queue_priority", 5)
     p.lock_wait_timeout_seconds = kwargs.get("lock_wait_timeout_seconds", 300)
     p.node_timeout_seconds = kwargs.get("node_timeout_seconds", 300)
     p.run_context_defaults = kwargs.get("run_context_defaults", {})
@@ -714,7 +717,7 @@ def _bdd_create_pipeline(name: str, client, request) -> None:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": name})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": name})
     request.node._resp = resp
 
 

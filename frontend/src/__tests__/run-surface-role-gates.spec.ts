@@ -212,7 +212,7 @@ describe('RunDetailView role gates', () => {
   const mountRun = async (status: string) => {
     getMock.mockImplementation((url: string) => {
       const data: Record<string, unknown> = {
-        '/api/v1/runs/{run_id}': { run_id: 'test-run-id', pipeline_id: 'p1', status },
+        '/api/v1/runs/{run_id}': { run_id: 'test-run-id', pipeline_id: 'p1', status, queue_priority: 5 },
         '/api/v1/runs/{run_id}/io': { node_telemetry: { build: { status: 'complete' } }, outputs_json: { build: {} } },
         '/api/v1/runs/{run_id}/hitl/pending': { reviews: [GATE] },
       }
@@ -287,6 +287,7 @@ describe('RunsListView role gates', () => {
     pipeline_id: 'p1',
     pipeline_name: 'Pipeline',
     status,
+    queue_priority: 5,
     trigger_type: 'manual',
   })
   const mountList = async () => {

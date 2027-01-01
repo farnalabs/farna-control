@@ -32,3 +32,10 @@ Feature: Auth Brute Force Rate Limiting (PRD §7.18)
     And the current backoff for IP "192.168.1.1" is at least 120 seconds
     When I attempt to login from IP "192.168.1.1"
     Then the Retry-After value is at least 120
+
+  Scenario: Login while the rate-limit Redis is unreachable returns 503
+    Given the rate-limit Redis is unreachable from IP "192.168.1.1"
+    When I attempt to login from IP "192.168.1.1"
+    Then the response status is 503
+    And the response problem type is "service_unavailable"
+    And the response has a Retry-After header

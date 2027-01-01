@@ -3482,6 +3482,7 @@ def _capacity_run(status: str = "pending") -> MagicMock:
     run = MagicMock()
     run.id = uuid.uuid4()
     run.status = status
+    run.queue_priority = 5
     run.cancellation_requested = False
     return run
 

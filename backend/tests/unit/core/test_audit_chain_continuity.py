@@ -107,7 +107,7 @@ async def _make_account(session: AsyncSession, email: str) -> uuid.UUID:
 async def _make_run(session: AsyncSession, org_id: uuid.UUID, *, status: str, run_number: int = 1) -> uuid.UUID:
     account_id = await _make_account(session, f"owner-{uuid.uuid4().hex[:8]}@example.com")
     pipeline_id = uuid.uuid4()
-    session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Pipeline", account_id=account_id))
+    session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Pipeline", account_id=account_id, workspace_id=uuid.uuid4()))
     await session.flush()
     snapshot_id = uuid.uuid4()
     session.add(

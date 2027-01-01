@@ -25,6 +25,7 @@ from farna.api.db_error_handling import (
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.middleware.csrf import CsrfMiddleware
 from farna.api.middleware.rate_limiter import _request_client_ip, get_auth_rate_limiter, get_invite_validate_rate_limiter
+from farna.api.models.problem import ProblemException, ProblemType
 from farna.auth.dependencies import (
     OrganisationMembershipNotFound,
     get_current_tenant_user,
@@ -60,7 +61,11 @@ from farna.core.audit_coverage import audited, audited_system, bind_audit_org
 from farna.core.audit_logger import append_audit_event
 from farna.core.demo import DEMO_ORG_ROLE, DEMO_ORG_SLUG, demo_login_config
 from farna.core.principals import is_service_account
-from farna.core.rate_limiter import AuthRateLimiter
+from farna.core.rate_limiter import (
+    AUTH_RATELIMIT_UNAVAILABLE_ERRORS,
+    AuthRateLimiter,
+    auth_ratelimit_unavailable,
+)
 from farna.db.crud.account import (
     create_account,
     get_account_by_email,
@@ -1387,7 +1392,15 @@ async def _check_invite_validate_rate_limit(limiter: AuthRateLimiter | None, ip:
     """
     if limiter is None:
         return
-    allowed, retry_after = await limiter.check_login(ip)
+    try:
+        allowed, retry_after = await limiter.check_login(ip)
+    except AUTH_RATELIMIT_UNAVAILABLE_ERRORS:
+        detail, retry_after_value = auth_ratelimit_unavailable("Invitation check is temporarily unavailable", ip)
+        raise ProblemException(
+            ProblemType.SERVICE_UNAVAILABLE,
+            detail=detail,
+            headers={RETRY_AFTER_HEADER: retry_after_value},
+        ) from None
     if not allowed:
         _log.warning("auth.accept_invite_validate.rate_limited", extra={"ip": ip})
         raise HTTPException(

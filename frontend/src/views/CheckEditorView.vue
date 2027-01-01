@@ -178,26 +178,12 @@
                       <p v-else-if="!typedDraft.modelBackendId" class="mt-1 text-xs text-muted-foreground">{{ $t('views.CheckEditorView.judging.noBackendSelectedHint') }}</p>
                     </div>
 
-                    <div v-else>
-                      <label for="checkeditorview-backing-vendor" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.decisionVendor') }}</label>
-                      <Input
-                        id="checkeditorview-backing-vendor"
-                        v-model="typedDraft.decisionVendor"
-                        type="text"
-                        data-testid="check-editor-backing-vendor"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        :placeholder="$t('views.CheckEditorView.judging.decisionVendorPlaceholder')"
-                      />
-                      <label for="checkeditorview-backing-model-class" class="mb-1 mt-2 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.decisionModelClass') }}</label>
-                      <Input
-                        id="checkeditorview-backing-model-class"
-                        v-model="typedDraft.decisionModelClass"
-                        type="text"
-                        data-testid="check-editor-backing-model-class"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        :placeholder="$t('views.CheckEditorView.judging.decisionModelClassPlaceholder')"
-                      />
-                    </div>
+                    <DecisionModelBackingFields
+                      v-else
+                      v-model:vendor="typedDraft.decisionVendor"
+                      v-model:modelClass="typedDraft.decisionModelClass"
+                      v-model:hostedEgressOptIn="typedDraft.hostedEgressOptIn"
+                    />
 
                     <p class="rounded bg-muted px-2 py-1 text-xs text-muted-foreground" data-testid="check-editor-backing-preview">
                       {{ backingPreview }}
@@ -923,7 +909,7 @@ import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import { shortId } from '../utils/format'
-import { formatApiError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import DataCard from '../components/ui/DataCard.vue'
@@ -938,8 +924,10 @@ import Input from '../components/ui/Input.vue'
 import RadioGroup, { type RadioOption } from '../components/ui/RadioGroup.vue'
 import Select from '../components/shared/AppSelect.vue'
 import CheckList from '../components/check/CheckList.vue'
+import DecisionModelBackingFields from '../components/check/DecisionModelBackingFields.vue'
 import { Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import {
   MAX_CHOICE_OPTIONS,
   MAX_SCORE_LEVELS,
@@ -1378,15 +1366,7 @@ function migrateLegacyConfig(): void {
 async function loadModelBackends(): Promise<void> {
   modelBackendsError.value = null
   try {
-    const { data, error } = await api.GET('/api/v1/model-backends', {
-      params: { query: { page_size: 100 } },
-    })
-    if (error) {
-      modelBackends.value = []
-      modelBackendsError.value = t('views.CheckEditorView.judging.failedToLoadBackends')
-      return
-    }
-    modelBackends.value = (data?.items ?? []) as ModelBackendItem[]
+    modelBackends.value = (await fetchAllModelBackends()) as ModelBackendItem[]
   } catch {
     modelBackends.value = []
     modelBackendsError.value = t('views.CheckEditorView.judging.failedToLoadBackends')
@@ -1438,9 +1418,9 @@ async function loadNodes() {
   nodesLoading.value = true
   nodesError.value = null
   try {
-    const { data } = await api.GET('/api/v1/pipelines/{pipeline_id}/graph', {
+    const data = throwOnError(await api.GET('/api/v1/pipelines/{pipeline_id}/graph', {
       params: { path: { pipeline_id: selectedPipelineId.value } },
-    })
+    }))
     nodes.value = data?.nodes ?? []
   } catch (e) {
     nodes.value = []
@@ -1459,9 +1439,9 @@ async function loadChecks() {
   checksLoading.value = true
   checksError.value = null
   try {
-    const { data } = await api.GET('/api/v1/checks', {
+    const data = throwOnError(await api.GET('/api/v1/checks', {
       params: { query: { pipeline_id: selectedPipelineId.value } },
-    })
+    }))
     checks.value = data?.items ?? []
     // Fetch gate actions for badge display (§6.1 / criterion 16)
     await loadGateBadges()
@@ -1799,9 +1779,9 @@ function confirmDelete(id: string) {
 async function deleteCheck(id: string) {
   deleting.value = true
   try {
-    await api.DELETE('/api/v1/checks/{check_id}', {
+    throwOnError(await api.DELETE('/api/v1/checks/{check_id}', {
       params: { path: { check_id: id } },
-    })
+    }))
     checks.value = checks.value.filter(e => e.id !== id)
     deletingCheckId.value = null
   } catch (e: unknown) {

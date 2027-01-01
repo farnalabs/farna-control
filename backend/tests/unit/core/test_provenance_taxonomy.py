@@ -167,6 +167,7 @@ def _run_row(**overrides: Any) -> Run:
         status="complete",
         trigger_type="manual",
         run_number=7,
+        queue_priority=5,
         created_at=_NOW,
         started_at=_NOW,
         completed_at=_NOW,

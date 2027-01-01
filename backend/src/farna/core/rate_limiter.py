@@ -9,13 +9,45 @@ paths that must keep working without Redis (e.g. MCP tool-level limits).
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
+
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 WINDOW_SECONDS = 60
+
+_log = logging.getLogger(__name__)
+
+#: Seconds value sent in the Retry-After header when the auth rate-limit store is unavailable.
+AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER: Final = 15
+
+AUTH_RATELIMIT_UNAVAILABLE_ERRORS: Final[tuple[type[Exception], ...]] = (
+    RedisConnectionError,
+    RedisTimeoutError,
+    OSError,
+)
+
+_AUTH_RATELIMIT_UNAVAILABLE_TAIL = "the Redis rate-limit store is unreachable. Please try again."
+
+
+def _log_auth_ratelimit_unavailable(operation: str, ip: str, *, level: int = logging.ERROR) -> None:
+    _log.log(
+        level,
+        "auth_ratelimit.unavailable",
+        extra={"dependency": "redis", "operation": operation, "ip": ip},
+        exc_info=True,
+    )
+
+
+def auth_ratelimit_unavailable(detail_prefix: str, ip: str) -> tuple[str, str]:
+    _log_auth_ratelimit_unavailable("check_login", ip)
+    return f"{detail_prefix}: {_AUTH_RATELIMIT_UNAVAILABLE_TAIL}", str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)
+
 
 _REDIS_SLIDING_WINDOW_SCRIPT = """
 local now = tonumber(ARGV[1])
@@ -235,17 +267,23 @@ class AuthRateLimiter:
         """Record a failed login attempt for *ip*."""
         now = time.time()
         key = f"{self._prefix}{ip}"
-        await self._redis.zadd(key, {f"{now}:{uuid.uuid4().hex}": now})
-        await self._redis.expire(key, self._window_s * 2)
+        try:
+            await self._redis.zadd(key, {f"{now}:{uuid.uuid4().hex}": now})
+            await self._redis.expire(key, self._window_s * 2)
+        except AUTH_RATELIMIT_UNAVAILABLE_ERRORS:
+            _log_auth_ratelimit_unavailable("record_failure", ip, level=logging.WARNING)
 
     async def record_success(self, ip: str) -> None:
         """Reset all failure counters for *ip* on successful login."""
         key = f"{self._prefix}{ip}"
         lockout_key = f"{self._prefix}lockout:{ip}"
-        pipe = self._redis.pipeline(transaction=True)
-        pipe.delete(key)
-        pipe.delete(lockout_key)
-        await pipe.execute()
+        try:
+            pipe = self._redis.pipeline(transaction=True)
+            pipe.delete(key)
+            pipe.delete(lockout_key)
+            await pipe.execute()
+        except AUTH_RATELIMIT_UNAVAILABLE_ERRORS:
+            _log_auth_ratelimit_unavailable("record_success", ip, level=logging.WARNING)
 
     def _compute_backoff(self, count: int) -> int:
         tier = count // max(self._max_attempts, 1)

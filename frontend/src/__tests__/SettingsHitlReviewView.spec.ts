@@ -1,8 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { mount, flushPromises, enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import type { components } from '../lib/api/schema'
+
+// Every test mounts the view, which starts an auto-refresh interval and may
+// leave requests in flight; tear wrappers down so pending work cannot leak
+// into a later spec in the same worker.
+enableAutoUnmount(afterEach)
 
 type ProblemDetail = components['schemas']['ProblemDetail']
 

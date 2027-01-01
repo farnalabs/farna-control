@@ -273,6 +273,24 @@ class TestEvidencePackRoute:
         assert result.valid is True, result.errors
         assert result.chain_ok is True
 
+    async def test_pinned_decisions_over_the_cap_keep_the_newest_and_verify(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Pinned decisions alone exceeding the cap still keep the newest and drop the oldest."""
+        monkeypatch.setattr(route, "_EVIDENCE_PACK_MAX_EVENTS", 1)
+        private_pem, public_pem = generate_keypair()
+        events = _linked_run_events(["hitl.gate_decided", "hitl.gate_decided"])
+
+        pack = await _call_pack(key_pem=private_pem, stream=lambda **_: _stream(*events))
+
+        manifest = pack["manifest"]
+        exported = decode_ndjson(base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]))
+        assert [event["id"] for event in exported] == ["evt-002"]
+        assert manifest["audit_chain"]["event_count"] == 1
+        assert manifest["truncation"]["dropped_end"] == "oldest"
+        assert manifest["truncation"]["dropped_event_count"] == 1
+        assert manifest["truncation"]["retained_event_count"] == 1
+        assert manifest["truncation"]["total_event_count"] == 2
+        assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True
+
     async def test_a_run_under_the_cap_carries_no_truncation_descriptor(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(route, "_EVIDENCE_PACK_MAX_EVENTS", 10)
         private_pem, public_pem = generate_keypair()

@@ -4,9 +4,10 @@ Mock/fake based — no Postgres. Covers the gate-raise coalescing decision:
 
 * runs without a coalesce key (non-webhook triggers) always raise;
 * no open gate for the same (pipeline, gate id, entity key) → raise;
-* unchanged SHA → reuse: the duplicate run is skipped (no supersede UPDATE);
-* changed SHA → supersede: the old gate is system-closed ``rejected``, the
-  parked old run un-parks, and the new run raises fresh;
+* unchanged governance revision (input hash + frozen snapshot governance
+  fingerprint) → reuse: the duplicate run is skipped (no supersede UPDATE);
+* changed governance revision → supersede: the old gate is system-closed
+  ``rejected``, the parked old run un-parks, and the new run raises fresh;
 * a claimer winning the race before the close-out skips the supersede;
 * qa F2: Postgres takes a transaction-scoped advisory lock (per work item)
   before the scan; non-Postgres backends skip it;
@@ -31,7 +32,9 @@ from farna.core.hitl_manager.gate_coalescing import (
     _coalesce_lock_key,
     evaluate_gate_coalescing,
 )
+from farna.core.hitl_manager.revision import revision_for_snapshot
 from farna.db.models.hitl_claim import HitlClaim
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 
 ORG_ID = uuid.UUID("18348064-eca3-4aa7-be96-8f6c9123efd0")
 OTHER_ORG_ID = uuid.UUID("2b6d9f0a-1c3e-4d5b-8a7f-9e0d1c2b3a4c")
@@ -44,6 +47,34 @@ KEY = "github:farnalabs/modulo:pr:42"
 HASH_A = "a" * 64
 HASH_B = "b" * 64
 _SUPERSEDE_REASON_MARKER = "superseded_by_newer_payload"
+
+
+def _snapshot_row(*, version: int = 1, **overrides: Any) -> PipelineSnapshot:
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "organisation_id": ORG_ID,
+        "pipeline_id": PIPELINE_ID,
+        "snapshot_version": version,
+        "graph_json": {"nodes": [{"id": "n1", "agent_prompt": "base"}], "edges": []},
+        "connector_bindings_json": [],
+        "schema_pins_json": [],
+        "prompt_pins_json": [],
+        "model_backend_pins_json": [],
+        "config_json": {},
+        "run_context_defaults": {},
+        "default_autonomy_level": "manual_approval",
+        "max_autonomy_level": "manual_approval",
+    }
+    values.update(overrides)
+    return PipelineSnapshot(**values)
+
+
+_GOVERNANCE_SNAPSHOT_A = _snapshot_row(version=1)
+_GOVERNANCE_SNAPSHOT_B = _snapshot_row(version=2)
+_CHANGED_GOVERNANCE_SNAPSHOT = _snapshot_row(
+    version=3,
+    graph_json={"nodes": [{"id": "n1", "agent_prompt": "changed"}], "edges": []},
+)
 
 
 def _payload(*, key: str | None = KEY) -> dict[str, Any]:
@@ -63,6 +94,7 @@ def _open_claim() -> MagicMock:
     claim.decision = None
     claim.account_id = None
     claim.created_at = datetime.now(UTC)
+    claim.revision = revision_for_snapshot(HASH_A, _GOVERNANCE_SNAPSHOT_A)
     return claim
 
 
@@ -83,27 +115,31 @@ def _update_values(stmt: Any) -> dict[str, Any]:
 class _CoalesceSession:
     """Session double dispatching on the evaluate_gate_coalescing call order.
 
-    1. run row SELECT            → .first() → run_row
-    2. advisory lock (pg ONLY)   → dummy result
-    3. candidate gates SELECT    → .all()   → candidates
-    4. supersede UPDATE (opt.)   → .rowcount
-    5. un-park UPDATE (opt.)     → .rowcount
+    1. run payload SELECT        → .first() → (payload,) or None
+    2. snapshot/hash SELECT      → .first() → (input_hash, snapshot) or None
+    3. advisory lock (pg ONLY)   → dummy result
+    4. candidate gates SELECT    → .all()   → candidates
+    5. supersede UPDATE (opt.)   → .rowcount
+    6. un-park UPDATE (opt.)     → .rowcount
 
     ``dialect`` selects the advisory-lock branch (Postgres only, qa F2).
+    A key-less run stops after statement 1 and never issues statement 2.
     """
 
     def __init__(
         self,
         *,
         run_row: tuple[Any, ...] | None,
-        candidates: list[tuple[MagicMock, str, dict[str, Any] | None]],
+        candidates: list[tuple[Any, ...]],
         supersede_rowcount: int = 1,
         dialect: str = "sqlite",
+        snapshot_row_missing: bool = False,
     ) -> None:
         self._run_row = run_row
         self._candidates = candidates
         self._supersede_rowcount = supersede_rowcount
         self._dialect = dialect
+        self._snapshot_row_missing = snapshot_row_missing
         self.statements: list[Any] = []
         self.params_seen: list[dict[str, Any]] = []
         # FAR-1610: the caller-side transaction-scoped lock bound
@@ -130,13 +166,16 @@ class _CoalesceSession:
         index = len(self.statements)
         result = MagicMock()
         if index == 1:
-            result.first.return_value = self._run_row
+            result.first.return_value = None if self._run_row is None else (self._run_row[0],)
             return result
-        candidates_index = 2
+        if index == 2:
+            result.first.return_value = None if (self._run_row is None or self._snapshot_row_missing) else (self._run_row[1], self._run_row[2])
+            return result
+        candidates_index = 3
         if self._dialect == "postgresql":
-            if index == 2:
+            if index == 3:
                 return result  # the advisory lock
-            candidates_index = 3
+            candidates_index = 4
         if index == candidates_index:
             result.all.return_value = list(self._candidates)
             return result
@@ -144,8 +183,8 @@ class _CoalesceSession:
         return result
 
 
-def _run_row(payload: dict[str, Any] | None, input_hash: str) -> tuple[dict[str, Any] | None, str]:
-    return (payload, input_hash)
+def _run_row(payload: dict[str, Any] | None, input_hash: str, snapshot: PipelineSnapshot | None = _GOVERNANCE_SNAPSHOT_B) -> tuple[dict[str, Any] | None, str, PipelineSnapshot | None]:
+    return (payload, input_hash, snapshot)
 
 
 def _bound_values(stmt: Any) -> set[str]:
@@ -166,43 +205,71 @@ class TestEvaluateGateCoalescing:
         # No candidate scan at all — non-webhook runs are never coalesced.
         assert len(session.statements) == 1
 
+    async def test_no_coalesce_key_skips_snapshot_and_revision_resolution(self) -> None:
+        """FAR-3754: a key-less run returns ``raise`` after reading only
+        ``Run.input_payload`` — it must not join the frozen snapshot or
+        fingerprint the governance revision (pointless work on the hot path)."""
+        session = _CoalesceSession(run_row=_run_row(_payload(key=None), HASH_A), candidates=[])
+        with patch(
+            "farna.core.hitl_manager.gate_coalescing.revision_for_snapshot",
+            side_effect=AssertionError("revision_for_snapshot must not run without a coalesce key"),
+        ):
+            outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+        assert len(session.statements) == 1
+        assert "pipeline_snapshots" not in str(session.statements[0])
+
+    async def test_missing_snapshot_row_raises(self) -> None:
+        """A key-bearing run whose frozen snapshot row is missing still raises
+        fresh (the snapshot join returns nothing)."""
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A),
+            candidates=[(_open_claim(), _payload())],
+            snapshot_row_missing=True,
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+        assert len(session.statements) == 2
+
     async def test_no_open_gate_raises(self) -> None:
         session = _CoalesceSession(run_row=_run_row(_payload(), HASH_A), candidates=[])
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
-        assert len(session.statements) == 2
+        assert len(session.statements) == 3
 
     async def test_same_entity_key_required(self) -> None:
         other_key = "github:farnalabs/modulo:pr:43"
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_A),
-            candidates=[(_open_claim(), HASH_A, _payload(key=other_key))],
+            candidates=[(_open_claim(), _payload(key=other_key))],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
-        assert len(session.statements) == 2
+        assert len(session.statements) == 3
 
     @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
     async def test_same_sha_reuses_open_gate_no_second_gate(self, audit: AsyncMock) -> None:
-        """Same-key same-SHA re-dispatch → no second gate: the existing gate
+        """Same-key same-revision re-dispatch (distinct snapshot rows with
+        identical governance content) → no second gate: the existing gate
         decides, the duplicate run is skipped (executor terminalises it)."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_A),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "reuse"
         # Pure decision + audit — no gate-closing / un-park writes issued.
-        assert len(session.statements) == 2
+        assert len(session.statements) == 3
         audit.assert_awaited_once()
 
     @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
     async def test_condition_result_member_never_affects_the_decision(self, audit: AsyncMock) -> None:
         """FAR-688: the interrupt payload now carries a ``condition_result``
-        member. The coalescing decision keys on ``runs.input_hash`` + the
+        member. The coalescing decision keys on the governance revision
+        (``runs.input_hash`` + frozen snapshot governance fingerprint) and the
         ``_coalesce_key`` extract — a payload carrying ``condition_result``
-        coalesces exactly as it would without it (same hash reuses, changed
-        hash supersedes)."""
+        coalesces exactly as it would without it (unchanged governance reuses,
+        changed governance supersedes)."""
         stamped: dict[str, Any] = {
             "input": "value",
             "_coalesce_key": KEY,
@@ -210,22 +277,22 @@ class TestEvaluateGateCoalescing:
         }
         session_reuse = _CoalesceSession(
             run_row=_run_row(stamped, HASH_A),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome_reuse = await evaluate_gate_coalescing(session_reuse, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome_reuse == "reuse"
         # Pure decision — no supersede writes issued either way.
-        assert len(session_reuse.statements) == 2
+        assert len(session_reuse.statements) == 3
 
         session_supersede = _CoalesceSession(
             run_row=_run_row(stamped, HASH_B),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome_supersede = await evaluate_gate_coalescing(session_supersede, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome_supersede == "raise"
         # The old gate was superseded (close-out + un-park) exactly as with a
         # condition_result-free payload.
-        assert len(session_supersede.statements) == 4
+        assert len(session_supersede.statements) == 5
         # One gate-coalesced audit on the reuse, then (on the supersede) the
         # run-scoped evidence PLUS the gate-level superseded audit.
         assert audit.await_count == 3
@@ -236,23 +303,23 @@ class TestEvaluateGateCoalescing:
 
     @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
     async def test_changed_sha_supersedes_old_gate_and_raises_fresh(self, audit: AsyncMock) -> None:
-        """Changed SHA → old gate auto-rejected + parked old run un-parked,
-        new run raises fresh."""
+        """Changed input hash → old gate auto-rejected + parked old run
+        un-parked, new run raises fresh."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
-        assert len(session.statements) == 4
-        # Statement 3 = the old gate's system-committed rejection (stamped
+        assert len(session.statements) == 5
+        # Statement 4 = the old gate's system-committed rejection (stamped
         # with the gate id + supersede reason, per the FAR-541 shape).
-        close_values = _bound_values(session.statements[2])
+        close_values = _bound_values(session.statements[3])
         assert "rejected" in close_values
         assert any(GATE in v for v in close_values)
         assert any(_SUPERSEDE_REASON_MARKER in v for v in close_values)
-        # Statement 4 = the parked old run un-parks (hitl_parked → awaiting_human).
-        unpark_values = _bound_values(session.statements[3])
+        # Statement 5 = the parked old run un-parks (hitl_parked → awaiting_human).
+        unpark_values = _bound_values(session.statements[4])
         assert "hitl_parked" in unpark_values
         assert "awaiting_human" in unpark_values
         assert str(OLD_RUN_ID) in unpark_values
@@ -276,7 +343,7 @@ class TestEvaluateGateCoalescing:
         old_claim.revision = "sha-abc"
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(old_claim, HASH_A, _payload())],
+            candidates=[(old_claim, _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
@@ -306,7 +373,7 @@ class TestEvaluateGateCoalescing:
         audit.side_effect = RuntimeError("evidence append down")
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         with pytest.raises(RuntimeError, match="evidence append down"):
             await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
@@ -320,13 +387,13 @@ class TestEvaluateGateCoalescing:
         supersede (no decide, no un-park) and the new run still raises."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
             supersede_rowcount=0,
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
         # Only the guarded close-out attempt ran; the un-park never fired.
-        assert len(session.statements) == 3
+        assert len(session.statements) == 4
         audit.assert_not_awaited()
 
     @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
@@ -339,7 +406,7 @@ class TestEvaluateGateCoalescing:
         """
         session = _CoalesceSession(run_row=_run_row(_payload(), HASH_A), candidates=[])
         await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
-        sql = str(session.statements[1])
+        sql = str(session.statements[2])
         assert "hitl_claims" in sql
         assert "runs" in sql
         assert "decision IS NULL" in sql
@@ -356,12 +423,12 @@ class TestCandidateScanIsolation:
         terminal run's orphaned open gate is never a reuse candidate."""
         session = _CoalesceSession(run_row=_run_row(_payload(), HASH_A), candidates=[])
         await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
-        sql = str(session.statements[1])
+        sql = str(session.statements[2])
         assert "status IN" in sql
         # The status literals ride as a bound (POSTCOMPILE) list — assert on
         # the compiled params, not the rendered SQL text.
         compiled_params: set[str] = set()
-        for value in session.statements[1].compile().params.values():
+        for value in session.statements[2].compile().params.values():
             if isinstance(value, (list, tuple, set, frozenset)):
                 compiled_params.update(str(item) for item in value)
             else:
@@ -376,7 +443,7 @@ class TestCandidateScanIsolation:
         in depth, not the only guard)."""
         session = _CoalesceSession(run_row=_run_row(_payload(), HASH_A), candidates=[])
         await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
-        params = session.statements[1].compile().params
+        params = session.statements[2].compile().params
         param_values = {str(v) for v in params.values()}
         assert str(ORG_ID) in param_values
         assert str(PIPELINE_ID) in param_values
@@ -389,7 +456,7 @@ class TestCandidateScanIsolation:
         ``raise`` (the new run raises its own gate)."""
         session_a = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_A),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome_a = await evaluate_gate_coalescing(session_a, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome_a == "reuse"
@@ -397,7 +464,7 @@ class TestCandidateScanIsolation:
         session_b = _CoalesceSession(run_row=_run_row(_payload(), HASH_B), candidates=[])
         outcome_b = await evaluate_gate_coalescing(session_b, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=OTHER_ORG_ID)
         assert outcome_b == "raise"
-        params_b = session_b.statements[1].compile().params
+        params_b = session_b.statements[2].compile().params
         param_values_b = {str(v) for v in params_b.values()}
         assert str(OTHER_ORG_ID) in param_values_b
         assert str(ORG_ID) not in param_values_b
@@ -414,11 +481,11 @@ class TestAdvisoryLockSerialisation:
             dialect="postgresql",
         )
         await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
-        lock_stmt = str(session.statements[1])
+        lock_stmt = str(session.statements[2])
         assert "pg_advisory_xact_lock" in lock_stmt
         assert "hashtext" in lock_stmt
         # The lock key names the work item (org:pipeline:gate:entity key).
-        assert session.params_seen[1] == {"key": _coalesce_lock_key(ORG_ID, PIPELINE_ID, GATE, KEY)}
+        assert session.params_seen[2] == {"key": _coalesce_lock_key(ORG_ID, PIPELINE_ID, GATE, KEY)}
         # The lock is issued BEFORE the candidate scan.
         assert "hitl_claims" not in lock_stmt
 
@@ -446,10 +513,10 @@ class TestServerSideKeyFilter:
     async def test_postgres_filters_key_server_side_and_skips_payload_haul(self) -> None:
         session = _CoalesceSession(run_row=_run_row(_payload(), HASH_A), candidates=[], dialect="postgresql")
         await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
-        sql = str(session.statements[2])
+        sql = str(session.statements[3])
         assert "jsonb_extract_path_text" in sql
         # input_payload appears ONLY in the server-side filter — the SELECT
-        # hauls (claim, input_hash) pairs, never payloads.
+        # hauls claims, never payloads.
         assert sql.count("input_payload") == 1
 
     async def test_non_postgres_hauls_payloads_for_client_side_match(self) -> None:
@@ -457,7 +524,7 @@ class TestServerSideKeyFilter:
         the SELECT and the key match happens client-side."""
         session = _CoalesceSession(run_row=_run_row(_payload(), HASH_A), candidates=[])
         await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
-        sql = str(session.statements[1])
+        sql = str(session.statements[2])
         assert "jsonb_extract_path_text" not in sql
         assert "input_payload" in sql
 
@@ -510,12 +577,12 @@ class TestClaimedGateCoalescing:
         NOT raise a second gate — the held gate decides (reuse)."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_A),
-            candidates=[(_claimed_claim(), HASH_A, _payload())],
+            candidates=[(_claimed_claim(), _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "reuse"
         # Pure decision + audit — no supersede write.
-        assert len(session.statements) == 2
+        assert len(session.statements) == 3
         audit.assert_awaited_once()
         assert audit.await_args.kwargs["event_type"] == "hitl.gate_coalesced"
 
@@ -526,13 +593,13 @@ class TestClaimedGateCoalescing:
         parked run un-parked, and the new run raises fresh."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_claimed_claim(), HASH_A, _payload())],
+            candidates=[(_claimed_claim(), _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
-        # run read, scan, supersede UPDATE, un-park.
-        assert len(session.statements) == 4
-        close_values = _update_values(session.statements[2])
+        # payload read, snapshot/hash read, scan, supersede UPDATE, un-park.
+        assert len(session.statements) == 5
+        close_values = _update_values(session.statements[3])
         assert close_values["decision"] == "rejected"
         # The claim is released: claimant + token cleared, claimed_at reset.
         assert close_values["account_id"] is None
@@ -540,9 +607,9 @@ class TestClaimedGateCoalescing:
         assert close_values["claimed_at"] is None
         assert _SUPERSEDE_REASON_MARKER in str(close_values["decision_payload"])
         # The guarded close-out pins the claimant we are releasing.
-        assert "account_id = " in str(session.statements[2])
-        # Statement 4 = the parked old run un-parks.
-        unpark_values = _bound_values(session.statements[3])
+        assert "account_id = " in str(session.statements[3])
+        # Statement 5 = the parked old run un-parks.
+        unpark_values = _bound_values(session.statements[4])
         assert "hitl_parked" in unpark_values
         assert "awaiting_human" in unpark_values
         assert str(OLD_RUN_ID) in unpark_values
@@ -559,11 +626,102 @@ class TestClaimedGateCoalescing:
         skips the supersede — the live decision is never clobbered."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_claimed_claim(), HASH_A, _payload())],
+            candidates=[(_claimed_claim(), _payload())],
             supersede_rowcount=0,
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
         # Only the guarded close-out attempt ran; the un-park never fired.
-        assert len(session.statements) == 3
+        assert len(session.statements) == 4
         audit.assert_not_awaited()
+
+
+class TestCrossSnapshotRevisionBinding:
+    """FAR-3694: the coalescing revision binds the run's frozen governance
+    content, not the snapshot row identity.
+
+    Two distinct snapshot rows (different ids and versions) with identical
+    governance content must reuse the open gate; a governance change must NOT
+    reuse it; a missing/NULL revision never compares equal.
+    """
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_distinct_snapshot_rows_with_identical_governance_reuse_the_open_gate(self, audit: AsyncMock) -> None:
+        old_claim = _open_claim()
+        assert old_claim.revision == revision_for_snapshot(HASH_A, _GOVERNANCE_SNAPSHOT_A)
+        assert _GOVERNANCE_SNAPSHOT_A.id != _GOVERNANCE_SNAPSHOT_B.id
+        assert _GOVERNANCE_SNAPSHOT_A.snapshot_version != _GOVERNANCE_SNAPSHOT_B.snapshot_version
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A, _GOVERNANCE_SNAPSHOT_B),
+            candidates=[(old_claim, _payload())],
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "reuse"
+        assert len(session.statements) == 3
+        audit.assert_awaited_once()
+        assert audit.await_args.kwargs["event_type"] == "hitl.gate_coalesced"
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_changed_governance_content_does_not_reuse(self, audit: AsyncMock) -> None:
+        old_claim = _open_claim()
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A, _CHANGED_GOVERNANCE_SNAPSHOT),
+            candidates=[(old_claim, _payload())],
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+        assert len(session.statements) == 5
+        assert audit.await_args_list[0].kwargs["event_type"] == "hitl.gate_decided"
+        assert audit.await_args_list[-1].kwargs["event_type"] == "hitl.gate_superseded"
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_claim_without_bound_revision_never_reuses(self, audit: AsyncMock) -> None:
+        old_claim = _open_claim()
+        old_claim.revision = None
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A, _GOVERNANCE_SNAPSHOT_B),
+            candidates=[(old_claim, _payload())],
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+        assert len(session.statements) == 5
+        assert audit.await_args_list[-1].kwargs["event_type"] == "hitl.gate_superseded"
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_missing_snapshot_never_reuses(self, audit: AsyncMock) -> None:
+        old_claim = _open_claim()
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A, None),
+            candidates=[(old_claim, _payload())],
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+        assert len(session.statements) == 5
+        assert audit.await_args_list[-1].kwargs["event_type"] == "hitl.gate_superseded"
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_postgres_candidate_scan_reuses_for_identical_governance(self, audit: AsyncMock) -> None:
+        old_claim = _open_claim()
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A, _GOVERNANCE_SNAPSHOT_B),
+            candidates=[(old_claim,)],
+            dialect="postgresql",
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "reuse"
+        assert len(session.statements) == 4
+        audit.assert_awaited_once()
+        assert audit.await_args.kwargs["event_type"] == "hitl.gate_coalesced"
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_postgres_candidate_scan_supersedes_on_governance_change(self, audit: AsyncMock) -> None:
+        old_claim = _open_claim()
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A, _CHANGED_GOVERNANCE_SNAPSHOT),
+            candidates=[(old_claim,)],
+            dialect="postgresql",
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+        assert len(session.statements) == 6
+        assert audit.await_args_list[-1].kwargs["event_type"] == "hitl.gate_superseded"

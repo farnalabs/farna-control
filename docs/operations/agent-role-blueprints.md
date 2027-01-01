@@ -1,6 +1,6 @@
 # Agent Role Blueprints and Specialization
 
-Abstract role blueprints are non-executable harness agents that hold the shared role rules for a family of concrete agents. A concrete agent version extends exactly one published parent version and adds only the small amount of stack-specific content that is genuinely useful; the built-in role blueprints are the non-executable base versions for the shipped role families.
+Abstract role blueprints are non-executable harness agents that hold the shared role rules for a family of concrete agents. A concrete agent version extends exactly one published parent version and adds only the small amount of role or stack content that is genuinely useful; the built-in role blueprints are the non-executable base versions for the shipped role families. The default starter roles are three stack-independent executable agents (`implementer`, `reviewer` and `fixer`) that extend those bases; stack specializations are optional presets layered on the same bases.
 
 The three built-in blueprints live in the built-in library catalogue (`backend/src/farna/core/library_service/_seed_data.py`). A bare `agent` primitive is not installable as a library item: the library item installer accepts only collections, pipeline templates and legacy workflows. Built-in blueprints reach an organisation through a versioned agent-entry path that does not bind them to a pipeline node: an agent entry in a workflow bundle that no graph node references, or a non-executable agent pin in a library collection that also carries graph-producing pins (a collection pinning only the blueprint assembles no graph node; preflight and the library-item installer refuse it as an empty pipeline). Template companion-agent materialisation can create the non-executable agent, but a template node that binds it is then rejected by graph save and the transaction rolls back. Those paths preserve `is_executable: false`, and for a versioned entry materialise the non-executable agent with its published version:
 
@@ -28,7 +28,7 @@ The shipped role definitions follow a minimum sufficient harness rule: include o
 - **Short role contract.** Each base role snippet is a small number of role-defining bullets. Shared delivery rules stay in the shared snippets instead of being repeated per role.
 - **Small opinionated stack presets.** A stack specialization carries a small preset whose assumptions are explicitly labelled and that a customer can override for their repository. The preset is discover-first: it tells the agent to inspect the project configuration and CI workflows for the actual commands and conventions before falling back to common defaults. It never states one company's stack choices as universal facts.
 - **No generic always-on lenses.** Generic baseline-model checks are not attached as unconditional guidance. Only non-obvious or role-defining checks remain, and where they only matter for some paths they use scoped guidance (`load: scoped`) so the harness reads them only when the work touches those paths.
-- **Skill files only for real procedures.** A skill file is kept only when it carries a genuine multi-step procedure. One-line pseudo-skills that repeat the prompt or snippet are removed. The six shipped stack specializations attach no skill files.
+- **Skill files only for real procedures.** A skill file is kept only when it carries a genuine multi-step procedure. One-line pseudo-skills that repeat the prompt or snippet are removed. The three generic default roles and the six shipped stack specializations attach no skill files.
 
 ### Reviewer blocking standard
 
@@ -52,9 +52,23 @@ The trimmed catalogue deliberately removes:
 
 One non-obvious migration check survives as scoped guidance loaded only when the work touches migration paths.
 
+## Generic default roles
+
+Three executable generic default roles ship in the built-in catalogue: `implementer` (Implementer), `reviewer` (Reviewer) and `fixer` (Fixer). Each is `kind: harness`, `is_executable: true`, `agent_version: 1`, `agent_version_status: published`, and extends the matching published base version (`implementer-base`, `reviewer-base`, `fixer-base` at `v1`) through the portable `extends: {agent: <base-slug>, version: 1}` reference. They are stack-independent and contain no stack preset, skill file or stack-specific snippet; they do not assume a language, framework or company convention.
+
+Each generic role adds only its identity prompt, the harness launch `agent_commands` (`opencode run --model {{ model }}`) and one shared discover-first guidance snippet (`generic-check-discovery-guidance`) that tells the agent to inspect the repository's own configuration, package scripts, CI workflows and documentation for its real test, lint, type-check and format commands and conventions before running or recommending one. The base role contract, work contract, evidence, scope, safety guidance and verdict contract are inherited through composition and never copied into the child. Each child sets its own `permissions_json` matching the inherited posture or narrowing it (the generic reviewer narrows MCP to deny); it cannot widen an inherited permission.
+
+| Slug | Name | Extends | Permissions |
+|---|---|---|---|
+| `implementer` | Implementer | `implementer-base` v1 | read, edit and write allowed; shell and MCP ask; network and task denied |
+| `reviewer` | Reviewer | `reviewer-base` v1 | read allowed; edit and write denied; shell ask; MCP, network and task denied (keeps the inherited verdict contract) |
+| `fixer` | Fixer | `fixer-base` v1 | read, edit and write allowed; shell and MCP ask; network and task denied |
+
+Their built-in tags identify them as `agent`, `harness`, `generic`, `starter`, `default` and the role name. The descriptions state that each is a generic default role and stack-independent, and that stack specializations are optional presets.
+
 ## Built-in stack specializations
 
-Six executable harness specializations ship in the same built-in catalogue. Each extends exactly one published base version (`v1`) through the portable `extends: {agent: <base-slug>, version: 1}` reference in its seed content, and materialisation resolves that reference to `parent_version_id` when the base version already exists in the organisation. The child sets its own identity prompt, its small stack preset and any scoped guidance, the harness launch `agent_commands` (`opencode run --model {{ model }}`) and permission refinements. Stack check commands are never placed in `agent_commands`, because `agent_commands` is the command the sandbox runs to launch the harness; the preset tells the agent to discover the repository's real commands. The child does not copy the base role prompt, work contract or role guidance, which are inherited through composition.
+The stack specializations are optional presets that ship in the same built-in catalogue alongside the generic default roles. Six executable harness specializations ship. Each extends exactly one published base version (`v1`) through the portable `extends: {agent: <base-slug>, version: 1}` reference in its seed content, and materialisation resolves that reference to `parent_version_id` when the base version already exists in the organisation. The child sets its own identity prompt, its small stack preset and any scoped guidance, the harness launch `agent_commands` (`opencode run --model {{ model }}`) and permission refinements. Stack check commands are never placed in `agent_commands`, because `agent_commands` is the command the sandbox runs to launch the harness; the preset tells the agent to discover the repository's real commands. The child does not copy the base role prompt, work contract or role guidance, which are inherited through composition.
 
 | Slug | Name | Extends | Stack additions |
 |---|---|---|---|

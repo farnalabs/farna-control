@@ -41,6 +41,7 @@ def _run_row(**overrides: object) -> Run:
         status="pending",
         trigger_type="manual",
         run_number=7,
+        queue_priority=5,
         langgraph_thread_id="thread-far1862",
         created_at=_NOW,
         dispatcher="saq",
@@ -91,6 +92,7 @@ class TestRestListSurface:
         run.pipeline_id = uuid.uuid4()
         run.pipeline = None
         run.run_number = 1
+        run.queue_priority = 5
         item = _build_list_item(run, _ctx())
         assert item["dispatcher"] is None
         assert item["dispatched_at"] is None

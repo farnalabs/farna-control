@@ -288,6 +288,8 @@ class TestTeamScopeWiring:
             # for completeness; enforced by DB RLS alone (migration 0341), never
             # route-wired.
             "system_maps",
+            # FAR-3678: workspaces carry the ADR 038 visibility pair (ADR 077 §1).
+            "workspaces",
         }
         actual = set(TEAM_SCOPED_RESOLVERS)
         assert actual == expected, f"TEAM_SCOPED_RESOLVERS mismatch:\n  unexpected: {actual - expected}\n  missing: {expected - actual}"
@@ -501,6 +503,8 @@ _EXPECTED_OWNER_MEMBERSHIP_CALL_SITES: frozenset[str] = frozenset(
         "library.install_collection_batch_endpoint",
         "mcp_tools_pipelines._apply_owner_team_pipeline",
         "mcp_tools_pipelines._apply_owner_team_simple",
+        "workspaces.create_workspace_endpoint",
+        "workspaces.update_workspace_endpoint",
     }
 )
 

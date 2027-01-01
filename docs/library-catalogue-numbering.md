@@ -14,8 +14,10 @@ Ticket onboarding starter entries registered from
 `backend/src/farna/core/library_service/onboarding_deliver_ticket.py` through
 `backend/src/farna/core/library_service/__init__.py`) is:
 
-- **15 `library_collection` entries** (the Collections tab);
-- **75 built-in primitives in total** across every primitive type.
+- **14 `library_collection` entries** (the Collections tab);
+- **76 built-in primitives in total** across every primitive type, including
+  the three stack-independent generic default roles (`implementer`,
+  `reviewer`, `fixer`).
 
 Simplest Workflow is a `workflow` primitive, not a collection. It is the
 tutorial, the one-credential on-ramp, and it is never counted as a catalogue

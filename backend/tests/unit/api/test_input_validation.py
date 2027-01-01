@@ -94,6 +94,7 @@ def test_pipeline_create_valid_minimal(client: TestClient) -> None:
     pipeline.owner_team_id = None
     pipeline.folder_id = None
     pipeline.max_concurrent_runs = 5
+    pipeline.queue_priority = 5
     pipeline.lock_wait_timeout_seconds = 300
     pipeline.node_timeout_seconds = 300
     pipeline.run_context_defaults = {}
@@ -111,7 +112,7 @@ def test_pipeline_create_valid_minimal(client: TestClient) -> None:
         patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
         patch("farna.api.routes.pipelines.set_rls_org"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Test"})
+        resp = client.post("/api/v1/pipelines", json={"name": "Test", "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"})
     assert resp.status_code == 201
 
 

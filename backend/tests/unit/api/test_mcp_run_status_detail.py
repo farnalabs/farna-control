@@ -19,10 +19,14 @@ reads are patched at the MCP module boundary.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from farna.api.mcp_server import (
     _MCP_INPUT_PAYLOAD_MAX_DEPTH,
@@ -32,10 +36,13 @@ from farna.api.mcp_server import (
     _load_run_for_status,
     _run_status_detail,
 )
+from farna.api.mcp_tools.runs import _load_trace_ref_contracts
 from farna.core.pipeline_engine.hitl_context import TRUNCATION_MARKER
 from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
+from farna.core.trace_refs import trace_ref_contract
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.run import Run
+from farna.db.models.run_trace_ref import RunTraceRef
 from tests.unit.mcp.helpers import ORG_ID, AuthContext, make_session_context
 
 _RUN_ID = uuid.UUID("00000000-0000-0000-0000-000000000009")
@@ -85,6 +92,7 @@ def _run_row(**overrides: Any) -> Run:
         status="failed",
         trigger_type="manual",
         run_number=7,
+        queue_priority=5,
         created_at=_NOW,
         input_payload={
             "prompt": f"rebuild the docs — token {_RAW_SECRET_IN_PROMPT}",
@@ -282,16 +290,59 @@ class TestRunStatusDetailPayloadBounds:
 
 class TestGetRunStatusImplParity(_McpCtx):
     @staticmethod
-    async def _call(run: Run, blobs: RunBlobs | None, *, detail: bool) -> dict[str, Any]:
+    async def _call(
+        run: Run,
+        blobs: RunBlobs | None,
+        *,
+        detail: bool,
+        trace_refs: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         session = AsyncMock()
+        resolved_trace_refs = [] if trace_refs is None else trace_refs
         with (
             patch("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True)),
             patch("farna.api.mcp_server._session", return_value=make_session_context(session)),
             patch("farna.api.mcp_server._load_run_for_status", AsyncMock(return_value=run)),
             patch("farna.api.mcp_server.read_run_blobs", AsyncMock(return_value=blobs)),
+            patch("farna.api.mcp_tools.runs._load_trace_ref_contracts", AsyncMock(return_value=resolved_trace_refs)),
             patch("farna.api.mcp_tools.runs._load_governance_posture", AsyncMock(return_value=None)),
         ):
             return await _get_run_status_impl(str(run.id), detail)
+
+    async def test_detail_true_carries_trace_refs_from_the_shared_contract(self) -> None:
+        from farna.api.routes.runs import TraceRefResponse
+
+        row = RunTraceRef(
+            id=uuid.uuid4(),
+            organisation_id=ORG_ID,
+            run_id=_RUN_ID,
+            node_id="node-a",
+            attempt=1,
+            provider="langfuse",
+            host="https://cloud.langfuse.com",
+            project_id="proj-1",
+            run_tag=f"farna:run_id={_RUN_ID}",
+            node_tag="farna:node_id=node-a",
+            attempt_tag="farna:attempt=1",
+            session_id="ses_abc123",
+            link="https://cloud.langfuse.com/project/proj-1/sessions/ses_abc123",
+            link_kind="session",
+            status="session_seen",
+            provenance={"trace": "reported", "session_id": "observed", "tags": "derived"},
+            confirmed_at=None,
+        )
+        contract = trace_ref_contract(row)
+
+        result = await self._call(_run_row(), _blobs(markers=None), detail=True, trace_refs=[contract])
+
+        assert result["trace_refs"] == [contract]
+        rest_model = TraceRefResponse(**contract)
+        assert rest_model.model_dump(mode="json") == contract
+
+    async def test_detail_false_omits_trace_refs(self) -> None:
+        result = await self._call(_run_row(), _blobs(markers=None), detail=False)
+
+        assert "trace_refs" not in result
 
     async def test_detail_true_carries_masked_input_payload(self) -> None:
         result = await self._call(_run_row(), _blobs(markers=None), detail=True)
@@ -351,3 +402,46 @@ class TestGetRunStatusImplParity(_McpCtx):
         assert loaded is None
         mock_get_run.assert_awaited_once()
         assert mock_get_run.await_args.kwargs["organisation_id"] == ORG_ID
+
+
+class TestMcpTraceRefLoader:
+    async def test_load_trace_ref_contracts_serialises_rows(self) -> None:
+        row = SimpleNamespace(
+            provider="langfuse",
+            node_id="node-a",
+            attempt=1,
+            host="https://cloud.langfuse.com",
+            project_id="proj-1",
+            run_tag="farna:run_id=r",
+            node_tag="farna:node_id=node-a",
+            attempt_tag="farna:attempt=1",
+            session_id="ses_abc123",
+            link="https://cloud.langfuse.com/project/proj-1/sessions/ses_abc123",
+            link_kind="session",
+            status="session_seen",
+            provenance={"trace": "reported"},
+            confirmed_at=None,
+        )
+        with patch("farna.api.mcp_tools.runs.load_trace_refs", AsyncMock(return_value=[row])):
+            loaded = await _load_trace_ref_contracts(AsyncMock(), run_id=_RUN_ID, organisation_id=ORG_ID)
+
+        assert loaded == [trace_ref_contract(row)]  # type: ignore[arg-type]
+
+    async def test_load_trace_ref_contracts_propagates_cancellation(self) -> None:
+        with patch("farna.api.mcp_tools.runs.load_trace_refs", AsyncMock(side_effect=asyncio.CancelledError)), pytest.raises(asyncio.CancelledError):
+            await _load_trace_ref_contracts(AsyncMock(), run_id=_RUN_ID, organisation_id=ORG_ID)
+
+    async def test_load_trace_ref_contracts_propagates_programming_error(self) -> None:
+        from sqlalchemy.exc import ProgrammingError
+
+        with (
+            patch("farna.api.mcp_tools.runs.load_trace_refs", AsyncMock(side_effect=ProgrammingError("stmt", {}, Exception("missing column")))),
+            pytest.raises(ProgrammingError),
+        ):
+            await _load_trace_ref_contracts(AsyncMock(), run_id=_RUN_ID, organisation_id=ORG_ID)
+
+    async def test_load_trace_ref_contracts_returns_none_on_error(self) -> None:
+        with patch("farna.api.mcp_tools.runs.load_trace_refs", AsyncMock(side_effect=RuntimeError("boom"))):
+            loaded = await _load_trace_ref_contracts(AsyncMock(), run_id=_RUN_ID, organisation_id=ORG_ID)
+
+        assert loaded is None

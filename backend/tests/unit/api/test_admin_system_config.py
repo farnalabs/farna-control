@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.exc import IntegrityError, ProgrammingError
+from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from farna.api.dependencies import get_db_session, get_plan_context
 from farna.auth.dependencies import get_current_user
@@ -160,6 +160,18 @@ class TestAdminListConfig:
         resp = await client_sys_admin.get("/api/v1/system-admin/config")
         assert resp.status_code == 501
 
+    @pytest.mark.anyio
+    async def test_list_config_sqlalchemy_error_returns_503(self, client_sys_admin, mock_session):
+        mock_session.execute.side_effect = SQLAlchemyError("database unavailable")
+        resp = await client_sys_admin.get("/api/v1/system-admin/config")
+        assert resp.status_code == 503
+
+    @pytest.mark.anyio
+    async def test_list_config_unexpected_error_returns_500(self, client_sys_admin, mock_session):
+        mock_session.execute.side_effect = RuntimeError("unexpected")
+        resp = await client_sys_admin.get("/api/v1/system-admin/config")
+        assert resp.status_code == 500
+
 
 class TestAdminSetConfig:
     @pytest.mark.anyio
@@ -225,6 +237,24 @@ class TestAdminSetConfig:
         )
         assert resp.status_code == 501
 
+    @pytest.mark.anyio
+    async def test_set_config_sqlalchemy_error_returns_503(self, client_sys_admin, mock_session):
+        mock_session.execute.side_effect = SQLAlchemyError("database unavailable")
+        resp = await client_sys_admin.put(
+            "/api/v1/system-admin/config/my_key",
+            json={"value": "my_value"},
+        )
+        assert resp.status_code == 503
+
+    @pytest.mark.anyio
+    async def test_set_config_unexpected_error_returns_500(self, client_sys_admin, mock_session):
+        mock_session.execute.side_effect = RuntimeError("unexpected")
+        resp = await client_sys_admin.put(
+            "/api/v1/system-admin/config/my_key",
+            json={"value": "my_value"},
+        )
+        assert resp.status_code == 500
+
 
 class TestAdminDeleteConfig:
     @pytest.mark.anyio
@@ -252,6 +282,18 @@ class TestAdminDeleteConfig:
         mock_session.execute.side_effect = ProgrammingError("", "", "")
         resp = await client_sys_admin.delete("/api/v1/system-admin/config/some_key")
         assert resp.status_code == 501
+
+    @pytest.mark.anyio
+    async def test_delete_config_sqlalchemy_error_returns_503(self, client_sys_admin, mock_session):
+        mock_session.execute.side_effect = SQLAlchemyError("database unavailable")
+        resp = await client_sys_admin.delete("/api/v1/system-admin/config/some_key")
+        assert resp.status_code == 503
+
+    @pytest.mark.anyio
+    async def test_delete_config_unexpected_error_returns_500(self, client_sys_admin, mock_session):
+        mock_session.execute.side_effect = RuntimeError("unexpected")
+        resp = await client_sys_admin.delete("/api/v1/system-admin/config/some_key")
+        assert resp.status_code == 500
 
 
 class TestAuditWrapperNeverGatesAccess:

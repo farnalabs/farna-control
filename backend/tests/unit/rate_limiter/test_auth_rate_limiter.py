@@ -9,21 +9,37 @@ Covers:
 """
 
 import asyncio
+import json
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from tests.unit.rate_limiter.helpers import make_auth_limiter, make_mock_request, make_settings
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+from tests.unit.rate_limiter.helpers import make_auth_limiter, make_mock_request, make_redis_client, make_settings
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.middleware.rate_limiter import (
     RATELIMIT_BYPASS_HEADER,
     AuthRateLimitMiddleware,
     get_auth_rate_limiter,
     shutdown_rate_limiters,
 )
+from farna.api.models.problem import ProblemDetail, ProblemException, ProblemType
+from farna.api.routes.auth import _check_invite_validate_rate_limit
+from farna.api.routes.setup import _check_rate_limit as _check_setup_rate_limit
+from farna.core import health as health_module
+from farna.core.health import CheckResult, evaluate_readiness
+from farna.core.rate_limiter import AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
 from farna.settings import Settings
+
+
+def _problem_type(problem_type: ProblemType) -> str:
+    return ProblemDetail.from_type(problem_type=problem_type, detail="probe").type
 
 
 def _make_app(
@@ -443,6 +459,197 @@ class TestAuthRateLimiterCore:
         assert limiter._compute_backoff(0) == 30
         assert limiter._compute_backoff(1) == 60
         assert limiter._compute_backoff(10) == 3600
+
+
+_UNAVAILABLE_TAIL = "the Redis rate-limit store is unreachable. Please try again."
+_TRANSPORT_ERRORS = [RedisConnectionError, RedisTimeoutError, OSError]
+_HEALTH_OK_CHECKS = (
+    "_check_database",
+    "_check_checkpointer",
+    "_check_migrations",
+    "_check_db_hygiene",
+    "_check_saq_workers",
+    "_check_system_crons",
+    "_check_dispatcher_reconcile",
+    "_check_stale_run_recovery",
+    "_check_slot_reconciliation",
+    "_check_hitl_park_sweep",
+    "_check_runner_workspace_reconcile",
+    "_check_runner_marker_sweep",
+    "_check_runner_health_probe",
+    "_check_decision_record_reconcile",
+    "_check_legacy_agent_return_sweep",
+    "_check_schema_alignment",
+)
+
+
+def _assert_unavailable_record(
+    caplog: pytest.LogCaptureFixture,
+    *,
+    operation: str,
+    level: int,
+    ip: str = "203.0.113.5",
+) -> None:
+    unavailable = [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
+    assert len(unavailable) == 1
+    record = unavailable[0]
+    assert record.dependency == "redis"
+    assert record.operation == operation
+    assert record.ip == ip
+    assert record.levelno == level
+    assert record.exc_info is not None
+
+
+class TestAuthRateLimitRedisUnavailable:
+    @pytest.mark.parametrize("error_type", _TRANSPORT_ERRORS)
+    async def test_check_login_transport_error_is_not_swallowed(self, auth_redis, error_type):
+        auth_redis.ttl = AsyncMock(side_effect=error_type("Error 111. Connection refused."))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with pytest.raises(error_type):
+            await limiter.check_login("203.0.113.5")
+
+    def test_auth_ratelimit_unavailable_returns_shared_detail_and_retry_after(self, caplog):
+        from farna.core.rate_limiter import auth_ratelimit_unavailable
+
+        with caplog.at_level(logging.INFO, logger="farna.core.rate_limiter"):
+            detail, retry_after = auth_ratelimit_unavailable("Setup is temporarily unavailable", "203.0.113.5")
+        assert AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER == 15
+        assert detail == f"Setup is temporarily unavailable: {_UNAVAILABLE_TAIL}"
+        assert retry_after == "15"
+
+    @pytest.mark.parametrize("error_type", _TRANSPORT_ERRORS)
+    async def test_middleware_gate_transport_error_returns_503(self, auth_redis, error_type, caplog):
+        auth_redis.ttl = AsyncMock(side_effect=error_type("Error 111. Connection refused."))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        mw = AuthRateLimitMiddleware(
+            app=FastAPI(),
+            settings=make_settings(auth_rate_limit_enabled=True),
+            rate_limiter=limiter,
+        )
+        request = make_mock_request(
+            path="/api/v1/auth/login",
+            headers={},
+            client=MagicMock(host="203.0.113.5"),
+        )
+        call_next = AsyncMock()
+        with caplog.at_level(logging.INFO, logger="farna.api.middleware.rate_limiter"):
+            response = await mw.dispatch(request, call_next)
+        call_next.assert_not_awaited()
+        assert response.status_code == 503
+        assert response.headers[RETRY_AFTER_HEADER] == "15"
+        body = json.loads(response.body)
+        assert body["type"] == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
+        assert body["detail"] == f"Authentication is temporarily unavailable: {_UNAVAILABLE_TAIL}"
+        _assert_unavailable_record(caplog, operation="check_login", level=logging.ERROR)
+
+    @pytest.mark.parametrize("error_type", _TRANSPORT_ERRORS)
+    async def test_invite_validate_gate_transport_error_returns_503(self, auth_redis, error_type, caplog):
+        auth_redis.ttl = AsyncMock(side_effect=error_type("Error 111. Connection refused."))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with (
+            caplog.at_level(logging.INFO, logger="farna.api.routes.auth"),
+            pytest.raises(ProblemException) as excinfo,
+        ):
+            await _check_invite_validate_rate_limit(limiter, "203.0.113.5")
+        assert excinfo.value.status_code == 503
+        assert excinfo.value.problem.type == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
+        assert excinfo.value.problem.detail == f"Invitation check is temporarily unavailable: {_UNAVAILABLE_TAIL}"
+        assert excinfo.value.headers[RETRY_AFTER_HEADER] == "15"
+        _assert_unavailable_record(caplog, operation="check_login", level=logging.ERROR)
+
+    @pytest.mark.parametrize("error_type", _TRANSPORT_ERRORS)
+    async def test_setup_gate_transport_error_returns_503(self, auth_redis, error_type, caplog):
+        auth_redis.ttl = AsyncMock(side_effect=error_type("Error 111. Connection refused."))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with (
+            caplog.at_level(logging.INFO, logger="farna.api.routes.setup"),
+            pytest.raises(ProblemException) as excinfo,
+        ):
+            await _check_setup_rate_limit(limiter, "203.0.113.5")
+        assert excinfo.value.status_code == 503
+        assert excinfo.value.problem.type == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
+        assert excinfo.value.problem.detail == f"Setup is temporarily unavailable: {_UNAVAILABLE_TAIL}"
+        assert excinfo.value.headers[RETRY_AFTER_HEADER] == "15"
+        _assert_unavailable_record(caplog, operation="check_login", level=logging.ERROR)
+
+    async def test_middleware_gate_does_not_swallow_response_error(self, auth_redis):
+        auth_redis.ttl = AsyncMock(side_effect=ResponseError("WRONGTYPE Operation against a key"))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        mw = AuthRateLimitMiddleware(
+            app=FastAPI(),
+            settings=make_settings(auth_rate_limit_enabled=True),
+            rate_limiter=limiter,
+        )
+        request = make_mock_request(
+            path="/api/v1/auth/login",
+            headers={},
+            client=MagicMock(host="203.0.113.5"),
+        )
+        with pytest.raises(ResponseError):
+            await mw.dispatch(request, AsyncMock())
+
+    async def test_invite_validate_gate_does_not_swallow_response_error(self, auth_redis):
+        auth_redis.ttl = AsyncMock(side_effect=ResponseError("WRONGTYPE Operation against a key"))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with pytest.raises(ResponseError):
+            await _check_invite_validate_rate_limit(limiter, "203.0.113.5")
+
+    async def test_setup_gate_does_not_swallow_response_error(self, auth_redis):
+        auth_redis.ttl = AsyncMock(side_effect=ResponseError("WRONGTYPE Operation against a key"))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with pytest.raises(ResponseError):
+            await _check_setup_rate_limit(limiter, "203.0.113.5")
+
+    @pytest.mark.parametrize("operation", ["record_failure", "record_success"])
+    @pytest.mark.parametrize("error_type", _TRANSPORT_ERRORS)
+    async def test_bookkeeping_transport_error_is_swallowed_and_logged(self, auth_redis, operation, error_type, caplog):
+        auth_redis.zadd = AsyncMock(side_effect=error_type("Error 111. Connection refused."))
+        auth_redis.pipeline.return_value.execute = AsyncMock(side_effect=error_type("Error 111. Connection refused."))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with caplog.at_level(logging.INFO, logger="farna.core.rate_limiter"):
+            await getattr(limiter, operation)("203.0.113.5")
+        _assert_unavailable_record(caplog, operation=operation, level=logging.WARNING)
+
+    @pytest.mark.parametrize("operation", ["record_failure", "record_success"])
+    async def test_bookkeeping_does_not_swallow_response_error(self, auth_redis, operation):
+        auth_redis.zadd = AsyncMock(side_effect=ResponseError("WRONGTYPE Operation against a key"))
+        auth_redis.pipeline.return_value.execute = AsyncMock(side_effect=ResponseError("WRONGTYPE Operation against a key"))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with pytest.raises(ResponseError):
+            await getattr(limiter, operation)("203.0.113.5")
+
+    async def test_readiness_reports_degraded_while_login_gate_returns_503(self, monkeypatch, caplog):
+        client = make_redis_client(auth=True)
+        down = RedisTimeoutError("Timeout reading from socket")
+        client.ping = AsyncMock(side_effect=down)
+        client.aclose = AsyncMock()
+        client.ttl = AsyncMock(side_effect=down)
+        settings = make_settings(auth_rate_limit_enabled=True)
+        ok = CheckResult(status="ok", detail="ok")
+        monkeypatch.setattr(health_module, "get_settings", lambda: settings)
+        monkeypatch.setattr(health_module.aioredis.Redis, "from_url", lambda *_args, **_kwargs: client)
+        for name in _HEALTH_OK_CHECKS:
+            monkeypatch.setattr(health_module, name, AsyncMock(return_value=ok))
+        monkeypatch.setattr(health_module, "_check_break_glass", lambda: ok)
+
+        readiness = await evaluate_readiness()
+        assert readiness.status == "degraded"
+        assert readiness.checks["redis"].status == "degraded"
+
+        limiter = make_auth_limiter(client, max_attempts=10)
+        mw = AuthRateLimitMiddleware(
+            app=FastAPI(),
+            settings=settings,
+            rate_limiter=limiter,
+        )
+        request = make_mock_request(
+            path="/api/v1/auth/login",
+            headers={},
+            client=MagicMock(host="203.0.113.5"),
+        )
+        with caplog.at_level(logging.INFO, logger="farna.api.middleware.rate_limiter"):
+            response = await mw.dispatch(request, AsyncMock())
+        assert response.status_code == 503
 
 
 class TestShutdownRateLimiters:

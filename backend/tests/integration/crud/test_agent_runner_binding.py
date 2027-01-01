@@ -621,6 +621,7 @@ async def test_binding_export_import_round_trip(
         materialize_import,
     )
     from farna.db.crud.pipeline import create_pipeline
+    from farna.db.crud.workspace import ensure_default_workspace
     from farna.settings import get_settings
 
     agent_id, backend_id, _profile_id = await _seed_resolution_scene(db_engine, resolution_org[0], resolution_org[1], profile_opt_in=True)
@@ -631,9 +632,11 @@ async def test_binding_export_import_round_trip(
     async with factory() as session, session.begin():
         await set_rls_org(session, resolution_org[0])
         await set_rls_execution_context(session)
+        workspace = await ensure_default_workspace(session, org_id=resolution_org[0], created_by=resolution_org[1])
         pipeline = await create_pipeline(
             session,
             org_id=resolution_org[0],
+            workspace_id=workspace.id,
             name=f"RT-Pipeline-{backend_id.hex[:6]}",
             account_id=resolution_org[1],
         )
