@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "46f3eaf60d2a81af68337c301d529c93f258a7f7",
-  "batch_head_sha": "98deca3e8e3acf58533eacca527c561c104df112",
+  "batch_head_sha": "312a0cac3749030fe2f83237e47177a631722bb1",
   "batch_id": "1798784493-939a700c",
   "branch": "batch/1798784493-939a700c",
   "checkpointed_at": "2027-01-01T06:21:47Z",
@@ -9,7 +9,7 @@
   "compose_checkpoints": [],
   "continuation_run_id": "84119e1d-9e23-4b71-a590-c571bd3c6b95",
   "created_at": "2027-01-01T06:21:33Z",
-  "dispatched_at": null,
+  "dispatched_at": "2027-01-01T06:29:39Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -159,13 +159,7 @@
       ],
       "number": 5056,
       "title": "feat(FAR-3679) [partial]: workspace scoping for external agents, MCP servers, parameter schemas and composite templates"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "renovate/javascript-dependencies",
       "head_sha": "8ddc0deb09048fae0b46ba1f98dd4667bff4f5e5",
@@ -176,8 +170,14 @@
       "title": "chore(deps): update dependency magic-string to v1.5.4"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2027-01-01T06:28:02Z",
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 53100789423,
+  "updated_at": "2027-01-01T06:30:10Z",
+  "validation_pr_number": 5059,
   "version": 1
 }
