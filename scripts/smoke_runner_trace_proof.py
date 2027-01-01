@@ -223,7 +223,7 @@ def _free_port() -> int:
 
 
 def _loopback_url(port: int, path: str = "") -> str:
-    return urllib.parse.urlunsplit(("http", f"{LOOPBACK_HOST}:{port}", path, "", ""))
+    return urllib.parse.urlunsplit(("http", f"{LOOPBACK_HOST}:{port}", path, "", ""))  # NOSONAR - loopback smoke endpoint only
 
 
 def _http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 10.0) -> Any:

@@ -462,6 +462,8 @@ async def rollback_to_snapshot(
             "hitl_review_config": copy.deepcopy(e.hitl_review_config),
             "retry": copy.deepcopy(getattr(e, "retry", None)),
             "on_failure_target": getattr(e, "on_failure_target", None),
+            "max_iterations": getattr(e, "max_iterations", None),
+            "default_target": getattr(e, "default_target", None),
         }
         for e in old_rows
     ]
@@ -500,6 +502,8 @@ async def rollback_to_snapshot(
             "hitl_review_config_present": True,
             "retry": copy.deepcopy(edge_data.get("retry")),
             "on_failure_target": edge_data.get("on_failure_target"),
+            "max_iterations": edge_data.get("max_iterations"),
+            "default_target": edge_data.get("default_target"),
         }
         for edge_data in target.graph_json.get("edges", [])
     ]
@@ -559,6 +563,8 @@ async def rollback_to_snapshot(
             hitl_review_config=edge_data["hitl_review_config"],
             retry=copy.deepcopy(edge_data.get("retry")),
             on_failure_target=edge_data.get("on_failure_target"),
+            max_iterations=edge_data.get("max_iterations"),
+            default_target=edge_data.get("default_target"),
             source_port=edge_data.get("source_port", "out"),
             target_port=edge_data.get("target_port", "in"),
         )
@@ -680,6 +686,14 @@ def _compute_edge_changes(ea: dict[str, Any], eb: dict[str, Any]) -> dict[str, A
     failure_target_b = eb.get("on_failure_target")
     if failure_target_a != failure_target_b:
         changes["on_failure_target"] = {"old": failure_target_a, "new": failure_target_b}
+    max_iterations_a = ea.get("max_iterations")
+    max_iterations_b = eb.get("max_iterations")
+    if max_iterations_a != max_iterations_b:
+        changes["max_iterations"] = {"old": max_iterations_a, "new": max_iterations_b}
+    default_target_a = ea.get("default_target")
+    default_target_b = eb.get("default_target")
+    if default_target_a != default_target_b:
+        changes["default_target"] = {"old": default_target_a, "new": default_target_b}
     # FAR-402 P6: surface source_port/target_port deltas.
     edge_ports = diff_edge_ports(ea, eb)
     if edge_ports:
@@ -839,6 +853,8 @@ def _rebuild_graph(snapshot: PipelineSnapshot) -> dict[str, Any]:
                 # (and a retry-only difference would read as no change).
                 "retry": e.get("retry"),
                 "on_failure_target": e.get("on_failure_target"),
+                "max_iterations": e.get("max_iterations"),
+                "default_target": e.get("default_target"),
                 "source_port": e.get("source_port"),
                 "target_port": e.get("target_port"),
             }

@@ -14,8 +14,8 @@ All four are additive. ``escalated`` is NOT NULL with a constant false server
 default, so existing rows read false and the previous release's inserts still
 succeed during the rollout window.
 
-Revision ID: 0422_check_results_cascade_cost_provenance
-Revises: 0421_definition_workspace_scope
+Revision ID: 0423_check_results_cascade_cost_provenance
+Revises: 0422_pipeline_edge_loop_fields
 Create Date: 2026-12-31
 """
 
@@ -26,8 +26,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0422_check_results_cascade_cost_provenance"
-down_revision: str | None = "0421_definition_workspace_scope"
+revision: str = "0423_check_results_cascade_cost_provenance"
+down_revision: str | None = "0422_pipeline_edge_loop_fields"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

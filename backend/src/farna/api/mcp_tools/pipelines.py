@@ -1373,6 +1373,24 @@ async def _append_mcp_hitl_denial_audit(org_id: uuid.UUID, pipeline_id: uuid.UUI
         _log.exception("mcp.hitl_denial_audit_failed", extra={"org_id": str(org_id)})
 
 
+def _validate_loop_edge_target(edge: dict[str, Any], node_ids: set[str]) -> dict[str, Any] | None:
+    """Validate that a loop edge carries a default_target naming an existing node."""
+    if edge.get("edge_type") != "loop":
+        return None
+    default_target = edge.get("default_target")
+    if default_target in (None, ""):
+        return {
+            "error": "validation_failed",
+            "detail": "Graph validation failed: loop edge requires default_target.",
+        }
+    if str(default_target) not in node_ids:
+        return {
+            "error": "validation_failed",
+            "detail": (f"Graph validation failed: loop edge default_target '{default_target}' does not match any node id."),
+        }
+    return None
+
+
 def _validate_graph_update(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Validate an MCP graph-update payload before it touches the database.
 
@@ -1442,6 +1460,9 @@ def _validate_graph_update(nodes: list[dict[str, Any]], edges: list[dict[str, An
                 "error": "validation_failed",
                 "detail": (f"Graph validation failed: on_failure_target '{target}' does not match any node id."),
             }
+        loop_edge_error = _validate_loop_edge_target(edge, node_ids)
+        if loop_edge_error is not None:
+            return loop_edge_error
 
     from farna.core.graph_validator import check_hitl_review_descriptions as _check_hitl_descriptions
 

@@ -1,4 +1,4 @@
-"""Migration 0422 adds check-results cascade and cost provenance columns."""
+"""Migration 0423 adds check-results cascade and cost provenance columns."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from types import ModuleType, SimpleNamespace
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0422_check_results_cascade_cost_provenance.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0423_check_results_cascade_cost_provenance.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0422_check_results_cascade_cost_provenance", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0423_check_results_cascade_cost_provenance", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -24,14 +24,14 @@ def _load_migration() -> ModuleType:
 
 
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0422_check_results_cascade_cost_provenance"
+    assert assert_single_linear_head(script_directory()) == "0423_check_results_cascade_cost_provenance"
     assert not classify_file(_MIGRATION_PATH)
 
 
 def test_upgrade_and_downgrade_touch_the_expected_columns_and_constraint(monkeypatch) -> None:
     module = _load_migration()
-    assert module.revision == "0422_check_results_cascade_cost_provenance"
-    assert module.down_revision == "0421_definition_workspace_scope"
+    assert module.revision == "0423_check_results_cascade_cost_provenance"
+    assert module.down_revision == "0422_pipeline_edge_loop_fields"
 
     calls: list[tuple[str, dict[str, object]]] = []
 

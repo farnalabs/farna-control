@@ -86,6 +86,18 @@ routes:
         deprecated: false
         exact: true
 
+    /workspaces:
+        name: workspaces
+        breadcrumb: Workspaces
+        parent: /
+        product_map: [feat-workspaces]
+        sidebar_group: pipelines
+        sidebar_order: 15
+        type: list_page
+        exact: true
+        <<: *community
+        deprecated: false
+
     /analytics:
         name: analytics
         breadcrumb: Analytics
@@ -2821,6 +2833,85 @@ elements:
         dynamic_testid: false
       - testid: workspace-rules-detection-only-output-row
         type: element
+        dynamic_testid: false
+    /workspaces:
+      - testid: workspaces-page
+        type: element
+        dynamic_testid: false
+      - testid: page-header-right
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-create
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-intro
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-status
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-lookup-notice
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-load-error
+        type: alert
+        dynamic_testid: false
+      - testid: error-alert-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-empty-create
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-list
+        type: list
+        dynamic_testid: false
+      - testid: workspaces-filter-input
+        type: textbox
+        dynamic_testid: false
+      - testid: workspaces-filter-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-form-submit
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-form-cancel
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-form-name
+        type: textbox
+        dynamic_testid: false
+      - testid: workspaces-form-description
+        type: textbox
+        dynamic_testid: false
+      - testid: workspaces-form-error
+        type: alert
+        dynamic_testid: false
+      - testid: workspaces-visibility
+        type: radiogroup
+        dynamic_testid: false
+      - testid: workspaces-delete-submit
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-delete-cancel
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-delete-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-delete-blocked
+        type: alert
+        dynamic_testid: false
+      - testid: workspaces-delete-blocked-link
+        type: link
+        dynamic_testid: false
+      - testid: workspaces-delete-error
+        type: alert
         dynamic_testid: false
     /library/collections/:id:
       - testid: collection-install
@@ -6700,6 +6791,9 @@ elements:
         dynamic_testid: false
       - testid: pipeline-list-truncated-note
         type: element
+        dynamic_testid: false
+      - testid: pipeline-list-clear-workspace-filter
+        type: link
         dynamic_testid: false
       - testid: filter-bar-search
         type: input
@@ -10979,7 +11073,7 @@ features:
             - "[x] The check editor's free-form config textarea is a typed-question builder behind a two-axis Judging control (ADR 066 D4/D19): the mechanism axis offers only Typed questions or Deterministic (never a flat list mixing a deterministic check_type with a backing); a typed judge declares a backing (a model backend, displayed as the model via its provider with 'LLM, self-reported confidence', or a decision model whose class label comes from the single locale 'System One model' value — no view composes that phrase — and which shows a hosted-egress disclosure with an explicit opt-in checkbox before saving because a hosted judge sends evaluated content off the deployment), and each question is edited as noul (instructions, criteria, weight, required, min_pass_confidence), choice (2–255 unique option keys with descriptions, passing keys, optional 0–1 option_scores) or score (2–10 ordered levels, pass_from), with a per-question dotted field, top-level context_fields, pass_rule.threshold and timeouts; the emitted config_json matches the server's TypedJudgeConfig wire shape including backing.allow_hosted_egress (emitted true only when the hosted-egress opt-in is ticked; snake_case, no extra keys, no pass_threshold), the editor mirrors the server's bounds client-side, the server's typed 422 codes (judge_config_invalid / judge_verdict_kind_unsupported / judge_backend_*) render inline, verdict_kind=derivation is blocked with an explanation because typed judges are weaker where the verdict must be derived, and a stored legacy prompt judge stays read-only until explicitly migrated (frontend/src/views/CheckEditorView.vue, frontend/src/components/check/typedJudge.ts, frontend/src/__tests__/CheckEditorView.spec.ts, frontend/src/__tests__/CheckEditorViewTypedJudge.spec.ts, backend/src/farna/core/check_engine/typed_judge/config.py)"
             - "[x] The proposal queue surfaces check proposals for review and supports publish / dismiss (the API publish endpoint creates a live check definition; the /checks/proposals view's publish currently marks the proposal resolved). Its audience is permissions, not a parallel role check (FAR-2621): the route declares `required_permissions: [feedback.list]`, exactly the read `GET /api/v1/feedback/proposals` enforces (viewer floor), so a viewer keeps the useful read of which check gaps were detected; each action is shown only to a caller holding the permission its endpoint enforces — publish needs `feedback.review` AND `gate.create` (the route dependency plus the in-handler gate check) and dismiss needs `feedback.update` (PATCH /api/v1/feedback/{record_id}/status) — resolved from the server permission registry so the two cannot drift, with a read-only notice (proposal-readonly-notice) instead of a button the API would 403 (frontend/src/views/CheckProposalsQueueView.vue, backend/src/farna/api/routes/feedback.py, frontend/src/__tests__/CheckProposalsQueueView.spec.ts, frontend/src/__tests__/routerGuards.spec.ts)"
             - "[x] Check results are queryable per run (GET /api/v1/runs/{run_id}/checks) and comparable side-by-side between two runs (POST /api/v1/checks/compare, backend/tests/unit/api/test_checks_compare.py); variant comparison surfaces check scores per node, prompt diffs and check coverage gaps under feat-variants (docs/product-map/improve/checks.md, docs/product-map/improve/variants.md)"
-            - "[x] Typed-judge S4 ships the confidence cascade, honest estimated cost and error-aware aggregates (ADR 066 D7/D14/D15/D18): the cascade runs inside the judge call and returns one verdict (thresholding the derived pass-confidence, default-on only for vendor_claimed_calibrated, explicit opt-in for model_self_reported marked with a server-composed heuristic label, one escalation rung whose claim is rejected atomically against the suite ceiling before any ledger increment and whose failure yields outcome=error rather than a fallback), records per-rung judge identity/vote/confidence kind/latency/usage/cost basis/estimated cost in judge_result_json (a mixed-basis aggregate is reported unavailable rather than mislabelled), persists question_set_hash, escalated, cost_basis and estimated_cost_usd on check_results, treats absent usage as unpriced (cost unavailable, never $0), labels suite cost estimates as estimated without folding judge tokens into Run.total_cost_usd, excludes outcome=error from every quality denominator while counting it separately, and segments regression by check_definition_version and question_set_hash; the variant-compare results detail renders the server-supplied labels verbatim with visible explanation detail, per-question distributions, aggregate, veto state, escalated marker, confidence kinds visually separated, conditional cost row for judge results, and estimated cost, with server-composed suite cost labels on check-list and batch responses (backend/src/farna/core/check_engine/typed_judge/cascade.py, backend/src/farna/core/check_engine/result_serialization.py, backend/src/farna/db/migrations/versions/0422_check_results_cascade_cost_provenance.py, frontend/src/components/check/CheckResultDetail.vue, backend/tests/unit/core/check_engine/test_typed_judge_cascade.py, backend/tests/unit/core/check_engine/test_result_serialization.py)"
+            - "[x] Typed-judge S4 ships the confidence cascade, honest estimated cost and error-aware aggregates (ADR 066 D7/D14/D15/D18): the cascade runs inside the judge call and returns one verdict (thresholding the derived pass-confidence, default-on only for vendor_claimed_calibrated, explicit opt-in for model_self_reported marked with a server-composed heuristic label, one escalation rung whose claim is rejected atomically against the suite ceiling before any ledger increment and whose failure yields outcome=error rather than a fallback), records per-rung judge identity/vote/confidence kind/latency/usage/cost basis/estimated cost in judge_result_json (a mixed-basis aggregate is reported unavailable rather than mislabelled), persists question_set_hash, escalated, cost_basis and estimated_cost_usd on check_results, treats absent usage as unpriced (cost unavailable, never $0), labels suite cost estimates as estimated without folding judge tokens into Run.total_cost_usd, excludes outcome=error from every quality denominator while counting it separately, and segments regression by check_definition_version and question_set_hash; the variant-compare results detail renders the server-supplied labels verbatim with visible explanation detail, per-question distributions, aggregate, veto state, escalated marker, confidence kinds visually separated, conditional cost row for judge results, and estimated cost, with server-composed suite cost labels on check-list and batch responses (backend/src/farna/core/check_engine/typed_judge/cascade.py, backend/src/farna/core/check_engine/result_serialization.py, backend/src/farna/db/migrations/versions/0423_check_results_cascade_cost_provenance.py, frontend/src/components/check/CheckResultDetail.vue, backend/tests/unit/core/check_engine/test_typed_judge_cascade.py, backend/tests/unit/core/check_engine/test_result_serialization.py)"
             - "[x] Check policy-gate binding (POST/PUT /api/v1/checks/{check_id}/policy-gate) runs the FAR-957 advisory author-warning checks for the check's evidence_key and the PolicyGateResponse carries non-blocking warnings (no_producer / temporal_ordering / recent_undefined) — warning on the safe direction so a racy or indeterminate evidence key is surfaced without ever preventing binding (backend/src/farna/core/check_engine/author_warnings.py, backend/tests/unit/core/evidence/test_author_warnings.py, docs/product-map/core/evidence-store.md)"
             # FAR-967 chunk 10: pin integrity + operator enable/disable control
             - "[x] The policy-gate operator control and pin-set integrity surface (FAR-967 chunk 10): PATCH /api/v1/checks/{check_id}/policy-gate/toggle (admin-only check.definition.update, break-glass mint denied) flips enabled and atomically stamps enabled_at/disabled_at so the symmetric ck_policy_gates_enabled_timestamps CHECK always holds, emits a policy_gate.toggled audit event (best-effort) under the same transaction-scoped advisory lock as create/replace, and the /checks/editor policy-gate panel exposes it as a role=switch policy-gate-toggle with a disable-confirmation dialog; at run start the executor re-verifies the snapshot's policy_gate_pins_fingerprint (a tampered/drifted pin set terminalizes as a mechanism error) and pin membership governs the run's evaluation universe (a live action edit cannot re-score a pinned run); the pinned evaluation_mode (FAR-1749) freezes the run-start automatic/human mode for every pinned gate, so a live flip either way cannot change an in-flight run (tightening an in-flight run requires cancelling/restarting it), while an operator-disabled live gate is still removed from evaluation even when pinned and a replaced gate still wins (backend/src/farna/core/check_engine/policy_gate.py fingerprint_policy_gate_pins, backend/src/farna/core/pipeline_engine/executor.py _resolve_governed_gate, backend/src/farna/db/models/policy_gate.py, backend/src/farna/db/migrations/versions/0274_policy_gate_pin_fingerprint_operator_control.py, backend/src/farna/api/routes/checks.py, frontend/src/__tests__/CheckEditorViewPolicyGate.spec.ts)"
@@ -11305,6 +11399,7 @@ features:
             - "[x] The pipeline editor exposes per-pipeline capacity-queue priority (FAR-3739): one numeric `queue_priority` field (0..9, default 5, lower runs sooner) sits next to the queue timeout field, PATCHes a valid integer to `/api/v1/pipelines/{pipeline_id}`, refuses out-of-range, non-integer or empty input without calling the API and reverts a failed write to the stored value, and renders the derived band name (0..1 Urgent, 2..4 High, 5 Normal, 6..8 Low, 9 Background) from the stored number - the number is the only stored value (frontend/src/utils/queuePriority.ts, frontend/src/components/pipeline/PipelineQueuePriorityControl.vue, frontend/src/views/PipelineEditorView.vue, frontend/src/components/pipeline/PipelineQueuePriorityControl.spec.ts, frontend/src/__tests__/PipelineEditorViewQueuePriority.spec.ts)"
             - "[x] An explicit pipeline graph save records an immutable version_kind='edit' / created_kind='edit' snapshot in the SAME transaction as the write, AFTER the graph rows and the policy-gate reconciliation — on every explicit-save path (PUT /api/v1/pipelines/{pipeline_id}/graph, PATCH /api/v1/pipelines/{pipeline_id} carrying graph_json, the node-targeted PATCH /api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}, the two node-conversion saves, and the MCP update_pipeline_graph tool). A save whose incoming graph is semantically identical to the live one records no snapshot (no-op suppression), and a snapshot that cannot be allocated fails the whole save closed — a save never commits without its history (backend/src/farna/db/crud/pipeline.py replace_pipeline_graph + _record_edit_snapshot_if_needed, backend/src/farna/db/crud/pipeline_snapshot.py create_snapshot_edit, backend/src/farna/api/routes/pipelines.py, backend/src/farna/api/mcp_server.py)"
             - "[x] Pipeline graphs are written against a canonical node/edge contract (FAR-2457): the editor validates the graph payload on every whole-graph and edge save (and the auto-layout input) through validateCanonicalGraph so an unknown top-level, node or edge field fails the save with a visible error instead of being silently dropped by the API extra=ignore model; build_graph_from_json rejects the same unknown keys for imported graphs and stored run snapshots that bypass the API while underscore-prefixed engine keys and the legacy compiler-read aliases (source/target/type, model_backend_id, prompt_template, routing_prompt, manual_prompt, allowed_hosts, input_schema_json, output_schema_version, loop_intercept, prompt) stay accepted so historical snapshots compile; a frontend graph write that bypasses the canonical helper is rejected by scripts/run_validate_graph_schema.py and the .semgrep/canonical-graph-write.yml rule in pre-commit and CI (backend/src/farna/core/pipeline_engine/graph_cache.py, frontend/src/types/pipeline-graph.ts, backend/tests/unit/core/test_graph_cache.py, frontend/src/__tests__/graph-schema.spec.ts)"
+            - "[x] Loop edges persist their routing metadata end to end (FAR-3651): edge_type loop is admitted by ck_pipeline_edges_type and PipelineGraphEdge/PipelineEdge carry nullable max_iterations and default_target; the write path, graph read, run snapshot, clone, snapshot diff/rollback and library/template/workflow export-import serializers preserve both fields, default_target is remapped as a node reference when template/workflow node ids are regenerated, and a loop edge with a missing or unknown default_target or a non-negative-int max_iterations violation is rejected at REST/MCP save time (backend/src/farna/db/migrations/versions/0422_pipeline_edge_loop_fields.py, backend/src/farna/db/models/pipeline_edge.py, backend/src/farna/api/routes/pipelines.py, backend/src/farna/core/pipeline_engine/graph_cache.py)"
             - "[x] Snapshots carry a channel tag (none/stable/canary) set on explicit save; the trigger release-channel resolver hook (resolve_channel_binding / resolve_snapshot_for_channel / resolve_snapshot_id_for_trigger) exists and is unit-tested but no trigger fire path calls it, and the trigger write gate rejects release_channel as an unrecognised config_json key, so a trigger cannot bind a channel through the API and the pin-capable types (cron, polling, ongoing, agent_signal) can pin a concrete snapshot_id instead (backend/src/farna/core/release_channels.py, backend/src/farna/db/crud/pipeline_snapshot_versioning.py, backend/src/farna/core/trigger_engine/__init__.py, backend/src/farna/core/trigger_validation.py)"
             - "[x] diff_snapshots surfaces port-signature deltas with impact oracle"
             - "[x] Run recovery and retry are shipped across the run surface: checkpoint/resume replays a failed run from its last checkpoint (pipelines/checkpoint_resume.feature), a terminal run re-runs via POST /api/v1/runs/{run_id}/rerun, and a failed node recovers via POST /api/v1/runs/{run_id}/nodes/{node_id}/recover (run-level details under feat-runs, docs/product-map/pipelines/pipelines.md)"
@@ -11748,6 +11843,17 @@ features:
             - "[x] The comparison builder lets the operator turn degraded checks on for the group (default off) and sends it as the `degraded_checks` field of CreateVariantGroupRequest; the backend persists it and, when on, adds `_degraded_checks: true` to every run's input payload — it does NOT skip or weaken check execution, so the help copy says a pipeline only reacts if its templates read that input. The comparisons table renders a 'degraded' badge (with a tooltip stating the same) only when the returned group has degraded_checks true (VariantGroupBuilder.vue, VariantCompareView.vue, locales/en-US.js, VariantGroupBuilder.spec.ts, VariantCompareView.spec.ts)"
             - "[x] User-visible copy on the variants surface standardises on 'comparison' (table columns, empty state, the inline explainer link to /checks, and the builder title/subtitle) while 'variant group' stays the code and route vocabulary; the declared-check column is labelled 'Declared checks' with a tooltip because variants[].check_definition_ids are declarations the UI builder writes empty, NOT the scores a run received (VariantCompareView.vue, VariantGroupBuilder.vue, locales/en-US.js)"
             - "[x] Both variant-compare views render typed-judge result detail via the shared CheckResultDetail component (ADR 066 D19): per-question answer distributions, pass-confidence and veto state, the aggregate score, an escalated marker, every cascade rung with its own server-composed confidence label and visually separated confidence kind, the server-composed judge label, and estimated cost with cost unavailable shown instead of zero when no figure exists (frontend/src/components/check/CheckResultDetail.vue, VariantCompareView.vue, VariantBatchCompareView.vue, CheckResultDetail.spec.ts)"
+    feat-workspaces:
+        description: Workspace management page listing the workspaces a caller can open with admin-only create rename describe visibility and delete guarded by referenced items
+        status: covered
+        behaviours:
+            - "[x] The /workspaces page lists every workspace the caller can open with its owner team and visibility stated as consequences, its pipeline item count and created date, and groups the list with a filter input once more than eight workspaces exist (frontend/src/views/WorkspacesView.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] Organisation admins create, rename and describe workspaces and see the visibility control state its consequences while the team-private option stays disabled and explained as a later phase; non-admin callers see no create edit or delete controls (frontend/src/components/workspaces/WorkspaceFormDialog.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] Deleting a workspace blocked by referencing pipelines shows the blocking count and a link to the pipelines list filtered to that workspace instead of removing the workspace (frontend/src/components/workspaces/WorkspaceDeleteDialog.vue, frontend/src/lib/api/workspaces.ts, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] An admin opening a workspace owned by a team they do not belong to sees an admin view marker, and the empty and error states explain the workspace concept and offer retry and create actions (frontend/src/views/WorkspacesView.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
+        deferrals:
+            - "Phase 1 exposes org-visible workspaces only; team-private workspace creation is unavailable until a later phase (ADR 077 section 12)"
+            - "Item counts issue one pipeline-list request per workspace (N+1) until the workspace API exposes a pipeline count field"
 sidebar_groups:
     pipelines:
         label: PIPELINES
