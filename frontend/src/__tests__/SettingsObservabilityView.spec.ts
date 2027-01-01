@@ -495,6 +495,63 @@ describe('SettingsObservabilityView', () => {
     expect(request.body.agent_trace).toStrictEqual({ enabled: true, provider: 'langfuse', host: 'https://lf.example.com', project_id: 'p' })
   })
 
+  it('saves a valid otlp endpoint and a new langsmith api key', async () => {
+    vi.mocked(api.PUT).mockResolvedValue({
+      data: {
+        ...DEFAULT_GET_RESPONSE.data,
+        otlp_endpoint: 'http://collector:4318',
+        langsmith_enabled: true,
+        has_langsmith_api_key: true,
+        effective_otlp_endpoint: 'http://collector:4318',
+      },
+      error: undefined,
+    } as never)
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('[data-testid="settings-observability-otlp-endpoint"]').setValue('http://collector:4318')
+    await wrapper.find('[data-testid="settings-observability-langsmith-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="settings-observability-langsmith-api-key"]').setValue('ls-secret')
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    await nextTick()
+
+    const request = vi.mocked(api.PUT).mock.calls[0]?.[1] as { body: Record<string, unknown> }
+    expect(request.body.otlp_endpoint).toBe('http://collector:4318')
+    expect(request.body.langsmith_enabled).toBe(true)
+    expect(request.body.langsmith_api_key).toBe('ls-secret')
+  })
+
+  it('keeps a stored langsmith key when the api key input stays blank', async () => {
+    vi.mocked(api.GET as unknown as () => Promise<unknown>).mockResolvedValue({
+      data: { ...DEFAULT_GET_RESPONSE.data, langsmith_enabled: true, has_langsmith_api_key: true },
+      error: undefined,
+    })
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+
+    const request = vi.mocked(api.PUT).mock.calls[0]?.[1] as { body: Record<string, unknown> }
+    expect(request.body.langsmith_api_key).toBeUndefined()
+  })
+
+  it('resets the success timer when saving twice', async () => {
+    vi.mocked(api.PUT).mockResolvedValue({ data: DEFAULT_GET_RESPONSE.data, error: undefined } as never)
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    await nextTick()
+    await wrapper.find('form').trigger('submit')
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="settings-observability-form-success"]').exists()).toBe(true)
+  })
+
   it('does not leak references when agent tracing is disabled', async () => {
     vi.mocked(api.GET as unknown as () => Promise<unknown>).mockResolvedValue({
       data: { ...DEFAULT_GET_RESPONSE.data, agent_trace: { enabled: false, provider: 'langfuse', host: '', project_id: '', has_public_key_ref: true, has_secret_key_ref: true } },
