@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "9ff6aab994c4c60eb504998ae4d500209951c3de",
-  "batch_head_sha": "9ff6aab994c4c60eb504998ae4d500209951c3de",
+  "batch_head_sha": "0ee83afe19e0eccd6303fed379950bb8fb3f42c9",
   "batch_id": "1798774954-a5c4297a",
   "branch": "batch/1798774954-a5c4297a",
   "checkpointed_at": "2027-01-01T03:42:46Z",
@@ -143,12 +143,7 @@
       "title": "fix(FAR-3798): return 503 with the initialisation cause when a discovery model backend failed hub init"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "fix/far-3752-preauth-errors",
       "head_sha": "93be9e769a6fd1881fed0c8875a0145c86f8337c",
@@ -163,7 +158,13 @@
       ],
       "number": 5002,
       "title": "feat(FAR-3752): retain pre-auth errors as unattributed error events"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "renovate/javascript-dependencies",
       "head_sha": "92cf9bb0bf52cdf6a24517288cc719871d5a669d",
@@ -176,6 +177,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T03:42:52Z",
+  "updated_at": "2027-01-01T03:49:17Z",
   "version": 1
 }
