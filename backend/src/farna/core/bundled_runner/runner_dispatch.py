@@ -1925,6 +1925,11 @@ class _SandboxEnvSetupRequest:
     mediated_egress: MediatedEgress | None = None
 
 
+def _trace_node_id(node_def: dict[str, Any]) -> str:
+    """The node id used for the farna:node_id trace tag."""
+    return str(node_def.get("node_id") or node_def.get("id") or "")
+
+
 async def _resolve_sandbox_envs_with_script_setup(
     request: _SandboxEnvSetupRequest,
 ) -> tuple[dict[str, str], bool]:
@@ -1953,6 +1958,7 @@ async def _resolve_sandbox_envs_with_script_setup(
         _sandbox_wallclock_budget_exceeded,
         resolve_env_var_refs,
     )
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
 
     node_def = request.node_def
     run_id = request.run_id
@@ -2001,6 +2007,15 @@ async def _resolve_sandbox_envs_with_script_setup(
         org_id=org_id,
         run_id=run_id,
     )
+    agent_trace_payload = await _resolve_agent_trace_payload(
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=_trace_node_id(node_def),
+        attempt_key=attempt_key,
+        node_def=node_def,
+        sandbox_mode=sandbox_mode,
+    )
     sandbox_envs = _build_sandbox_envs(
         run_id=run_id,
         pipeline_id=pipeline_id,
@@ -2013,6 +2028,7 @@ async def _resolve_sandbox_envs_with_script_setup(
         provider_type=provider,
         node_id=node_def.get("node_id") or node_def.get("id"),
         mediated_egress=request.mediated_egress,
+        agent_trace=agent_trace_payload,
     )
 
     script_lease_claimed = False

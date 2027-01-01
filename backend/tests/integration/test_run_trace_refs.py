@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime
 
@@ -10,7 +11,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from farna.core.trace_refs import load_trace_refs, record_trace_ref, trace_ref_contract
+from farna.core.trace_refs import load_trace_refs, record_run_trace_refs, record_trace_ref, trace_ref_contract
 from farna.db.models.account import Account
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -265,3 +266,87 @@ async def _insert_duplicate_ref(
             ),
         )
         await session.flush()
+
+
+async def test_record_run_trace_refs_uses_org_agent_trace_destination(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org agent_trace setting supplies host/project/link without process env."""
+    org_a, org_b, run_id = await _seed(db_engine)
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
+    otel_config = {
+        "agent_trace": {
+            "enabled": True,
+            "provider": "langfuse",
+            "host": _HOST,
+            "project_id": _PROJECT_ID,
+            "public_key_ref": "secretref://langfuse-public",
+            "secret_key_ref": "secretref://langfuse-secret",
+        }
+    }
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE organisations SET otel_config_json = CAST(:cfg AS jsonb) WHERE id = :id"),
+            {"cfg": json.dumps(otel_config), "id": str(org_a)},
+        )
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_a)
+            written = await record_run_trace_refs(
+                session,
+                organisation_id=org_a,
+                run_id=run_id,
+                telemetry={
+                    "node-a": {
+                        "attempt_key": f"run:{run_id}:node:node-a:1",
+                        "agent_stdout": '{"sessionID":"ses_org_destination"}',
+                    }
+                },
+                markers=None,
+            )
+            assert written == 1
+            rows = await load_trace_refs(session, run_id=run_id, organisation_id=org_a)
+        assert len(rows) == 1
+        assert rows[0].host == _HOST
+        assert rows[0].project_id == _PROJECT_ID
+        assert rows[0].link == f"{_HOST}/project/{_PROJECT_ID}/sessions/ses_org_destination"
+        assert rows[0].status == "session_seen"
+    finally:
+        await _cleanup(db_engine, org_a, org_b)
+
+
+async def test_record_run_trace_refs_respects_disabled_org_setting_over_env(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit disabled org block suppresses the legacy env fallback."""
+    org_a, org_b, run_id = await _seed(db_engine)
+    monkeypatch.setenv("LANGFUSE_HOST", _HOST)
+    monkeypatch.setenv("LANGFUSE_PROJECT_ID", _PROJECT_ID)
+    otel_config = {"agent_trace": {"enabled": False, "provider": "langfuse", "host": _HOST, "project_id": _PROJECT_ID}}
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE organisations SET otel_config_json = CAST(:cfg AS jsonb) WHERE id = :id"),
+            {"cfg": json.dumps(otel_config), "id": str(org_a)},
+        )
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_a)
+            written = await record_run_trace_refs(
+                session,
+                organisation_id=org_a,
+                run_id=run_id,
+                telemetry={"node-a": {"attempt_key": f"run:{run_id}:node:node-a:1", "agent_stdout": "no session id"}},
+                markers=None,
+            )
+            assert written == 0
+            rows = await load_trace_refs(session, run_id=run_id, organisation_id=org_a)
+        assert not rows
+    finally:
+        await _cleanup(db_engine, org_a, org_b)
