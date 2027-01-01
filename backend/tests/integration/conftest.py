@@ -1419,11 +1419,11 @@ async def test_suite_run(
     model_backend_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO check_suites (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, 'Test Suite', 'org', NULL)"),
+            text("INSERT INTO check_suites (id, organisation_id, name, visibility, owner_team_id, workspace_id) VALUES (:id, :oid, 'Test Suite', 'org', NULL, test_default_workspace(:oid))"),
             {"id": str(suite_id), "oid": str(test_org)},
         )
         await conn.execute(
-            text("INSERT INTO check_datasets (id, organisation_id, name, visibility, owner_team_id, version) VALUES (:id, :oid, 'Test Dataset', 'org', NULL, 1)"),
+            text("INSERT INTO check_datasets (id, organisation_id, name, visibility, owner_team_id, version, workspace_id) VALUES (:id, :oid, 'Test Dataset', 'org', NULL, 1, test_default_workspace(:oid))"),
             {"id": str(dataset_id), "oid": str(test_org)},
         )
         await conn.execute(

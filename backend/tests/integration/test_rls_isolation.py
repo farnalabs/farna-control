@@ -871,9 +871,11 @@ _TEAM_RLS_TEST_TABLES: tuple[str, ...] = ("lifecycle_maps", "check_datasets", "c
 # ``content_json`` is a bare '{}' literal so it coerces to whatever json/jsonb
 # type the migration chain left behind.
 _TEST_ROW_INSERTS: dict[str, str] = {
-    "lifecycle_maps": ("INSERT INTO lifecycle_maps (id, organisation_id, account_id, name, visibility, owner_team_id, version, content_json, created_at, updated_at) VALUES (:id, :oid, :aid, :name, :vis, :tid, 1, '{}', current_timestamp, current_timestamp)"),
-    "check_datasets": ("INSERT INTO check_datasets (id, organisation_id, name, visibility, owner_team_id, version, created_at, updated_at) VALUES (:id, :oid, :name, :vis, :tid, 1, current_timestamp, current_timestamp)"),
-    "check_suites": ("INSERT INTO check_suites (id, organisation_id, name, visibility, owner_team_id, created_at, updated_at) VALUES (:id, :oid, :name, :vis, :tid, current_timestamp, current_timestamp)"),
+    "lifecycle_maps": (
+        "INSERT INTO lifecycle_maps (id, organisation_id, account_id, name, visibility, owner_team_id, version, content_json, created_at, updated_at, workspace_id) VALUES (:id, :oid, :aid, :name, :vis, :tid, 1, '{}', current_timestamp, current_timestamp, test_default_workspace(:oid))"
+    ),
+    "check_datasets": ("INSERT INTO check_datasets (id, organisation_id, name, visibility, owner_team_id, version, created_at, updated_at, workspace_id) VALUES (:id, :oid, :name, :vis, :tid, 1, current_timestamp, current_timestamp, test_default_workspace(:oid))"),
+    "check_suites": ("INSERT INTO check_suites (id, organisation_id, name, visibility, owner_team_id, created_at, updated_at, workspace_id) VALUES (:id, :oid, :name, :vis, :tid, current_timestamp, current_timestamp, test_default_workspace(:oid))"),
 }
 
 # Hardcoded SELECT/DELETE per table so the statement text stays a literal

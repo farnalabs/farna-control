@@ -1405,3 +1405,102 @@ class TestListWorkspaceFilters(AuthContext):
 
         invalid = await list_environment_profiles(workspace_id="not-a-uuid")
         assert invalid["error"] == "invalid_id"
+
+
+class TestBatch2WorkspaceFilters(AuthContext):
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_list_check_suites_workspace_filter_is_validated_and_forwarded(
+        self,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        from types import SimpleNamespace
+
+        from farna.api.mcp_server import list_check_suites
+
+        workspace_id = uuid.uuid4()
+        suite = SimpleNamespace(
+            id=uuid.uuid4(),
+            name="Suite",
+            description=None,
+            version=1,
+            owner_team_id=None,
+            visibility="org",
+            workspace_id=workspace_id,
+            check_definition_ids=[],
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        count_result = MagicMock()
+        count_result.scalar = MagicMock(return_value=1)
+        rows_result = MagicMock()
+        rows_result.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[suite])))
+        session = MagicMock()
+        session.execute = AsyncMock(side_effect=[count_result, rows_result])
+        mock_session.return_value = make_session_context(session)
+
+        result = await list_check_suites(workspace_id=str(workspace_id))
+        assert result["total"] == 1
+        assert result["data"][0]["workspace_id"] == str(workspace_id)
+
+        session.execute.side_effect = [count_result, rows_result]
+        unrestricted = await list_check_suites()
+        assert unrestricted["total"] == 1
+
+        invalid = await list_check_suites(workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.api.mcp_tools.farna_snippets.db_list_snippets")
+    async def test_list_snippets_workspace_filter_is_validated_and_forwarded(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_tools import farna_snippets
+
+        mock_list.return_value = _page([])
+        mock_session.return_value = make_session_context(make_session_scope())
+        workspace_id = uuid.uuid4()
+
+        result = await farna_snippets.list_snippets(workspace_id=str(workspace_id))
+        assert result["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] == workspace_id
+
+        unrestricted = await farna_snippets.list_snippets()
+        assert unrestricted["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] is None
+
+        invalid = await farna_snippets.list_snippets(workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.core.lifecycle_map.service.list_lifecycle_maps")
+    @patch("farna.api.mcp_tools.admin._require_mcp_internal_lifecycle_map_access")
+    async def test_list_lifecycle_maps_workspace_filter_is_validated_and_forwarded(
+        self,
+        mock_access: MagicMock,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_server import list_lifecycle_maps
+
+        mock_list.return_value = _page([])
+        mock_session.return_value = make_session_context(make_session_scope())
+        workspace_id = uuid.uuid4()
+
+        result = await list_lifecycle_maps(workspace_id=str(workspace_id))
+        assert result["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] == workspace_id
+
+        unrestricted = await list_lifecycle_maps()
+        assert unrestricted["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] is None
+
+        invalid = await list_lifecycle_maps(workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"

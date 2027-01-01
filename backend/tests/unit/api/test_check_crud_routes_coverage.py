@@ -13,8 +13,9 @@ import uuid
 from collections.abc import AsyncGenerator, Callable
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,10 +37,17 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _DATASET_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
 _SUITE_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
+_WS = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _SQL = SQLAlchemyError("boom")
 _INTEGRITY = IntegrityError("s", {}, Exception())
+
+
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> AsyncGenerator[None, None]:
+    with patch("farna.api.routes.checks.require_workspace_open", new_callable=AsyncMock):
+        yield
 
 
 def _make_settings() -> Settings:
@@ -89,6 +97,7 @@ def _make_dataset_obj(**overrides: Any) -> MagicMock:
     d.name = overrides.get("name", "Test Dataset")
     d.visibility = overrides.get("visibility", "team")
     d.owner_team_id = overrides.get("owner_team_id", _TEAM_ID)
+    d.workspace_id = _WS
     d.version = 1
     d.deleted_at = None
     d.deleted_by = None
@@ -105,6 +114,7 @@ def _make_suite_obj(**overrides: Any) -> MagicMock:
     s.description = overrides.get("description")
     s.visibility = overrides.get("visibility", "team")
     s.owner_team_id = overrides.get("owner_team_id", _TEAM_ID)
+    s.workspace_id = _WS
     s.version = 1
     s.check_definition_ids = []
     s.deleted_at = None
@@ -198,7 +208,7 @@ class TestCheckDatasetCrud:
 
         session = _make_session(table="check_datasets", add_side_effect=_add)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "New Dataset"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "New Dataset", "workspace_id": str(_WS)})
             assert resp.status_code == 201, resp.text
             assert resp.json()["name"] == "New Dataset"
         finally:
@@ -207,7 +217,7 @@ class TestCheckDatasetCrud:
     def test_create_dataset_non_admin_403(self) -> None:
         session = _make_session(table="check_datasets")
         try:
-            resp = _client(session, _principal(org_role="operator")).post("/api/v1/check-datasets", json={"name": "New Dataset"})
+            resp = _client(session, _principal(org_role="operator")).post("/api/v1/check-datasets", json={"name": "New Dataset", "workspace_id": str(_WS)})
             assert resp.status_code == 403, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -217,7 +227,7 @@ class TestCheckDatasetCrud:
         try:
             resp = _client(session, _principal(org_role="admin")).post(
                 "/api/v1/check-datasets",
-                json={"name": "New Dataset", "owner_team_id": str(_TEAM_ID)},
+                json={"name": "New Dataset", "workspace_id": str(_WS), "owner_team_id": str(_TEAM_ID)},
             )
             assert resp.status_code == 404, resp.text
         finally:
@@ -226,7 +236,7 @@ class TestCheckDatasetCrud:
     def test_create_dataset_integrity_error_409(self) -> None:
         session = _make_session(begin_exc=_INTEGRITY)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "Dup"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "Dup", "workspace_id": str(_WS)})
             assert resp.status_code == 409, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -234,7 +244,7 @@ class TestCheckDatasetCrud:
     def test_create_dataset_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "Boom"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "Boom", "workspace_id": str(_WS)})
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -361,7 +371,7 @@ class TestCheckSuiteCrud:
 
         session = _make_session(table="check_suites", add_side_effect=_add)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "New Suite", "description": "d"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "New Suite", "description": "d", "workspace_id": str(_WS)})
             assert resp.status_code == 201, resp.text
             assert resp.json()["name"] == "New Suite"
         finally:
@@ -380,7 +390,7 @@ class TestCheckSuiteCrud:
         try:
             resp = _client(session, _principal(org_role="admin")).post(
                 "/api/v1/check-suites",
-                json={"name": "New Suite", "owner_team_id": str(_TEAM_ID)},
+                json={"name": "New Suite", "workspace_id": str(_WS), "owner_team_id": str(_TEAM_ID)},
             )
             assert resp.status_code == 404, resp.text
         finally:
@@ -389,7 +399,7 @@ class TestCheckSuiteCrud:
     def test_create_suite_integrity_error_409(self) -> None:
         session = _make_session(begin_exc=_INTEGRITY)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "Dup"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "Dup", "workspace_id": str(_WS)})
             assert resp.status_code == 409, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -397,7 +407,7 @@ class TestCheckSuiteCrud:
     def test_create_suite_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "Boom"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "Boom", "workspace_id": str(_WS)})
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -516,3 +526,86 @@ class TestCheckSuiteCrud:
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# FAR-3808: workspace containment on check datasets and check suites
+# ---------------------------------------------------------------------------
+def test_create_dataset_requires_workspace_id() -> None:
+    session = _make_session(table="check_datasets")
+    try:
+        resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "No Workspace"})
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+
+
+def test_create_suite_requires_workspace_id() -> None:
+    session = _make_session(table="check_suites")
+    try:
+        resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "No Workspace"})
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+
+
+def test_create_dataset_forwards_workspace_and_validates_open() -> None:
+    def _add(obj: Any) -> None:
+        obj.id = _DATASET_ID
+
+    session = _make_session(table="check_datasets", add_side_effect=_add)
+    open_mock = AsyncMock()
+    try:
+        with patch("farna.api.routes.checks.require_workspace_open", new=open_mock):
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "Wired", "workspace_id": str(_WS)})
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WS)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+
+
+def test_create_suite_forwards_workspace_and_validates_open() -> None:
+    def _add(obj: Any) -> None:
+        obj.id = _SUITE_ID
+
+    session = _make_session(table="check_suites", add_side_effect=_add)
+    open_mock = AsyncMock()
+    try:
+        with patch("farna.api.routes.checks.require_workspace_open", new=open_mock):
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "Wired", "workspace_id": str(_WS)})
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WS)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+
+
+def test_list_datasets_workspace_filter_validates_open() -> None:
+    session = _make_session(table="check_datasets", count=1, rows=[_make_dataset_obj()])
+    open_mock = AsyncMock()
+    try:
+        with patch("farna.api.routes.checks.require_workspace_open", new=open_mock):
+            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/check-datasets?workspace_id={_WS}")
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+
+
+def test_list_suites_workspace_filter_validates_open() -> None:
+    session = _make_session(table="check_suites", count=1, rows=[_make_suite_obj()])
+    open_mock = AsyncMock()
+    try:
+        with patch("farna.api.routes.checks.require_workspace_open", new=open_mock):
+            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/check-suites?workspace_id={_WS}")
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS

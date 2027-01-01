@@ -110,6 +110,7 @@ class SystemMap(SoftDeleteMixin, OrgScoped):
     account_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey(FK_ACCOUNTS_ID, ondelete="RESTRICT"), nullable=False, index=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey(FK_ACCOUNTS_ID, ondelete=ONDELETE_SET_NULL), nullable=True)
     deleted_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey(FK_ACCOUNTS_ID, ondelete=ONDELETE_SET_NULL), nullable=True, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     # Composite FK to system_map_revisions (id + organisation_id) is declared in the migration.
     # SQLAlchemy doesn't natively support composite FKs to a non-PK unique constraint,

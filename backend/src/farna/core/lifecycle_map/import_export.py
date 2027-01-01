@@ -108,6 +108,7 @@ async def import_lifecycle_map_envelope(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     account_id: uuid.UUID,
     envelope: dict[str, Any],
     owner_team_id: uuid.UUID | None = None,
@@ -146,6 +147,7 @@ async def import_lifecycle_map_envelope(
     lifecycle_map = await _create_map_via_envelope(
         session,
         org_id=org_id,
+        workspace_id=workspace_id,
         account_id=account_id,
         name=map_name,
         description=description,
@@ -241,6 +243,7 @@ async def _create_map_via_envelope(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     account_id: uuid.UUID,
     name: str,
     description: str | None,
@@ -261,6 +264,7 @@ async def _create_map_via_envelope(
         return await create_lifecycle_map(
             session,
             org_id=org_id,
+            workspace_id=workspace_id,
             name=name,
             account_id=account_id,
             description=description,
@@ -274,6 +278,7 @@ async def _create_map_via_envelope(
     lifecycle_map = await create_lifecycle_map(
         session,
         org_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         account_id=account_id,
         description=description,
@@ -300,6 +305,7 @@ async def materialize_map_from_primitive(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     account_id: uuid.UUID,
     primitive: LibraryPrimitive,
     owner_team_id: uuid.UUID | None = None,
@@ -334,6 +340,7 @@ async def materialize_map_from_primitive(
     lifecycle_map = await _create_map_via_envelope(
         session,
         org_id=org_id,
+        workspace_id=workspace_id,
         account_id=account_id,
         name=map_name,
         description=description,

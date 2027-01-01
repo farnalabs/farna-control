@@ -275,6 +275,7 @@ import SkeletonBlock from '../../components/shared/SkeletonBlock.vue'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 import { api, type components } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../../lib/api/workspaces'
 
 type Snippet = components['schemas']['SnippetResponse']
 type FolderResponse = components['schemas']['SnippetFolderResponse']
@@ -456,7 +457,8 @@ function tagValues() {
 }
 
 async function createSnippet(): Promise<Snippet | null> {
-  const response = await api.POST('/api/v1/snippets', { body: { name: draft.value.name, slug: draft.value.slug, kind: draft.value.kind, folder_id: draft.value.folderId || null, body: draft.value.body || null, tags: tagValues() } })
+  const workspace_id = await resolveDefaultWorkspaceId()
+  const response = await api.POST('/api/v1/snippets', { body: { name: draft.value.name, slug: draft.value.slug, kind: draft.value.kind, workspace_id, folder_id: draft.value.folderId || null, body: draft.value.body || null, tags: tagValues() } })
   if (response.error) throw response.error
   return (response.data as Snippet | undefined) ?? null
 }

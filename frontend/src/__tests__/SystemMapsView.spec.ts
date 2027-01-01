@@ -25,6 +25,10 @@ vi.mock('../lib/api/client', () => ({
   api: { GET: mockGet, POST: mockPost, DELETE: mockDelete },
   getAccessToken: mockGetAccessToken,
 }))
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('../stores/planStore', () => ({ usePlanStore: () => mockPlanStore }))
 vi.mock('../composables/useCurrentUser', () => ({
   useCurrentUser: () => ({ isOperator: mockIsOperator, isSystemAdmin: mockIsSystemAdmin }),
@@ -325,7 +329,7 @@ describe('SystemMapsView', () => {
 
     await openRowMenu(wrapper)
     await chooseRowMenuItem(wrapper, 'Discover')
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', { body: { name: 'Discovered Map one', description: expect.stringContaining('Discovery from') } })
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', { body: { name: 'Discovered Map one', description: expect.stringContaining('Discovery from'), workspace_id: 'ws-1' } })
     expect(mockPush).toHaveBeenCalledWith('/system-maps/map-9')
 
     await openRowMenu(wrapper)
@@ -481,7 +485,7 @@ describe('SystemMapsView', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps', { body: { name: 'New map', description: 'A description', visibility: 'org', default_map: false } })
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps', { body: { name: 'New map', description: 'A description', visibility: 'org', default_map: false, workspace_id: 'ws-1' } })
     expect(wrapper.find('form').exists()).toBe(false)
   })
 
@@ -500,7 +504,7 @@ describe('SystemMapsView', () => {
     await wrapper.get('[data-testid="system-map-create-submit"]').trigger('click')
     await flushPromises()
 
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps', { body: { name: 'New map', description: '', visibility: 'org', default_map: false } })
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps', { body: { name: 'New map', description: '', visibility: 'org', default_map: false, workspace_id: 'ws-1' } })
     expect(wrapper.find('form').exists()).toBe(false)
   })
 

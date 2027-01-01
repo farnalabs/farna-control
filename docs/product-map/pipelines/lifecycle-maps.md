@@ -6,6 +6,8 @@ code:
   - backend/src/farna/api/routes/lifecycle_maps.py
   - backend/src/farna/api/dependencies.py
   - backend/src/farna/core/lifecycle_map
+  - backend/src/farna/db/models/lifecycle_map.py
+  - backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py
   - frontend/src/stores/lifecycleMaps.ts
   - frontend/src/views/lifecycle-map/LifecycleMapView.vue
 unit-tests:
@@ -42,6 +44,8 @@ through, with edges representing transitions between stages.
 
 ## Behaviors
 
+- [x] Lifecycle maps are workspace-scoped: create and import require an open `workspace_id` (missing gives 422 `workspace_required`), list accepts an optional `workspace_id` filter, and map responses carry `workspace_id` (`backend/src/farna/api/routes/lifecycle_maps.py`, `backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py`)
+      <!-- behaviour: lifecycle-maps-11 | tests: backend/tests/unit/api/test_lifecycle_maps_routes.py::test_create_map_requires_workspace_id, backend/tests/unit/api/test_lifecycle_maps_routes.py::test_import_map_requires_workspace_id, backend/tests/unit/api/test_lifecycle_maps_routes.py::test_create_map_forwards_workspace_and_validates_open, backend/tests/unit/api/test_lifecycle_maps_routes.py::test_import_map_forwards_workspace_and_validates_open, backend/tests/unit/api/test_lifecycle_maps_routes.py::test_list_maps_workspace_filter_validates_open_and_forwards, backend/tests/unit/api/test_lifecycle_maps_routes.py::test_map_detail_carries_workspace_id -->
 - [x] Internal-only concealment (FAR-2200): the `/lifecycle-maps`,
       `/lifecycle-maps/:id` and `/lifecycle-maps/:id/editor` routes carry
       `visibility: unreleased`, an empty `sidebar_group` and the

@@ -24,7 +24,18 @@ from tests.unit.db._migration_graph import assert_single_linear_head, script_dir
 
 _MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0422_definition_workspace_scope_remainder.py"
 _PG_URL_ENV = "FARNA_0422_TEST_PG_URL"
-_TABLES = ("agents", "model_backends", "connector_instances", "environment_profiles", "schemas")
+_TABLES = (
+    "agents",
+    "model_backends",
+    "connector_instances",
+    "environment_profiles",
+    "schemas",
+    "check_suites",
+    "check_datasets",
+    "snippets",
+    "lifecycle_maps",
+    "system_maps",
+)
 
 
 def _load_migration() -> ModuleType:
@@ -48,8 +59,8 @@ def test_migration_adds_workspace_and_visibility_columns_and_verifies() -> None:
     assert module.revision == "0422_definition_workspace_scope_remainder"
     assert module.down_revision == "0421_definition_workspace_scope"
     assert module._WORKSPACE_TABLES == _TABLES
-    assert module._NEW_VISIBILITY_TABLES == ("agents", "schemas")
-    assert module._FORCE_RLS_TABLES == ("workspaces", "agents")
+    assert module._NEW_VISIBILITY_TABLES == ("agents", "schemas", "snippets")
+    assert module._FORCE_RLS_TABLES == ("workspaces", "agents", "system_maps")
     assert "'Default', 'Default workspace', 'org'" in source
     assert "workspace_id IS NULL" in source
     assert "ck_{table}_workspace_id_required" in source
@@ -346,6 +357,31 @@ CREATE TABLE public.schemas (
     id uuid PRIMARY KEY,
     organisation_id uuid NOT NULL,
     name varchar(255) NOT NULL
+);
+CREATE TABLE public.check_suites (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL
+);
+CREATE TABLE public.check_datasets (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL
+);
+CREATE TABLE public.snippets (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL
+);
+CREATE TABLE public.lifecycle_maps (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL
+);
+CREATE TABLE public.system_maps (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL
 )
 """
 
@@ -366,6 +402,11 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
         "connector_instances": [(uuid.uuid4(), org_b)],
         "environment_profiles": [(uuid.uuid4(), org_a)],
         "schemas": [(uuid.uuid4(), org_b), (uuid.uuid4(), org_a)],
+        "check_suites": [(uuid.uuid4(), org_a), (uuid.uuid4(), org_b)],
+        "check_datasets": [(uuid.uuid4(), org_b)],
+        "snippets": [(uuid.uuid4(), org_a), (uuid.uuid4(), org_a)],
+        "lifecycle_maps": [(uuid.uuid4(), org_b)],
+        "system_maps": [(uuid.uuid4(), org_a)],
     }
     with engine.begin() as conn:
         conn.exec_driver_sql(_PRE_0422_DDL)
@@ -398,7 +439,7 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
             assert owned == 0
         checked = conn.execute(sa.text("SELECT conname, convalidated FROM pg_constraint WHERE conname LIKE 'ck_%_workspace_id_required' OR conname LIKE '%_workspace_id_fkey' ORDER BY conname")).all()
         required_names = {f"ck_{table}_workspace_id_required" for table in module._WORKSPACE_TABLES}
-        assert len([row for row in checked if row.conname in required_names]) == 5
+        assert len([row for row in checked if row.conname in required_names]) == 10
         assert all(row.convalidated is True for row in checked if row.conname in required_names)
         fk_names = {f"{table}_workspace_id_fkey" for table in module._WORKSPACE_TABLES} | {f"{table}_owner_team_id_fkey" for table in module._NEW_VISIBILITY_TABLES}
         fks = conn.execute(sa.text("SELECT conname, convalidated, confdeltype FROM pg_constraint WHERE conname = ANY(:names)"), {"names": list(fk_names)}).all()

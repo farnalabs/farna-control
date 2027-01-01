@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.repositories.system_map import SystemMapRepository
 from farna.db.rls import set_rls_user_context
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -51,6 +52,7 @@ async def _publish_two_revisions(
     map_obj = await repo.create_map(
         session,
         organisation_id=org_id,
+        workspace_id=await ensure_workspace_id(session, org_id),
         name=f"Version Aware {uuid.uuid4().hex[:8]}",
         account_id=account_id,
     )
@@ -219,6 +221,7 @@ async def test_by_time_on_map_with_empty_history_returns_none(
     map_obj = await repo.create_map(
         rls_session,
         organisation_id=test_org,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         name=f"Empty History {uuid.uuid4().hex[:8]}",
         account_id=test_user,
     )

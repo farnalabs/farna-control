@@ -1360,7 +1360,15 @@ async def apply_agent_version_plan(
     propagates so the caller's transaction or savepoint rolls back every row
     and attribute change this function made.
     """
+    snippet_workspace_id = agent.workspace_id
+    if plan.new_snippets and snippet_workspace_id is None and session.get_bind().dialect.name == "postgresql":
+        from farna.db.crud.workspace import ensure_default_workspace
+
+        snippet_workspace = await ensure_default_workspace(session, org_id=org_id, created_by=created_by)
+        snippet_workspace_id = snippet_workspace.id
     for snippet in plan.new_snippets:
+        snippet.workspace_id = snippet_workspace_id
+        snippet.visibility = snippet.visibility or "org"
         session.add(snippet)
     for snippet_version in plan.new_snippet_versions:
         session.add(snippet_version)

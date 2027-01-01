@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure
+from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure, resolve_entity_workspace_id
 from farna.cli.apply.models import SnippetEntity
 from farna.cli.apply.plan import KIND_SNIPPET, canonical_hash
 
@@ -115,6 +115,7 @@ def _apply_one_snippet(  # NOSONAR S3776 - one snippet apply step over create, u
                 "name": entity.name,
                 "slug": entity.slug,
                 "kind": entity.kind,
+                "workspace_id": resolve_entity_workspace_id(entity, current_entities),
                 "folder_id": folder_id,
                 "tags": entity.tags,
             },

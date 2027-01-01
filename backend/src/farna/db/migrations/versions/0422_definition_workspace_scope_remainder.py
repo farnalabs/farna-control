@@ -1,13 +1,14 @@
 """Workspace containment for the remaining Phase 1 definition items (ADR 077 / FAR-3808).
 
-Adds ``workspace_id`` (containment FK, ON DELETE RESTRICT) to the batch 1
+Adds ``workspace_id`` (containment FK, ON DELETE RESTRICT) to the ten Phase 1
 definition item tables — ``agents``, ``model_backends``,
-``connector_instances``, ``environment_profiles`` and ``schemas`` — and
-backfills every existing row to its organisation's ``Default`` workspace.
-``agents`` and ``schemas`` — which carried no team-visibility pair — also
-acquire ``visibility`` (default ``'org'``) and ``owner_team_id`` (NULL,
-org-visible) with the house CHECK constraints. No ceiling or team-private
-workspace behaviour is introduced in Phase 1.
+``connector_instances``, ``environment_profiles``, ``schemas``,
+``check_suites``, ``check_datasets``, ``snippets``, ``lifecycle_maps`` and
+``system_maps`` — and backfills every existing row to its organisation's
+``Default`` workspace. ``agents``, ``schemas`` and ``snippets`` — which carried
+no team-visibility pair — also acquire ``visibility`` (default ``'org'``) and
+``owner_team_id`` (NULL, org-visible) with the house CHECK constraints. No
+ceiling or team-private workspace behaviour is introduced in Phase 1.
 
 Expand-only shape
 -----------------
@@ -20,10 +21,10 @@ pipeline pattern).
 
 RLS handling and role precondition
 ----------------------------------
-``workspaces`` (0413) and ``agents`` (0351 baseline) have FORCE ROW LEVEL
-SECURITY. The upgrade temporarily switches FORCE off on those tables and
-restores it before returning; an aborted transaction rolls the switch back with
-the rest of the migration.
+``workspaces`` (0413), ``agents`` and ``system_maps`` (0351 baseline) have
+FORCE ROW LEVEL SECURITY. The upgrade temporarily switches FORCE off on those
+tables and restores it before returning; an aborted transaction rolls the
+switch back with the rest of the migration.
 
 The migration connection should normally be a PostgreSQL superuser. Helm runs
 ``bootstrap_role`` first, and migrations transfer table ownership to
@@ -67,15 +68,20 @@ depends_on: str | Sequence[str] | None = None
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _BATCH_SIZE = 500
 _MIN_UUID = "00000000-0000-0000-0000-000000000000"
-_NEW_VISIBILITY_TABLES: tuple[str, ...] = ("agents", "schemas")
+_NEW_VISIBILITY_TABLES: tuple[str, ...] = ("agents", "schemas", "snippets")
 _WORKSPACE_TABLES: tuple[str, ...] = (
     "agents",
     "model_backends",
     "connector_instances",
     "environment_profiles",
     "schemas",
+    "check_suites",
+    "check_datasets",
+    "snippets",
+    "lifecycle_maps",
+    "system_maps",
 )
-_FORCE_RLS_TABLES: tuple[str, ...] = ("workspaces", "agents")
+_FORCE_RLS_TABLES: tuple[str, ...] = ("workspaces", "agents", "system_maps")
 
 _SEED_DEFAULT_WORKSPACES_SQL = """
 INSERT INTO public.workspaces (organisation_id, name, description, visibility)

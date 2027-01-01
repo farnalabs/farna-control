@@ -43,6 +43,7 @@ _ANCHORED_BINDING_KIND_PATTERN = f"^({'|'.join(VALID_BINDING_KINDS)})$"
 
 class SystemMapCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this system map belongs to (required).")
     description: str | None = Field(None, max_length=2000)
     owner_team_id: uuid.UUID | None = None
     visibility: Literal["org", "team"] = "org"
@@ -126,6 +127,7 @@ class SystemMapResponse(BaseModel):
     description: str | None
     owner_team_id: uuid.UUID | None
     visibility: str
+    workspace_id: uuid.UUID | None = None
     default_map: bool
     published_revision_id: uuid.UUID | None
     account_id: uuid.UUID
@@ -490,6 +492,7 @@ __all__ = [
 
 class SystemMapDiscoveryRequest(BaseModel):
     name: str = Field(default="Discovered System Map", min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace the discovery draft belongs to (required).")
     description: str | None = Field(default=None, max_length=2000)
     model_backend_id: uuid.UUID | None = None
     check_definition_id: uuid.UUID | None = None

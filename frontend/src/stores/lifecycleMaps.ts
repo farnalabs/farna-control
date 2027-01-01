@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useApi } from '../composables/useApi'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import type {
   JourneySummary,
   JourneyDetail,
@@ -565,7 +566,7 @@ export const useLifecycleMapsStore = defineStore('lifecycleMaps', () => {
   }
 
   async function importMap(payload: LifecycleMapTransfer): Promise<LifecycleMapSummary> {
-    const data = await post<LifecycleMapSummary>('/api/v1/lifecycle-maps/import', payload)
+    const data = await post<LifecycleMapSummary>('/api/v1/lifecycle-maps/import', { ...payload, workspace_id: await resolveDefaultWorkspaceId() })
     if (!data) throw new Error('Import returned no map')
     return data
   }

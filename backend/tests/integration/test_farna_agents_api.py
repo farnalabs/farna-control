@@ -15,8 +15,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
+from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
+
 
 os.environ.setdefault("REDIS_URL", "")
 
@@ -204,10 +206,11 @@ async def test_snippet_delete_guard_and_soft_delete_on_postgres(
 ) -> None:
     payload = agents_org
     headers = _headers(payload)
+    workspace_id = await default_workspace_id(db_engine, payload["org_id"])
     snippet = await agents_client.post(
         "/api/v1/snippets",
         headers=headers,
-        json={"name": "Guard snippet", "slug": f"guard-{uuid.uuid4().hex[:8]}", "kind": "role", "body": "Body text."},
+        json={"name": "Guard snippet", "slug": f"guard-{uuid.uuid4().hex[:8]}", "kind": "role", "body": "Body text.", "workspace_id": str(workspace_id)},
     )
     assert snippet.status_code == 201, snippet.text
     snippet_body = snippet.json()
@@ -229,7 +232,7 @@ async def test_snippet_delete_guard_and_soft_delete_on_postgres(
     free = await agents_client.post(
         "/api/v1/snippets",
         headers=headers,
-        json={"name": "Free snippet", "slug": f"free-{uuid.uuid4().hex[:8]}", "kind": "role"},
+        json={"name": "Free snippet", "slug": f"free-{uuid.uuid4().hex[:8]}", "kind": "role", "workspace_id": str(workspace_id)},
     )
     assert free.status_code == 201
     deleted = await agents_client.delete(f"/api/v1/snippets/{free.json()['id']}", headers=headers)

@@ -260,6 +260,7 @@ async def get_system_map_overview(
 @_RETRY_DB
 async def discover_system_map(
     name: str = "Discovered System Map",
+    workspace_id: uuid.UUID | None = None,
     description: str | None = None,
     model_backend_id: uuid.UUID | None = None,
     check_definition_id: uuid.UUID | None = None,
@@ -289,6 +290,8 @@ async def discover_system_map(
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("discover_system_map")
         _require_mcp_internal_system_maps_access()
+        if workspace_id is None:
+            return {"error": "workspace_required", "detail": "workspace_id is required"}
 
         org_id = _ctx_org_id_val()
         user_id = _ctx_user_id_val()
@@ -308,6 +311,7 @@ async def discover_system_map(
         try:
             discovery_request = SystemMapDiscoveryRequest(
                 name=name,
+                workspace_id=workspace_id,
                 description=description,
                 model_backend_id=model_backend_id,
                 check_definition_id=check_definition_id,
@@ -764,6 +768,7 @@ async def list_lifecycle_maps(
     page_size: int = 20,
     owner_team_id: str | None = None,
     include_archived: bool = False,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
@@ -776,6 +781,9 @@ async def list_lifecycle_maps(
             owner_team, owner_err = _parse_uuid_param(owner_team_id, "owner_team_id")
             if owner_err:
                 return owner_err
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
 
         from farna.core.lifecycle_map.service import list_lifecycle_maps as db_list_lifecycle_maps
 
@@ -784,12 +792,23 @@ async def list_lifecycle_maps(
         ps = max(1, min(page_size, 100))
 
         async with _session(org_id) as s:
+            if parsed_workspace_id is not None:
+                from farna.db.crud.workspace import require_workspace_open
+
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
             result = await db_list_lifecycle_maps(
                 s,
                 page=pg,
                 page_size=ps,
                 owner_team_id=owner_team,
                 include_archived=include_archived,
+                workspace_id=parsed_workspace_id,
             )
 
         return {
@@ -800,6 +819,7 @@ async def list_lifecycle_maps(
                     "description": m.description,
                     "owner_team_id": str(m.owner_team_id) if m.owner_team_id else None,
                     "visibility": m.visibility,
+                    "workspace_id": str(m.workspace_id) if m.workspace_id else None,
                     "version": m.version,
                     "content_json": m.content_json,
                     "archived_at": m.archived_at.isoformat() if m.archived_at else None,
@@ -862,6 +882,7 @@ async def get_lifecycle_map(lifecycle_map_id: str) -> dict[str, Any]:
             "description": lm.description,
             "owner_team_id": str(lm.owner_team_id) if lm.owner_team_id else None,
             "visibility": lm.visibility,
+            "workspace_id": str(lm.workspace_id) if lm.workspace_id else None,
             "version": lm.version,
             "content_json": lm.content_json,
             "archived_at": lm.archived_at.isoformat() if lm.archived_at else None,

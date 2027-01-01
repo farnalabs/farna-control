@@ -286,7 +286,7 @@ async def test_delete_organisation_purges_snippet_versions_folders_and_snippets(
             {"id": str(child_folder_id), "oid": str(org_id), "pid": str(folder_id)},
         )
         await conn.execute(
-            text("INSERT INTO snippets (id, organisation_id, name, slug, kind, folder_id) VALUES (:id, :oid, 'Role', 'role', 'role', :fid)"),
+            text("INSERT INTO snippets (id, organisation_id, name, slug, kind, folder_id, workspace_id) VALUES (:id, :oid, 'Role', 'role', 'role', :fid, test_default_workspace(:oid))"),
             {"id": str(snippet_id), "oid": str(org_id), "fid": str(folder_id)},
         )
         await conn.execute(

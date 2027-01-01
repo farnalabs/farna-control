@@ -22,6 +22,10 @@ vi.mock('../lib/api/client', () => ({
   api: { GET: mockGet, POST: mockPost },
   getAccessToken: mockGetAccessToken,
 }))
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('../stores/planStore', () => ({ usePlanStore: () => mockPlanStore }))
 vi.mock('../composables/useCurrentUser', () => ({
   useCurrentUser: () => ({ isOperator: mockIsOperator, isSystemAdmin: mockIsSystemAdmin }),
@@ -683,7 +687,7 @@ describe('SystemMapDetailView authoring actions', () => {
     await flushPromises()
 
     expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', expect.objectContaining({
-      body: { name: expect.any(String), description: expect.any(String) },
+      body: { name: expect.any(String), description: expect.any(String), workspace_id: 'ws-1' },
     }))
     expect(wrapper.findComponent(DiscoveryStub).exists()).toBe(true)
   })

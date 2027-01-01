@@ -68,6 +68,8 @@ class Snippet(SoftDeleteMixin, OrgScoped):
         CheckConstraint(f"kind IN ({', '.join(repr(value) for value in SNIPPET_KINDS)})", name="ck_snippets_kind"),
         CheckConstraint("slug <> ''", name="ck_snippets_slug_not_empty"),
         CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_snippets_name_not_empty"),
+        CheckConstraint("visibility IN ('org', 'team')", name="ck_snippets_visibility"),
+        CheckConstraint("visibility = 'org' OR owner_team_id IS NOT NULL", name="ck_snippets_team_owner"),
         Index(
             "uq_snippets_org_slug_live",
             "organisation_id",
@@ -89,6 +91,9 @@ class Snippet(SoftDeleteMixin, OrgScoped):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     slug: Mapped[str] = mapped_column(String(255), nullable=False)
     kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    visibility: Mapped[str] = mapped_column(String(10), nullable=False, server_default="org")
+    owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), nullable=True, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
 
 
 class SnippetVersion(OrgScoped):

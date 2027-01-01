@@ -101,6 +101,7 @@ from farna.core.node_output_split import node_return
 from farna.db.crud._gate_advisory_lock import acquire_gate_advisory_lock, with_gate_advisory_lock
 from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.run_node_outputs import read_run_blobs
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.check import Check
 from farna.db.models.check_dataset import CheckDataset
 from farna.db.models.check_result import CheckResult
@@ -2112,6 +2113,7 @@ async def update_suite_alerting(
 
 class CreateCheckDatasetRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = None
     owner_team_id: uuid.UUID | None = None
     visibility: str = Field(default="org", pattern=_VISIBILITY_PATTERN)
 
@@ -2128,6 +2130,7 @@ class CheckDatasetResponse(BaseModel):
     version: int
     owner_team_id: uuid.UUID | None = None
     visibility: str = "org"
+    workspace_id: uuid.UUID | None = None
     organisation_id: uuid.UUID
     created_at: Any = None
     updated_at: Any = None
@@ -2148,6 +2151,7 @@ def _check_dataset_response(dataset: CheckDataset) -> CheckDatasetResponse:
         version=dataset.version,
         owner_team_id=dataset.owner_team_id,
         visibility=dataset.visibility,
+        workspace_id=dataset.workspace_id,
         organisation_id=dataset.organisation_id,
         created_at=_iso_or_none(dataset.created_at),
         updated_at=_iso_or_none(dataset.updated_at),
@@ -2178,13 +2182,22 @@ async def create_check_dataset(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only admins can create check datasets",
         )
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
             dataset = CheckDataset(
                 organisation_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 owner_team_id=req.owner_team_id,
                 visibility=req.visibility,
@@ -2216,6 +2229,7 @@ async def create_check_dataset(
 async def list_check_datasets(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECK_LIST),
 ) -> CheckDatasetListResponse:
@@ -2224,6 +2238,14 @@ async def list_check_datasets(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
 
             from sqlalchemy import func as sa_func
 
@@ -2231,18 +2253,15 @@ async def list_check_datasets(
                 CheckDataset.organisation_id == principal.organisation_id,
                 CheckDataset.deleted_at.is_(None),
             )
-            total = (await session.execute(total_q)).scalar() or 0
-
-            q = (
-                select(CheckDataset)
-                .where(
-                    CheckDataset.organisation_id == principal.organisation_id,
-                    CheckDataset.deleted_at.is_(None),
-                )
-                .order_by(CheckDataset.created_at.desc())
-                .offset((page - 1) * page_size)
-                .limit(page_size)
+            q = select(CheckDataset).where(
+                CheckDataset.organisation_id == principal.organisation_id,
+                CheckDataset.deleted_at.is_(None),
             )
+            if workspace_id is not None:
+                total_q = total_q.where(CheckDataset.workspace_id == workspace_id)
+                q = q.where(CheckDataset.workspace_id == workspace_id)
+            total = (await session.execute(total_q)).scalar() or 0
+            q = q.order_by(CheckDataset.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
             rows = (await session.execute(q)).scalars().all()
     except SQLAlchemyError as exc:
         raise_session_contract_error(exc, "checks.list_check_datasets")
@@ -2404,6 +2423,7 @@ async def delete_check_dataset(
 
 class CreateCheckSuiteRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = None
     description: str | None = Field(None, max_length=2000)
     owner_team_id: uuid.UUID | None = None
     visibility: str = Field(default="org", pattern=_VISIBILITY_PATTERN)
@@ -2423,6 +2443,7 @@ class CheckSuiteResponse(BaseModel):
     version: int = 1
     owner_team_id: uuid.UUID | None = None
     visibility: str = "org"
+    workspace_id: uuid.UUID | None = None
     organisation_id: uuid.UUID
     check_definition_ids: list[uuid.UUID] = Field(default_factory=list)
     created_at: Any = None
@@ -2445,6 +2466,7 @@ def _check_suite_response(suite: CheckSuite) -> CheckSuiteResponse:
         version=suite.version,
         owner_team_id=suite.owner_team_id,
         visibility=suite.visibility,
+        workspace_id=suite.workspace_id,
         organisation_id=suite.organisation_id,
         check_definition_ids=suite.check_definition_ids or [],
         created_at=_iso_or_none(suite.created_at),
@@ -2476,13 +2498,22 @@ async def create_check_suite(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only admins can create check suites",
         )
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
             suite = CheckSuite(
                 organisation_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 description=req.description,
                 owner_team_id=req.owner_team_id,
@@ -2515,6 +2546,7 @@ async def create_check_suite(
 async def list_check_suites(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECK_LIST),
 ) -> CheckSuiteListResponse:
@@ -2523,15 +2555,26 @@ async def list_check_suites(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
 
             from sqlalchemy import func as sa_func
 
             total_q = select(sa_func.count(CheckSuite.id)).where(
                 CheckSuite.organisation_id == principal.organisation_id,
             )
+            q = select(CheckSuite).where(CheckSuite.organisation_id == principal.organisation_id)
+            if workspace_id is not None:
+                total_q = total_q.where(CheckSuite.workspace_id == workspace_id)
+                q = q.where(CheckSuite.workspace_id == workspace_id)
             total = (await session.execute(total_q)).scalar() or 0
-
-            q = select(CheckSuite).where(CheckSuite.organisation_id == principal.organisation_id).order_by(CheckSuite.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+            q = q.order_by(CheckSuite.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
             rows = (await session.execute(q)).scalars().all()
     except SQLAlchemyError as exc:
         raise_session_contract_error(exc, "checks.list_check_suites")

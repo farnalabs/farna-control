@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure
+from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure, resolve_entity_workspace_id
 from farna.cli.apply.models import SystemMapEntity
 from farna.cli.apply.plan import KIND_SYSTEM_MAP
 
@@ -76,9 +76,9 @@ def build_desired_views(
     return desired, blocked
 
 
-def _create_payload(entity: SystemMapEntity) -> dict[str, Any]:
+def _create_payload(entity: SystemMapEntity, workspace_id: str) -> dict[str, Any]:
     """Build the POST /api/v1/system-maps body for a declared system map."""
-    return entity.create_payload()
+    return {**entity.create_payload(), "workspace_id": workspace_id}
 
 
 def _update_payload(entity: SystemMapEntity) -> dict[str, Any]:
@@ -103,6 +103,7 @@ def _apply_one_system_map(
     entity: SystemMapEntity,
     status: str,
     *,
+    current_entities: dict[str, Any],
     current_system_maps: dict[str, dict[str, Any]],
     map_ids: dict[str, str],
 ) -> str:
@@ -119,7 +120,7 @@ def _apply_one_system_map(
     so that a revision failure can clean it up.
     """
     if status == "created":
-        response = executor._post("/system-maps", _create_payload(entity))
+        response = executor._post("/system-maps", _create_payload(entity, resolve_entity_workspace_id(entity, current_entities)))
         map_id = str(response["id"])
         # Add to map_ids immediately so a revision failure can clean it up
         map_ids[entity.name] = map_id
@@ -188,6 +189,7 @@ def apply_system_maps(
                     executor,
                     entity,
                     status,
+                    current_entities=current_entities,
                     current_system_maps=current_system_maps,
                     map_ids=map_ids,
                 )

@@ -27,7 +27,7 @@ BLOCKING_INDEX_ACCEPTANCES: dict[str, str] = {
     "0416_run_budget_reservations_terminal_prune_index": "the single-transaction migration cannot build concurrently; the partial terminal-state prune index is bounded by the 90-day retention window and the single-transaction build matches the house pattern",
     "0420_unattributed_preauth_errors": "the single-transaction migration cannot build concurrently; the plain build holds a SHARE lock on error_events for one full heap scan and writes no index entries because the attribution column is added in the same migration",
     "0421_definition_workspace_scope": "the single-transaction migration cannot build concurrently; the definition tables are small, the four workspace_id indexes back the containment foreign key, and the two ix_*_owner_team_id indexes back the team-owner foreign keys",
-    "0422_definition_workspace_scope_remainder": "the single-transaction migration cannot build concurrently; the five definition tables are small, and the workspace_id plus owner_team_id indexes back newly-added containment and ownership foreign keys",
+    "0422_definition_workspace_scope_remainder": "the single-transaction migration cannot build concurrently; the ten definition tables are small, and the workspace_id plus owner_team_id indexes back newly-added containment and ownership foreign keys",
 }
 
 

@@ -194,6 +194,7 @@ class TestSnippetPlanAndApply:
         create_payload = json.loads(create_route.calls.last.request.content)
         assert create_payload["folder_id"] == _FOLDER_ID
         assert create_payload["tags"] == ["Python", "Review"]
+        assert create_payload["workspace_id"] == "00000000-0000-0000-0000-0000000000a0"
 
     @respx.mock
     def test_existing_matching_snippet_is_unchanged(self) -> None:

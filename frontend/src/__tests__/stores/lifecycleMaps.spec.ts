@@ -9,6 +9,10 @@ vi.mock('../../lib/api/auth', () => ({
   exitToLogin: vi.fn(),
 }))
 
+vi.mock('../../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 import { useLifecycleMapsStore, updatedSinceForPeriod } from '../../stores/lifecycleMaps'
 import type { LifecycleMap, LifecycleMapStage, LifecycleMapVersion, LifecycleStage } from '../../stores/lifecycleMaps'
 import type { JourneySummary, LifecycleMapTransfer } from '../../types/lifecycleMap'
@@ -539,7 +543,7 @@ describe('useLifecycleMapsStore', () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/v1/lifecycle-maps/import',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify(envelope) }),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ ...envelope, workspace_id: 'ws-1' }) }),
     )
     expect(result.id).toBe('map-9')
     expect(store.error).toBeNull()

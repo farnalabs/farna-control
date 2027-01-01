@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
@@ -59,7 +60,8 @@ _AUTH_HEADERS = {"Authorization": f"Bearer {_KEY}"}
 _COLLECTION = "/api/v1/system-maps"
 _MAP = f"/api/v1/system-maps/{_MAP_ID}"
 _REVISIONS = f"/api/v1/system-maps/{_MAP_ID}/revisions"
-_CREATE_BODY = {"name": "Apply Map", "visibility": "org"}
+_WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
+_CREATE_BODY = {"name": "Apply Map", "visibility": "org", "workspace_id": str(_WS_ID)}
 _UPDATE_BODY = {"description": "updated by apply"}
 _REVISION_BODY = {"nodes": [], "relationships": [], "loop_configs": [], "notes": ""}
 
@@ -90,6 +92,7 @@ def _map_row(**overrides: Any) -> SimpleNamespace:
         description="a declared map",
         owner_team_id=None,
         visibility="org",
+        workspace_id=_WS_ID,
         default_map=False,
         published_revision_id=_REV_ID,
         account_id=_USER_ID,
@@ -267,6 +270,12 @@ def _route(method: str, path: str) -> Any:
 # ---------------------------------------------------------------------------
 # Structural: every widened route really resolves an any-credential principal.
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Any:
+    with patch("farna.api.routes.system_maps.require_workspace_open", new_callable=AsyncMock):
+        yield
 
 
 class TestWidenedRoutesResolveAnyCredential:

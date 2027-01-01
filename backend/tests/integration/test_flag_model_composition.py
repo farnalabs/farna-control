@@ -54,8 +54,10 @@ from farna.auth.jwt import create_access_token
 from farna.core.feature_flags import FeatureFlagRegistry
 from farna.core.license import clear_license
 from farna.db.soft_delete import register_soft_delete_filter
+from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
+
 
 _VALID_32 = "a" * 32
 #: Cross-worker advisory-lock key: the flag catalog is install-wide, so tests
@@ -336,10 +338,11 @@ async def _assert_flag_surfaces(
         assert org_flag is None
 
 
-async def _discover_system_map(client: AsyncClient, headers: dict[str, str]):
+async def _discover_system_map(client: AsyncClient, headers: dict[str, str], *, org_id: uuid.UUID, db_engine: AsyncEngine):
+    workspace_id = await default_workspace_id(db_engine, org_id)
     return await client.post(
         "/api/v1/system-maps/discover",
-        json={"name": f"flag-composition-{uuid.uuid4().hex[:8]}"},
+        json={"name": f"flag-composition-{uuid.uuid4().hex[:8]}", "workspace_id": str(workspace_id)},
         headers=headers,
     )
 
@@ -381,7 +384,7 @@ async def test_instance_kill_beats_organisation_on_for_every_reader(
         position="on",
         org_admin_listed=True,
     )
-    allowed = await _discover_system_map(flag_client, org_headers)
+    allowed = await _discover_system_map(flag_client, org_headers, org_id=org_id, db_engine=db_engine)
     assert allowed.status_code == 201, allowed.text
 
     # L3: the instance kills the flag. It beats the organisation On position.
@@ -403,7 +406,7 @@ async def test_instance_kill_beats_organisation_on_for_every_reader(
         position="on",
         org_admin_listed=True,
     )
-    refused = await _discover_system_map(flag_client, org_headers)
+    refused = await _discover_system_map(flag_client, org_headers, org_id=org_id, db_engine=db_engine)
     assert refused.status_code == 402, refused.text
     problem = refused.json()
     assert problem["type"] == "urn:problem:modulo:feature_required"
@@ -427,7 +430,7 @@ async def test_instance_kill_beats_organisation_on_for_every_reader(
         position="on",
         org_admin_listed=True,
     )
-    allowed_again = await _discover_system_map(flag_client, org_headers)
+    allowed_again = await _discover_system_map(flag_client, org_headers, org_id=org_id, db_engine=db_engine)
     assert allowed_again.status_code == 201, allowed_again.text
 
 
@@ -451,7 +454,7 @@ async def test_organisation_position_off_available_and_on_compose_through_every_
         position=None,
         org_admin_listed=True,
     )
-    baseline_denied = await _discover_system_map(flag_client, org_headers)
+    baseline_denied = await _discover_system_map(flag_client, org_headers, org_id=org_id, db_engine=db_engine)
     assert baseline_denied.status_code == 402, baseline_denied.text
 
     # Off: disabled with source organisation and refused by the enforcement gate.
@@ -473,7 +476,7 @@ async def test_organisation_position_off_available_and_on_compose_through_every_
         position="off",
         org_admin_listed=True,
     )
-    off_denied = await _discover_system_map(flag_client, org_headers)
+    off_denied = await _discover_system_map(flag_client, org_headers, org_id=org_id, db_engine=db_engine)
     assert off_denied.status_code == 402, off_denied.text
     assert off_denied.json()["instance"] == _SYSTEM_MAPS
 
@@ -496,7 +499,7 @@ async def test_organisation_position_off_available_and_on_compose_through_every_
         position="available",
         org_admin_listed=True,
     )
-    available_allowed = await _discover_system_map(flag_client, org_headers)
+    available_allowed = await _discover_system_map(flag_client, org_headers, org_id=org_id, db_engine=db_engine)
     assert available_allowed.status_code == 201, available_allowed.text
 
     # On: allowed, source organisation.
@@ -518,7 +521,7 @@ async def test_organisation_position_off_available_and_on_compose_through_every_
         position="on",
         org_admin_listed=True,
     )
-    on_allowed = await _discover_system_map(flag_client, org_headers)
+    on_allowed = await _discover_system_map(flag_client, org_headers, org_id=org_id, db_engine=db_engine)
     assert on_allowed.status_code == 201, on_allowed.text
 
 

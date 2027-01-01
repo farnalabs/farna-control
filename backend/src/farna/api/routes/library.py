@@ -3680,9 +3680,15 @@ async def create_lifecycle_map_from_primitive_endpoint(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail=(f"Primitive type '{primitive.primitive_type}' is not '{LIFECYCLE_MAP_PRIMITIVE_TYPE}'"),
                 )
+            workspace = await ensure_default_workspace(
+                session,
+                org_id=principal.organisation_id,
+                created_by=principal.account_id,
+            )
             lifecycle_map = await materialize_map_from_primitive(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace.id,
                 account_id=principal.account_id,
                 primitive=primitive,
             )

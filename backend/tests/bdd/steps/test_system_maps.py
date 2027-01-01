@@ -44,6 +44,7 @@ _CONNECTOR_ID = uuid.UUID("11111111-2222-3333-4444-555555555563")
 _FOLDER_ID = uuid.UUID("11111111-2222-3333-4444-555555555564")
 
 _BASE = "/api/v1/system-maps"
+_WORKSPACE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 
 def _store_response(request: Any, ctx: dict[str, Any], resp: Any) -> None:
@@ -96,6 +97,7 @@ def _map_row(*, published_revision_id: uuid.UUID | None = _REV_ID) -> SimpleName
         description=None,
         owner_team_id=None,
         visibility="org",
+        workspace_id=uuid.UUID(_WORKSPACE_ID),
         default_map=False,
         published_revision_id=published_revision_id,
         account_id=USER_ID,
@@ -284,10 +286,11 @@ def request_discovery(
     ctx["persisted_discovery"] = persisted
     client = request.node._client
     with (
+        patch("farna.api.routes.system_maps.require_workspace_open", new=AsyncMock()),
         patch.object(SystemMapDiscoveryRepository, "get_or_create_draft", new=AsyncMock(side_effect=_get_or_create)),
         patch.object(SystemMapDiscoveryRepository, "save_discovery_revision", new=AsyncMock(side_effect=_save)),
     ):
-        resp = client.post(f"{_BASE}/discover", json={"name": name})
+        resp = client.post(f"{_BASE}/discover", json={"name": name, "workspace_id": _WORKSPACE_ID})
     _store_response(request, ctx, resp)
 
 

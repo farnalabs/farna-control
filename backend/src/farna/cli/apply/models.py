@@ -1383,6 +1383,11 @@ class SnippetEntity(BaseModel):
 
     slug: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=255)
+    workspace: str | None = Field(
+        default=None,
+        max_length=255,
+        description=("Target workspace, declared by workspace NAME (case-insensitive) or UUID. When omitted, apply resolves the organisation's Default workspace. Used on CREATE only; apply cannot move a snippet between workspaces."),
+    )
     kind: Literal["role", "guidance"]
     folder: str | None = Field(default=None, min_length=1, max_length=255)
     tags: list[str] = Field(default_factory=list)
@@ -1887,6 +1892,11 @@ class SystemMapEntity(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=255)
+    workspace: str | None = Field(
+        default=None,
+        max_length=255,
+        description=("Target workspace, declared by workspace NAME (case-insensitive) or UUID. When omitted, apply resolves the organisation's Default workspace. Used on CREATE only; apply cannot move a system map between workspaces."),
+    )
     description: str | None = Field(default=None, max_length=2000)
     owner_team_id: uuid.UUID | None = None
     visibility: str = "org"  # "org" or "team"

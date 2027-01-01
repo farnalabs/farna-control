@@ -8,11 +8,13 @@ from typing import Any
 from farna.api.mcp_audit import mcp_audited
 from farna.api.mcp_server import (
     _RETRY_DB,
+    _parse_optional_uuid,
     mcp,
 )
 from farna.api.mcp_tools._farna_agents import agent_mcp_tool, secret_use_actor_from_mcp
 from farna.api.mcp_tools._patch_surface import (
     _ctx_org_id_val,
+    _ctx_role_val,
     _ctx_user_id_val,
     _parse_uuid_param,
     _session,
@@ -77,6 +79,9 @@ def _snippet_dict(snippet: Snippet, *, tags: list[str], latest: SnippetVersion |
         "name": snippet.name,
         "slug": snippet.slug,
         "kind": snippet.kind,
+        "visibility": snippet.visibility,
+        "owner_team_id": str(snippet.owner_team_id) if snippet.owner_team_id else None,
+        "workspace_id": str(snippet.workspace_id) if snippet.workspace_id else None,
         "tags": tags,
         "latest_version": _snippet_version_dict(latest) if latest is not None else None,
         "created_at": _snippet_iso(snippet.created_at),
@@ -118,13 +123,27 @@ async def list_snippets(
     search: str | None = None,
     cursor: str | None = None,
     limit: int = 20,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     org_id = _ctx_org_id_val()
     parsed_folder, folder_err = _parse_or_error(folder_id, "folder_id") if folder_id else (None, None)
     if folder_err:
         return folder_err
+    parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+    if workspace_err is not None:
+        return workspace_err
     lim = max(1, min(limit, 100))
     async with _session(org_id) as s:
+        if parsed_workspace_id is not None:
+            from farna.db.crud.workspace import require_workspace_open
+
+            await require_workspace_open(
+                s,
+                workspace_id=parsed_workspace_id,
+                org_id=org_id,
+                account_id=_ctx_user_id_val(),
+                org_role=_ctx_role_val(),
+            )
         page = await db_list_snippets(
             s,
             org_id=org_id,
@@ -133,6 +152,7 @@ async def list_snippets(
             search=search,
             cursor=cursor,
             limit=lim,
+            workspace_id=parsed_workspace_id,
         )
         ids = [item.id for item in page.items]
         tags = await tags_for_snippets(s, org_id=org_id, snippet_ids=ids)
@@ -164,6 +184,7 @@ async def create_snippet(
     name: str,
     slug: str,
     kind: str,
+    workspace_id: str | None = None,
     folder_id: str | None = None,
     snippet_body: str | None = None,
     config_json: dict[str, Any] | None = None,
@@ -174,10 +195,25 @@ async def create_snippet(
     parsed_folder, folder_err = _parse_or_error(folder_id, "folder_id") if folder_id else (None, None)
     if folder_err:
         return folder_err
+    parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+    if workspace_err is not None:
+        return workspace_err
+    if parsed_workspace_id is None:
+        return {"error": "workspace_required", "detail": "workspace_id is required"}
+    from farna.db.crud.workspace import require_workspace_open
+
     async with _session(org_id) as s:
+        await require_workspace_open(
+            s,
+            workspace_id=parsed_workspace_id,
+            org_id=org_id,
+            account_id=account_id,
+            org_role=_ctx_role_val(),
+        )
         snippet, version, tag_rows = await create_snippet_service(
             s,
             org_id=org_id,
+            workspace_id=parsed_workspace_id,
             account_id=account_id,
             name=name,
             slug=slug,

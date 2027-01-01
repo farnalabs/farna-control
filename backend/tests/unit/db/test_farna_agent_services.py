@@ -89,6 +89,7 @@ from farna.settings import get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
+    WORKSPACE_ID,
     audit_events_for,
     create_test_engine,
     seed_agent,
@@ -150,6 +151,7 @@ async def _snippet_flow(session: AsyncSession) -> tuple[uuid.UUID, uuid.UUID]:
     snippet, version, tags = await create_snippet_service(
         session,
         org_id=ORG_ID,
+        workspace_id=WORKSPACE_ID,
         account_id=ACCOUNT_ID,
         name="House Style",
         slug="house-style",
@@ -199,6 +201,7 @@ async def test_snippet_crud_versions_filters_and_tags(engine: AsyncEngine) -> No
         snippet, version, tags = await create_snippet_service(
             session,
             org_id=ORG_ID,
+            workspace_id=WORKSPACE_ID,
             account_id=ACCOUNT_ID,
             name="House Style",
             slug="house-style",
@@ -323,6 +326,7 @@ async def test_snippet_validation_errors(engine: AsyncEngine) -> None:
             await create_snippet_service(
                 session,
                 org_id=ORG_ID,
+                workspace_id=WORKSPACE_ID,
                 account_id=ACCOUNT_ID,
                 name="Bad",
                 slug="Bad Slug",
@@ -336,6 +340,7 @@ async def test_snippet_validation_errors(engine: AsyncEngine) -> None:
             await create_snippet_service(
                 session,
                 org_id=ORG_ID,
+                workspace_id=WORKSPACE_ID,
                 account_id=ACCOUNT_ID,
                 name="Bad",
                 slug="bad",
@@ -349,6 +354,7 @@ async def test_snippet_validation_errors(engine: AsyncEngine) -> None:
             await create_snippet_service(
                 session,
                 org_id=ORG_ID,
+                workspace_id=WORKSPACE_ID,
                 account_id=ACCOUNT_ID,
                 name="Bad",
                 slug="bad",
@@ -382,6 +388,7 @@ async def test_publish_parent_child_preview_and_export(engine: AsyncEngine, regi
         _snippet, role_version, _tags = await create_snippet_service(
             session,
             org_id=ORG_ID,
+            workspace_id=WORKSPACE_ID,
             account_id=ACCOUNT_ID,
             name="Role",
             slug="role-guide",
@@ -394,6 +401,7 @@ async def test_publish_parent_child_preview_and_export(engine: AsyncEngine, regi
         guidance, guide_version, _ = await create_snippet_service(
             session,
             org_id=ORG_ID,
+            workspace_id=WORKSPACE_ID,
             account_id=ACCOUNT_ID,
             name="Guide",
             slug="python-guide",
@@ -647,6 +655,7 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
         snippet, role_version, _ = await create_snippet_service(
             session,
             org_id=ORG_ID,
+            workspace_id=WORKSPACE_ID,
             account_id=ACCOUNT_ID,
             name="Role",
             slug="role-edit",
@@ -1147,6 +1156,7 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
         snippet, role_version, _ = await create_snippet_service(
             session,
             org_id=ORG_ID,
+            workspace_id=WORKSPACE_ID,
             account_id=ACCOUNT_ID,
             name="Referenced",
             slug="referenced",
@@ -1173,13 +1183,13 @@ async def test_crud_direct_validation_and_empty_paths(engine: AsyncEngine) -> No
     factory = session_factory(engine)
     async with factory() as session, session.begin():
         with pytest.raises(AgentValidationError):
-            await crud_create_snippet(session, org_id=ORG_ID, name=" ", slug="ok", kind="role")
+            await crud_create_snippet(session, org_id=ORG_ID, workspace_id=WORKSPACE_ID, name=" ", slug="ok", kind="role")
         with pytest.raises(AgentValidationError):
-            await crud_create_snippet(session, org_id=ORG_ID, name="ok", slug=None, kind="role")  # type: ignore[arg-type]
+            await crud_create_snippet(session, org_id=ORG_ID, workspace_id=WORKSPACE_ID, name="ok", slug=None, kind="role")  # type: ignore[arg-type]
         with pytest.raises(AgentValidationError):
-            await crud_create_snippet(session, org_id=ORG_ID, name="ok", slug="ok", kind="other")
+            await crud_create_snippet(session, org_id=ORG_ID, workspace_id=WORKSPACE_ID, name="ok", slug="ok", kind="other")
         assert await crud_update_snippet(session, uuid.uuid4(), {"name": "x"}, org_id=ORG_ID) is None
-        created = await crud_create_snippet(session, org_id=ORG_ID, name="ok", slug="ok-slug", kind="role")
+        created = await crud_create_snippet(session, org_id=ORG_ID, workspace_id=WORKSPACE_ID, name="ok", slug="ok-slug", kind="role")
         with pytest.raises(AgentValidationError):
             await crud_update_snippet(session, created.id, {"name": " "}, org_id=ORG_ID)
         assert await crud_delete_snippet(session, uuid.uuid4(), org_id=ORG_ID) is False
@@ -1326,6 +1336,7 @@ async def test_service_validation_branches(engine: AsyncEngine, registry: None) 
         snippet, version, _ = await create_snippet_service(
             session,
             org_id=ORG_ID,
+            workspace_id=WORKSPACE_ID,
             account_id=ACCOUNT_ID,
             name="Temp",
             slug="temp-snippet",
@@ -1514,6 +1525,7 @@ async def test_chain_edge_cases_model_resolution_and_export_tamper(engine: Async
         snippet, snippet_version, _ = await create_snippet_service(
             session,
             org_id=ORG_ID,
+            workspace_id=WORKSPACE_ID,
             account_id=ACCOUNT_ID,
             name="Ephemeral",
             slug="ephemeral",
@@ -1677,6 +1689,7 @@ async def test_parent_validation_and_inherited_snippet_targets(engine: AsyncEngi
         snippet, version, _ = await create_snippet_service(
             session,
             org_id=ORG_ID,
+            workspace_id=WORKSPACE_ID,
             account_id=ACCOUNT_ID,
             name="Base",
             slug="base-snippet",
@@ -1871,7 +1884,7 @@ async def test_extra_branch_paths(engine: AsyncEngine, registry: None) -> None:
     factory = session_factory(engine)
     async with factory() as session, session.begin():
         agent = await seed_agent(session)
-        created = await crud_create_snippet(session, org_id=ORG_ID, name="NoBody", slug="no-body", kind="role")
+        created = await crud_create_snippet(session, org_id=ORG_ID, workspace_id=WORKSPACE_ID, name="NoBody", slug="no-body", kind="role")
         updated = await crud_update_snippet(session, created.id, {"folder_id": None}, org_id=ORG_ID)
         assert updated is not None
         assert mask_resolution_json({"secretRefs": "not-a-list"}) == {"secretRefs": "not-a-list"}

@@ -1794,11 +1794,11 @@ def _find(
 def _workspace_lookup_needed(wants_pipelines: bool, config: Any) -> bool:
     """Whether this config needs the workspace lookup table for create resolution.
 
-    Pipelines require a declared workspace; schemas, model backends and agents
-    resolve an omitted declaration to the Default workspace, so any of them in
-    the config needs the lookup.
+    Pipelines require a declared workspace; schemas, model backends, agents,
+    snippets and system maps resolve an omitted declaration to the Default
+    workspace, so any of them in the config needs the lookup.
     """
-    return wants_pipelines or bool(config.entities.schemas) or bool(config.entities.model_backends) or bool(config.entities.agents)
+    return wants_pipelines or bool(config.entities.schemas) or bool(config.entities.model_backends) or bool(config.entities.agents) or bool(config.entities.snippets) or bool(config.entities.system_maps)
 
 
 def resolve_workspace_declaration(declared_raw: str | None, current_entities: dict[str, Any]) -> str:

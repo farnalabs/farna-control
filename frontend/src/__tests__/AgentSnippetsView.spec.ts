@@ -22,6 +22,10 @@ vi.mock('vue-router', async () => {
   return actual
 })
 
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('../lib/api/client', () => ({
   getAccessToken: () => `h.${btoa(JSON.stringify({ org_role: tokenState.role }))}.s`,
   api: {

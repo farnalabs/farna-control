@@ -395,7 +395,7 @@ def _materialized_content(content_json: dict[str, object]) -> dict[str, object]:
     session.add = MagicMock()
     session.execute = AsyncMock(return_value=[])
     with patch("farna.core.lifecycle_map.service.LifecycleMap", return_value=MagicMock()) as model_cls:
-        asyncio.run(materialize_map_from_primitive(session, org_id=uuid.uuid4(), account_id=uuid.uuid4(), primitive=primitive))
+        asyncio.run(materialize_map_from_primitive(session, org_id=uuid.uuid4(), workspace_id=uuid.uuid4(), account_id=uuid.uuid4(), primitive=primitive))
     return model_cls.call_args.kwargs["content_json"]  # type: ignore[no-any-return]
 
 

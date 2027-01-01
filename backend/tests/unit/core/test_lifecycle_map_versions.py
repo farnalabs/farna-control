@@ -68,6 +68,13 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _MAP_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
 _PIPE_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
+_WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
+
+
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> AsyncGenerator[None, None]:
+    with patch("farna.api.routes.lifecycle_maps.require_workspace_open", new_callable=AsyncMock):
+        yield
 
 
 @pytest.fixture
@@ -86,6 +93,7 @@ def _make_map(**overrides: object) -> MagicMock:
     m.description = overrides.get("description")
     m.owner_team_id = overrides.get("owner_team_id")
     m.visibility = overrides.get("visibility", "org")
+    m.workspace_id = overrides.get("workspace_id", _WS_ID)
     m.version = overrides.get("version", 1)
     m.content_json = overrides.get("content_json", {})
     m.archived_at = overrides.get("archived_at")
@@ -1032,6 +1040,7 @@ async def test_create_lifecycle_map_stamps_updated_by_as_account_id(session: Asy
         result = await create_lifecycle_map(
             session,
             org_id=_ORG_ID,
+            workspace_id=_WS_ID,
             name="Release Plan",
             account_id=_ACCOUNT_ID,
             content_json={"stages": [{"id": "s1", "name": "Manual", "type": "manual"}]},
@@ -1469,6 +1478,7 @@ async def test_create_lifecycle_map_rejects_pipeline_registered_elsewhere(sessio
         await create_lifecycle_map(
             session,
             org_id=_ORG_ID,
+            workspace_id=_WS_ID,
             name="Release Plan",
             account_id=_ACCOUNT_ID,
             content_json={"stages": [{"id": "s1", "name": "Build", "type": "farna_control", "pipeline_id": str(_PIPE_ID)}]},
@@ -1482,6 +1492,7 @@ async def test_create_lifecycle_map_without_pipeline_ids_skips_uniqueness_query(
         result = await create_lifecycle_map(
             session,
             org_id=_ORG_ID,
+            workspace_id=_WS_ID,
             name="No Pipelines",
             account_id=_ACCOUNT_ID,
             content_json={"stages": [{"id": "s1", "name": "Manual", "type": "manual"}]},
@@ -1500,6 +1511,7 @@ async def test_create_lifecycle_map_validates_content_when_provided(session: Asy
         await create_lifecycle_map(
             session,
             org_id=_ORG_ID,
+            workspace_id=_WS_ID,
             name="Broken",
             account_id=_ACCOUNT_ID,
             content_json={
@@ -1636,7 +1648,7 @@ async def test_create_route_maps_pipeline_conflict_to_409() -> None:
     ):
         await _assert_conflict_409(
             create_lifecycle_map_endpoint,
-            req=LifecycleMapCreate(name="Release Plan", content_json={"stages": []}),
+            req=LifecycleMapCreate(workspace_id=_WS_ID, name="Release Plan", content_json={"stages": []}),
             session=_route_session(),
             principal=_RoutePrincipal(),
         )
@@ -1825,7 +1837,7 @@ async def test_create_route_maps_content_error_to_422_when_content_provided() ->
         pytest.raises(HTTPException) as excinfo,
     ):
         await create_lifecycle_map_endpoint(
-            req=LifecycleMapCreate(name="Broken", content_json={"stages": [], "edges": []}),
+            req=LifecycleMapCreate(workspace_id=_WS_ID, name="Broken", content_json={"stages": [], "edges": []}),
             session=_route_session(),
             principal=_RoutePrincipal(),
         )
@@ -1854,7 +1866,7 @@ async def test_create_route_writes_audit_event() -> None:
         patch("farna.api.routes.lifecycle_maps.append_audit_event", AsyncMock()) as mock_audit,
     ):
         resp = await create_lifecycle_map_endpoint(
-            req=LifecycleMapCreate(name="SDLC", content_json={"stages": []}),
+            req=LifecycleMapCreate(workspace_id=_WS_ID, name="SDLC", content_json={"stages": []}),
             session=session,
             principal=_RoutePrincipal(),
         )
@@ -2077,7 +2089,7 @@ async def test_create_route_audit_failure_does_not_fail_create() -> None:
         ),
     ):
         resp = await create_lifecycle_map_endpoint(
-            req=LifecycleMapCreate(name="SDLC", content_json={"stages": []}),
+            req=LifecycleMapCreate(workspace_id=_WS_ID, name="SDLC", content_json={"stages": []}),
             session=session,
             principal=_RoutePrincipal(),
         )

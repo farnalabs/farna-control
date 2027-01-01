@@ -14,6 +14,7 @@ code:
   - backend/src/farna/core/feature_flags.py
   - backend/src/farna/api/mcp_server.py
   - backend/src/farna/db/models/system_map.py
+  - backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py
   - backend/src/farna/db/repositories/system_map.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
   - backend/src/farna/db/migrations/versions/0351_baseline_rls.py
@@ -134,6 +135,8 @@ point in time.
 
 ## Behaviors
 
+- [x] System maps are workspace-scoped: create and discovery require an open `workspace_id` (missing gives 422 `workspace_required`), list accepts an optional `workspace_id` filter, and map responses carry `workspace_id` (`backend/src/farna/api/routes/system_maps.py`, `backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py`)
+      <!-- behaviour: system-maps-38 | tests: backend/tests/unit/api/test_system_maps_routes.py::test_create_system_map_requires_workspace_id, backend/tests/unit/api/test_system_maps_routes.py::test_create_system_map_forwards_workspace_and_validates_open, backend/tests/unit/api/test_system_maps_routes.py::test_list_system_maps_workspace_filter_validates_open_and_forwards, backend/tests/unit/api/test_system_maps_discovery_routes.py::test_discovery_requires_workspace_id, backend/tests/unit/api/test_system_maps_discovery_routes.py::test_discovery_forwards_workspace_and_validates_open, backend/tests/unit/mcp/test_mcp_system_map_discovery.py::test_discover_system_map_requires_workspace_id -->
 - [x] The `system_maps` flag is a community-tier `FeatureFlag` in
       `DEFAULT_OFF_FLAGS`, so it is OFF per organisation until enabled. Since
       FAR-2595 it is `org_admin_settable` and is NOT in `INTERNAL_FLAGS`: it is

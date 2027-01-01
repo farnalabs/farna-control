@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from farna.auth.jwt import create_access_token
 from farna.core.lifecycle_map.service import create_lifecycle_map, get_lifecycle_map, save_map_version
 from farna.db.rls import set_rls_org
+from tests.integration._workspace import ensure_workspace_id
 
 _VALID_32 = "a" * 32
 
@@ -45,9 +46,11 @@ async def _create_map(
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session, session.begin():
         await set_rls_org(session, org_id)
+        workspace_id = await ensure_workspace_id(session, org_id, account_id)
         lm = await create_lifecycle_map(
             session,
             org_id=org_id,
+            workspace_id=workspace_id,
             name=name,
             account_id=account_id,
             visibility="org",

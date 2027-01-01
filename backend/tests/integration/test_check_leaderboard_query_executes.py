@@ -68,11 +68,11 @@ async def _seed_leaderboard_fixture(
             {"id": str(model_backend_id), "oid": str(org_id), "aid": str(account_id)},
         )
         await conn.execute(
-            text("INSERT INTO check_suites (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, 'Test Suite', 'org', NULL)"),
+            text("INSERT INTO check_suites (id, organisation_id, name, visibility, owner_team_id, workspace_id) VALUES (:id, :oid, 'Test Suite', 'org', NULL, test_default_workspace(:oid))"),
             {"id": str(suite_id), "oid": str(org_id)},
         )
         await conn.execute(
-            text("INSERT INTO check_datasets (id, organisation_id, name, visibility, owner_team_id, version) VALUES (:id, :oid, 'Test Dataset', 'org', NULL, 1)"),
+            text("INSERT INTO check_datasets (id, organisation_id, name, visibility, owner_team_id, version, workspace_id) VALUES (:id, :oid, 'Test Dataset', 'org', NULL, 1, test_default_workspace(:oid))"),
             {"id": str(dataset_id), "oid": str(org_id)},
         )
         await conn.execute(

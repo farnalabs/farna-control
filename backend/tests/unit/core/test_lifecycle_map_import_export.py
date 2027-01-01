@@ -22,6 +22,7 @@ from farna.core.lifecycle_map.validation import LifecycleMapContentError
 from farna.db.models.lifecycle_map import LifecycleMap
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _MAP_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
 
@@ -168,7 +169,7 @@ async def test_import_envelope_creates_map_and_primitive(session: AsyncMock) -> 
         patch("farna.core.lifecycle_map.service.LifecycleMap", return_value=created) as model_cls,
         patch("farna.core.lifecycle_map.import_export.create_library_primitive", new=AsyncMock()) as prim_cls,
     ):
-        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=_valid_envelope())
+        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=_valid_envelope())
 
     assert result is created
     assert model_cls.call_args.kwargs["name"] == "SDLC Workflow"
@@ -189,7 +190,7 @@ async def test_import_envelope_dedupes_colliding_name(session: AsyncMock) -> Non
         patch("farna.core.lifecycle_map.service.LifecycleMap", return_value=created) as model_cls,
         patch("farna.core.lifecycle_map.import_export.create_library_primitive", new=AsyncMock()),
     ):
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=_valid_envelope())
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=_valid_envelope())
 
     assert model_cls.call_args.kwargs["name"] == "SDLC Workflow (imported)"
 
@@ -199,7 +200,7 @@ async def test_import_envelope_rejects_wrong_primitive_type(session: AsyncMock) 
     envelope["primitive_type"] = "workflow"
 
     with pytest.raises(LifecycleMapBundleError):
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
 
 async def test_import_envelope_rejects_wrong_format_version(session: AsyncMock) -> None:
@@ -207,7 +208,7 @@ async def test_import_envelope_rejects_wrong_format_version(session: AsyncMock) 
     envelope["format_version"] = "99"
 
     with pytest.raises(LifecycleMapBundleError):
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
 
 async def test_import_envelope_rejects_missing_name(session: AsyncMock) -> None:
@@ -215,7 +216,7 @@ async def test_import_envelope_rejects_missing_name(session: AsyncMock) -> None:
     envelope.pop("name")
 
     with pytest.raises(LifecycleMapBundleError):
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
 
 async def test_import_envelope_rejects_missing_content_json(session: AsyncMock) -> None:
@@ -223,7 +224,7 @@ async def test_import_envelope_rejects_missing_content_json(session: AsyncMock) 
     envelope.pop("content_json")
 
     with pytest.raises(LifecycleMapBundleError):
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
 
 async def test_import_envelope_rejects_invalid_content_shape(session: AsyncMock) -> None:
@@ -237,7 +238,7 @@ async def test_import_envelope_rejects_invalid_content_shape(session: AsyncMock)
         patch("farna.core.lifecycle_map.import_export.create_library_primitive", new=AsyncMock()),
         pytest.raises(LifecycleMapContentError),
     ):
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
 
 async def test_import_envelope_uses_real_validation_and_creates_map(session: AsyncMock) -> None:
@@ -254,7 +255,7 @@ async def test_import_envelope_uses_real_validation_and_creates_map(session: Asy
         patch("farna.core.lifecycle_map.service.LifecycleMap", return_value=created),
         patch("farna.core.lifecycle_map.import_export.create_library_primitive", new=AsyncMock()),
     ):
-        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
     assert result is created
     # The alias normalised on export survives the import round-trip.
@@ -284,7 +285,7 @@ async def test_materialize_from_primitive_uses_export_envelope(session: AsyncMoc
     )
     created = _make_map(name="Shared SDLC")
     with patch("farna.core.lifecycle_map.service.LifecycleMap", return_value=created) as model_cls:
-        result = await materialize_map_from_primitive(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, primitive=primitive)
+        result = await materialize_map_from_primitive(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, primitive=primitive)
 
     assert result is created
     assert model_cls.call_args.kwargs["name"] == "Shared SDLC"
@@ -302,7 +303,7 @@ async def test_materialize_from_primitive_treats_content_as_graph(session: Async
     )
     created = _make_map(name="Inline Map")
     with patch("farna.core.lifecycle_map.service.LifecycleMap", return_value=created) as model_cls:
-        result = await materialize_map_from_primitive(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, primitive=primitive)
+        result = await materialize_map_from_primitive(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, primitive=primitive)
 
     assert result is created
     assert model_cls.call_args.kwargs["name"] == "Inline Map"
@@ -317,7 +318,7 @@ async def test_materialize_from_primitive_dedupes_name(session: AsyncMock) -> No
     )
     created = _make_map(name="Inline Map (imported)")
     with patch("farna.core.lifecycle_map.service.LifecycleMap", return_value=created) as model_cls:
-        await materialize_map_from_primitive(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, primitive=primitive)
+        await materialize_map_from_primitive(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, primitive=primitive)
 
     assert model_cls.call_args.kwargs["name"] == "Inline Map (imported)"
 
@@ -327,7 +328,7 @@ async def test_materialize_from_primitive_rejects_bad_export_envelope(session: A
     primitive = _make_primitive(content_json={"export": {"name": "X"}})
 
     with pytest.raises(LifecycleMapBundleError):
-        await materialize_map_from_primitive(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, primitive=primitive)
+        await materialize_map_from_primitive(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, primitive=primitive)
 
 
 # ---------------------------------------------------------------------------
@@ -370,7 +371,7 @@ async def test_import_envelope_v1_payload_imports_single_version(session: AsyncM
         patch("farna.core.lifecycle_map.import_export.create_library_primitive", new=AsyncMock()),
         patch("farna.core.lifecycle_map.import_export.save_map_version", new=AsyncMock()) as mock_save,
     ):
-        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=_valid_envelope())
+        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=_valid_envelope())
 
     assert result is created
     assert model_cls.call_args.kwargs.get("version", 1) == 1
@@ -389,7 +390,7 @@ async def test_import_envelope_v2_single_version_imports_as_version_one(session:
         patch("farna.core.lifecycle_map.import_export.create_library_primitive", new=AsyncMock()),
         patch("farna.core.lifecycle_map.import_export.save_map_version", new=AsyncMock()) as mock_save,
     ):
-        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
     assert result is created
     assert model_cls.call_args.kwargs["version"] == 1
@@ -429,7 +430,7 @@ async def test_import_envelope_recreates_version_chain(session: AsyncMock) -> No
         patch("farna.core.lifecycle_map.import_export.save_map_version", new=AsyncMock()) as mock_save,
     ):
         mock_save.side_effect = [v2_map, v3_map]
-        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        result = await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
     assert result is v3_map
     # The chain is recreated from the first snapshot (version 1) then replayed.
@@ -459,7 +460,7 @@ async def test_import_envelope_reorders_versions_deterministically(session: Asyn
         patch("farna.core.lifecycle_map.import_export.save_map_version", new=AsyncMock()) as mock_save,
     ):
         mock_save.side_effect = [v2_map, v3_map]
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
     assert model_cls.call_args.kwargs["content_json"]["stages"][0]["id"] == "s1"
     assert mock_save.await_count == 2
@@ -472,7 +473,7 @@ async def test_import_envelope_rejects_non_list_versions(session: AsyncMock) -> 
     envelope["versions"] = "not-a-list"
 
     with pytest.raises(LifecycleMapBundleError):
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
 
 async def test_import_envelope_rejects_bad_version_number(session: AsyncMock) -> None:
@@ -481,7 +482,7 @@ async def test_import_envelope_rejects_bad_version_number(session: AsyncMock) ->
     envelope["versions"] = [{"version": "two", "stages": [], "edges": []}]
 
     with pytest.raises(LifecycleMapBundleError):
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
 
 async def test_import_envelope_rejects_version_entry_missing_stages(session: AsyncMock) -> None:
@@ -490,7 +491,7 @@ async def test_import_envelope_rejects_version_entry_missing_stages(session: Asy
     envelope["versions"] = [{"version": 1, "edges": []}]
 
     with pytest.raises(LifecycleMapBundleError):
-        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, envelope=envelope)
+        await import_lifecycle_map_envelope(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, envelope=envelope)
 
 
 async def test_materialize_from_primitive_recreates_version_history(session: AsyncMock) -> None:
@@ -526,7 +527,7 @@ async def test_materialize_from_primitive_recreates_version_history(session: Asy
         patch("farna.core.lifecycle_map.import_export.save_map_version", new=AsyncMock()) as mock_save,
     ):
         mock_save.return_value = v2_map
-        result = await materialize_map_from_primitive(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, primitive=primitive)
+        result = await materialize_map_from_primitive(session, org_id=_ORG_ID, workspace_id=_WS_ID, account_id=_ACCOUNT_ID, primitive=primitive)
 
     assert result is v2_map
     assert model_cls.call_args.kwargs["version"] == 1

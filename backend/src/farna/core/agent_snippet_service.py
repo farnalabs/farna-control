@@ -90,6 +90,7 @@ async def create_snippet_service(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     account_id: uuid.UUID | None,
     name: str,
     slug: str,
@@ -114,6 +115,7 @@ async def create_snippet_service(
     snippet = await create_snippet(
         session,
         org_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         slug=validated_slug,
         kind=kind,

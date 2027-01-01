@@ -16287,6 +16287,8 @@ export interface components {
              * @default org
              */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Organisation Id
              * Format: uuid
@@ -16425,6 +16427,8 @@ export interface components {
              * @default org
              */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Organisation Id
              * Format: uuid
@@ -17834,6 +17838,8 @@ export interface components {
         CreateCheckDatasetRequest: {
             /** Name */
             name: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Owner Team Id */
             owner_team_id?: string | null;
             /**
@@ -17885,6 +17891,8 @@ export interface components {
         CreateCheckSuiteRequest: {
             /** Name */
             name: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Owner Team Id */
@@ -20789,6 +20797,11 @@ export interface components {
             owner_team_id?: string | null;
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this lifecycle map belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /**
@@ -20823,6 +20836,8 @@ export interface components {
             owner_team_id: string | null;
             /** Visibility */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Version */
             version: number;
             /** Current Version */
@@ -20872,6 +20887,37 @@ export interface components {
             /** Trigger Link */
             trigger_link?: string | null;
         };
+        /** LifecycleMapImportRequest */
+        LifecycleMapImportRequest: {
+            /**
+             * Primitive Type
+             * @default lifecycle_map
+             * @constant
+             */
+            primitive_type: "lifecycle_map";
+            /**
+             * Format Version
+             * @default 2
+             */
+            format_version: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
+            /** Content Json */
+            content_json?: {
+                [key: string]: unknown;
+            };
+            /** Versions */
+            versions?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Workspace Id
+             * @description Workspace the imported lifecycle map belongs to (required).
+             */
+            workspace_id?: string | null;
+        };
         /** LifecycleMapListResponse */
         LifecycleMapListResponse: {
             /** Items */
@@ -20903,6 +20949,8 @@ export interface components {
             owner_team_id: string | null;
             /** Visibility */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Version */
             version: number;
             /** Content Json */
@@ -27363,6 +27411,8 @@ export interface components {
             name: string;
             /** Slug */
             slug: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Kind
              * @enum {string}
@@ -27454,6 +27504,15 @@ export interface components {
             slug: string;
             /** Kind */
             kind: string;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Tags */
             tags?: string[];
             latest_version?: components["schemas"]["SnippetVersionResponse"] | null;
@@ -27904,6 +27963,11 @@ export interface components {
         SystemMapCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this system map belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Owner Team Id */
@@ -28009,6 +28073,11 @@ export interface components {
              * @default Discovered System Map
              */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace the discovery draft belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Model Backend Id */
@@ -28411,6 +28480,8 @@ export interface components {
             owner_team_id: string | null;
             /** Visibility */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Default Map */
             default_map: boolean;
             /** Published Revision Id */
@@ -39472,6 +39543,7 @@ export interface operations {
                 search?: string | null;
                 cursor?: string | null;
                 limit?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -47662,6 +47734,7 @@ export interface operations {
                 page_size?: number;
                 owner_team_id?: string | null;
                 include_archived?: boolean;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -47736,7 +47809,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LifecycleMapTransfer"];
+                "application/json": components["schemas"]["LifecycleMapImportRequest"];
             };
         };
         responses: {
@@ -48229,6 +48302,7 @@ export interface operations {
                 name?: string | null;
                 owner_team_id?: string | null;
                 visibility?: string | null;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -51228,6 +51302,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -51397,6 +51472,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;

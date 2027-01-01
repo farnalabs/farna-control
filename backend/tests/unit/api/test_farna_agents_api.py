@@ -172,7 +172,7 @@ def test_snippet_folders_tags_and_versions_api(api: tuple[TestClient, AsyncEngin
 
     no_body_resp = client.post(
         "/api/v1/snippets",
-        json={"name": "No Body", "slug": "no-body-api", "kind": "role"},
+        json={"name": "No Body", "slug": "no-body-api", "kind": "role", "workspace_id": str(WORKSPACE_ID)},
     )
     assert no_body_resp.status_code == 201
     assert no_body_resp.json()["latest_version"] is None
@@ -182,6 +182,7 @@ def test_snippet_folders_tags_and_versions_api(api: tuple[TestClient, AsyncEngin
             "name": "House Style",
             "slug": "house-style",
             "kind": "role",
+            "workspace_id": str(WORKSPACE_ID),
             "folder_id": child["id"],
             "body": "Review first.\n",
             "tags": ["python", "review"],
@@ -224,7 +225,7 @@ def test_snippet_folders_tags_and_versions_api(api: tuple[TestClient, AsyncEngin
     assert client.get(f"/api/v1/snippets/{snippet['id']}/versions/99").status_code == 404
     other_snippet = client.post(
         "/api/v1/snippets",
-        json={"name": "Other", "slug": "other-snippet", "kind": "role", "body": "Other."},
+        json={"name": "Other", "slug": "other-snippet", "kind": "role", "body": "Other.", "workspace_id": str(WORKSPACE_ID)},
     ).json()
     other_version_id = other_snippet["latest_version"]["id"]
     assert client.get(f"/api/v1/snippets/{snippet['id']}/versions/{other_version_id}").status_code == 404
@@ -262,7 +263,7 @@ def test_agent_versions_publish_preview_export_api(api: tuple[TestClient, AsyncE
     assert client.get("/api/v1/agents", params={"kind": "bogus"}).status_code == 422
     snippet_resp = client.post(
         "/api/v1/snippets",
-        json={"name": "Role", "slug": "role-one", "kind": "role", "body": "Base role."},
+        json={"name": "Role", "slug": "role-one", "kind": "role", "body": "Base role.", "workspace_id": str(WORKSPACE_ID)},
     )
     assert snippet_resp.status_code == 201
     snippet = snippet_resp.json()
@@ -487,7 +488,7 @@ def test_agent_version_source_and_cursor_contract(api: tuple[TestClient, AsyncEn
     assert cursor_agent.json()["code"] == "invalid_cursor"
     snippet = client.post(
         "/api/v1/snippets",
-        json={"name": "Cursor Snippet", "slug": "cursor-snippet", "kind": "role", "body": "Body."},
+        json={"name": "Cursor Snippet", "slug": "cursor-snippet", "kind": "role", "body": "Body.", "workspace_id": str(WORKSPACE_ID)},
     ).json()
     cursor_snippets = client.get("/api/v1/snippets", params={"cursor": "notacursor"})
     assert cursor_snippets.status_code == 422, cursor_snippets.text
@@ -512,7 +513,7 @@ def test_rest_permission_denials_audited_and_export_runner_refused(api: tuple[Te
     agent_id = agent["id"]
     snippet = client.post(
         "/api/v1/snippets",
-        json={"name": "Denied Snippet", "slug": "denied-snippet", "kind": "role", "body": "Body."},
+        json={"name": "Denied Snippet", "slug": "denied-snippet", "kind": "role", "body": "Body.", "workspace_id": str(WORKSPACE_ID)},
     ).json()
     draft = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload()).json()
     published = client.post(f"/api/v1/agents/{agent_id}/versions/{draft['id']}/publish")
@@ -579,7 +580,7 @@ def test_non_cursor_value_errors_still_map_to_500(api: tuple[TestClient, AsyncEn
     with patch("farna.api.routes.snippets.list_snippet_versions", new=AsyncMock(side_effect=ValueError("boom"))):
         snippet = client.post(
             "/api/v1/snippets",
-            json={"name": "Boom", "slug": "boom-snippet", "kind": "role", "body": "Body."},
+            json={"name": "Boom", "slug": "boom-snippet", "kind": "role", "body": "Body.", "workspace_id": str(WORKSPACE_ID)},
         ).json()
         assert client.get(f"/api/v1/snippets/{snippet['id']}/versions", params={"cursor": "x"}).status_code == 500
 
@@ -626,7 +627,7 @@ def test_agent_export_endpoint_round_trips_provenance_and_snippet_definitions(
     agent_id = agent["id"]
     snippet_resp = client.post(
         "/api/v1/snippets",
-        json={"name": "Export Role", "slug": "export-role", "kind": "role", "body": "Review carefully.\n"},
+        json={"name": "Export Role", "slug": "export-role", "kind": "role", "body": "Review carefully.\n", "workspace_id": str(WORKSPACE_ID)},
     )
     assert snippet_resp.status_code == 201, snippet_resp.text
     snippet = snippet_resp.json()
@@ -674,19 +675,19 @@ def test_extended_child_export_endpoint_flattens_inherited_snippets(
     parent_agent = _create_harness_agent(client, engine, slug="parent-export")
     role_resp = client.post(
         "/api/v1/snippets",
-        json={"name": "Parent Role", "slug": "parent-role", "kind": "role", "body": "Parent role.\n"},
+        json={"name": "Parent Role", "slug": "parent-role", "kind": "role", "body": "Parent role.\n", "workspace_id": str(WORKSPACE_ID)},
     )
     assert role_resp.status_code == 201, role_resp.text
     role = role_resp.json()
     guidance_resp = client.post(
         "/api/v1/snippets",
-        json={"name": "Parent Guidance", "slug": "parent-guidance", "kind": "guidance", "body": "Parent guidance.\n"},
+        json={"name": "Parent Guidance", "slug": "parent-guidance", "kind": "guidance", "body": "Parent guidance.\n", "workspace_id": str(WORKSPACE_ID)},
     )
     assert guidance_resp.status_code == 201, guidance_resp.text
     guidance = guidance_resp.json()
     keep_resp = client.post(
         "/api/v1/snippets",
-        json={"name": "Inherited Role", "slug": "inherited-role", "kind": "role", "body": "Inherited role.\n"},
+        json={"name": "Inherited Role", "slug": "inherited-role", "kind": "role", "body": "Inherited role.\n", "workspace_id": str(WORKSPACE_ID)},
     )
     assert keep_resp.status_code == 201, keep_resp.text
     keep = keep_resp.json()
@@ -1265,7 +1266,7 @@ def test_secret_reference_in_snippet_body_requires_secret_use(
     app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: restricted
     denied = client.post(
         "/api/v1/snippets",
-        json={"name": "Secret Guide", "slug": "secret-guide", "kind": "guidance", "body": "Use {{ secrets.SNIPPET_KEY }} here."},
+        json={"name": "Secret Guide", "slug": "secret-guide", "kind": "guidance", "body": "Use {{ secrets.SNIPPET_KEY }} here.", "workspace_id": str(WORKSPACE_ID)},
     )
     assert denied.status_code == 403, denied.text
     assert "secret_use_required" in denied.text
@@ -1274,10 +1275,46 @@ def test_secret_reference_in_snippet_body_requires_secret_use(
     app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: admin
     created = client.post(
         "/api/v1/snippets",
-        json={"name": "Secret Guide", "slug": "secret-guide", "kind": "guidance", "body": "Use {{ secrets.SNIPPET_KEY }} here."},
+        json={"name": "Secret Guide", "slug": "secret-guide", "kind": "guidance", "body": "Use {{ secrets.SNIPPET_KEY }} here.", "workspace_id": str(WORKSPACE_ID)},
     )
     assert created.status_code == 201, created.text
     snippet_id = created.json()["id"]
     app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: restricted
     denied_version = client.post(f"/api/v1/snippets/{snippet_id}/versions", json={"body": "Use {{ secrets.SNIPPET_KEY }} again."})
     assert denied_version.status_code == 403, denied_version.text
+
+
+def test_create_snippet_requires_workspace_id(api: tuple[TestClient, AsyncEngine, Any]) -> None:
+    client, _engine, _factory = api
+    response = client.post(
+        "/api/v1/snippets",
+        json={"name": "No Workspace", "slug": "no-workspace", "kind": "role"},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "workspace_required"
+
+
+def test_snippet_workspace_filter_and_response(api: tuple[TestClient, AsyncEngine, Any]) -> None:
+    client, _engine, _factory = api
+    created = client.post(
+        "/api/v1/snippets",
+        json={"name": "Scoped Guide", "slug": "scoped-guide", "kind": "role", "workspace_id": str(WORKSPACE_ID)},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["workspace_id"] == str(WORKSPACE_ID)
+    assert body["visibility"] == "org"
+    assert body["owner_team_id"] is None
+
+    listed = client.get("/api/v1/snippets", params={"workspace_id": str(WORKSPACE_ID)})
+    assert listed.status_code == 200, listed.text
+    assert [item["id"] for item in listed.json()["items"]] == [body["id"]]
+
+    unknown = client.get("/api/v1/snippets", params={"workspace_id": str(uuid.uuid4())})
+    assert unknown.status_code == 404
+
+    unknown_create = client.post(
+        "/api/v1/snippets",
+        json={"name": "Other", "slug": "other-ws", "kind": "role", "workspace_id": str(uuid.uuid4())},
+    )
+    assert unknown_create.status_code == 404

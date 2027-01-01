@@ -49,9 +49,12 @@ async def _seed(session: AsyncSession) -> dict[str, uuid.UUID]:
     revision_id = uuid.uuid4()
     loop_config_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
 
     session.add(Organisation(id=org_id, name=f"Overview {org_id.hex[:8]}", slug=f"overview-{org_id.hex[:8]}"))
     session.add(Account(id=account_id, email=f"overview-{org_id.hex[:8]}@example.com", display_name="Overview"))
+    await session.flush()
+    session.add(Workspace(id=workspace_id, organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}", visibility="org"))
     await session.flush()
 
     session.add(
@@ -61,7 +64,7 @@ async def _seed(session: AsyncSession) -> dict[str, uuid.UUID]:
             name="overview pipeline",
             account_id=account_id,
             max_concurrent_runs=4,
-            workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}"),
+            workspace_id=workspace_id,
         )
     )
     session.add(
@@ -85,6 +88,7 @@ async def _seed(session: AsyncSession) -> dict[str, uuid.UUID]:
         SystemMap(
             id=map_id,
             organisation_id=org_id,
+            workspace_id=workspace_id,
             name="overview map",
             account_id=account_id,
             default_map=True,

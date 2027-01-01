@@ -29,6 +29,7 @@ from tests.unit.api.mock_session import configure_rls_preamble
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _MAP_ID = uuid.uuid4()
+_WS = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _BASE = "/api/v1/lifecycle-maps"
 _NOW = datetime(2026, 9, 1, 12, 0, 0, tzinfo=UTC)
 
@@ -95,6 +96,7 @@ def _map_row() -> MagicMock:
     lm.description = "desc"
     lm.owner_team_id = None
     lm.visibility = "org"
+    lm.workspace_id = _WS
     lm.version = 3
     lm.content_json = _CONTENT
     lm.archived_at = None
@@ -141,6 +143,7 @@ class _Harness:
             patch("farna.api.routes.lifecycle_maps.set_rls_org", new_callable=AsyncMock),
             patch("farna.api.routes.lifecycle_maps.set_rls_user_context", new_callable=AsyncMock),
             patch("farna.api.routes.lifecycle_maps.append_audit_event", new_callable=AsyncMock),
+            patch("farna.api.routes.lifecycle_maps.require_workspace_open", new_callable=AsyncMock),
         ]
         for name in _SERVICE_FUNCS:
             self.patches.append(patch(f"farna.api.routes.lifecycle_maps.{name}", new_callable=AsyncMock))
@@ -238,7 +241,7 @@ def test_create_map_returns_201(client: tuple[TestClient, _Harness]) -> None:
 
     resp = http.post(
         _BASE,
-        json={"name": "Delivery Map", "visibility": "org", "version": 1, "content_json": _CONTENT},
+        json={"name": "Delivery Map", "workspace_id": str(_WS), "visibility": "org", "version": 1, "content_json": _CONTENT},
     )
 
     assert resp.status_code == 201, resp.text
@@ -251,7 +254,7 @@ def test_create_map_content_error_maps_to_422(client: tuple[TestClient, _Harness
     http, harness = client
     harness.stub("create_lifecycle_map", AsyncMock(side_effect=LifecycleMapContentError("bad graph")))
 
-    resp = http.post(_BASE, json={"name": "Delivery Map"})
+    resp = http.post(_BASE, json={"name": "Delivery Map", "workspace_id": str(_WS)})
 
     assert resp.status_code == 422
     assert "bad graph" in resp.json()["detail"]
@@ -266,7 +269,7 @@ def test_create_map_pipeline_conflict_maps_to_409(client: tuple[TestClient, _Har
         AsyncMock(side_effect=LifecycleMapPipelineConflictError("pipeline already registered")),
     )
 
-    resp = http.post(_BASE, json={"name": "Delivery Map"})
+    resp = http.post(_BASE, json={"name": "Delivery Map", "workspace_id": str(_WS)})
 
     assert resp.status_code == 409
 
@@ -275,7 +278,7 @@ def test_create_map_integrity_error_maps_to_409(client: tuple[TestClient, _Harne
     http, harness = client
     harness.stub("create_lifecycle_map", AsyncMock(side_effect=IntegrityError("s", {}, Exception())))
 
-    resp = http.post(_BASE, json={"name": "Delivery Map"})
+    resp = http.post(_BASE, json={"name": "Delivery Map", "workspace_id": str(_WS)})
 
     assert resp.status_code == 409
 
@@ -284,7 +287,7 @@ def test_create_map_unexpected_error_maps_to_500(client: tuple[TestClient, _Harn
     http, harness = client
     harness.stub("create_lifecycle_map", AsyncMock(side_effect=RuntimeError("kaboom")))
 
-    resp = http.post(_BASE, json={"name": "Delivery Map"})
+    resp = http.post(_BASE, json={"name": "Delivery Map", "workspace_id": str(_WS)})
 
     assert resp.status_code == 500
 
@@ -318,6 +321,7 @@ def test_import_map_returns_201(client: tuple[TestClient, _Harness]) -> None:
         "primitive_type": "lifecycle_map",
         "format_version": "2",
         "name": "Imported Map",
+        "workspace_id": str(_WS),
         "content_json": _CONTENT,
         "versions": None,
     }
@@ -337,6 +341,7 @@ def test_import_bundle_error_maps_to_422(client: tuple[TestClient, _Harness]) ->
         "primitive_type": "lifecycle_map",
         "format_version": "2",
         "name": "Imported Map",
+        "workspace_id": str(_WS),
         "content_json": _CONTENT,
     }
     resp = http.post(f"{_BASE}/import", json=envelope)
@@ -971,11 +976,11 @@ _INTEGRITY = IntegrityError("s", {}, Exception())
 
 _MAP_PAYLOADS = {
     "list": ("GET", _BASE, None, "list_lifecycle_maps"),
-    "create": ("POST", _BASE, {"name": "Map"}, "create_lifecycle_map"),
+    "create": ("POST", _BASE, {"name": "Map", "workspace_id": str(_WS)}, "create_lifecycle_map"),
     "import": (
         "POST",
         f"{_BASE}/import",
-        {"primitive_type": "lifecycle_map", "format_version": "2", "name": "Map", "content_json": {}},
+        {"primitive_type": "lifecycle_map", "format_version": "2", "name": "Map", "workspace_id": str(_WS), "content_json": {}},
         "import_lifecycle_map_envelope",
     ),
     "export": ("GET", f"{_BASE}/{_MAP_ID}/export", None, "get_lifecycle_map"),
@@ -1535,3 +1540,89 @@ async def test_restore_resolver_rejects_a_non_uuid_path_param() -> None:
 
     assert exc_info.value.status_code == 400
     session.execute.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FAR-3808: workspace containment on lifecycle maps
+# ---------------------------------------------------------------------------
+
+
+def test_create_map_requires_workspace_id(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    create_mock = AsyncMock(return_value=_map_row())
+    harness.stub("create_lifecycle_map", create_mock)
+
+    resp = http.post(_BASE, json={"name": "Delivery Map"})
+
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create_mock.assert_not_awaited()
+
+
+def test_import_map_requires_workspace_id(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    import_mock = AsyncMock(return_value=_map_row())
+    harness.stub("import_lifecycle_map_envelope", import_mock)
+
+    resp = http.post(f"{_BASE}/import", json={"primitive_type": "lifecycle_map", "format_version": "2", "name": "Map", "content_json": {"stages": [], "edges": []}})
+
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    import_mock.assert_not_awaited()
+
+
+def test_create_map_forwards_workspace_and_validates_open(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    create_mock = AsyncMock(return_value=_map_row())
+    harness.stub("create_lifecycle_map", create_mock)
+    open_mock = AsyncMock()
+
+    with patch("farna.api.routes.lifecycle_maps.require_workspace_open", new=open_mock):
+        resp = http.post(_BASE, json={"name": "Delivery Map", "workspace_id": str(_WS)})
+
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WS)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+    assert create_mock.await_args.kwargs["workspace_id"] == _WS
+
+
+def test_import_map_forwards_workspace_and_validates_open(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    import_mock = AsyncMock(return_value=_map_row())
+    harness.stub("import_lifecycle_map_envelope", import_mock)
+    open_mock = AsyncMock()
+
+    envelope = {"primitive_type": "lifecycle_map", "format_version": "2", "name": "Map", "workspace_id": str(_WS), "content_json": {"stages": [], "edges": []}}
+    with patch("farna.api.routes.lifecycle_maps.require_workspace_open", new=open_mock):
+        resp = http.post(f"{_BASE}/import", json=envelope)
+
+    assert resp.status_code == 201, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+    assert import_mock.await_args.kwargs["workspace_id"] == _WS
+
+
+def test_list_maps_workspace_filter_validates_open_and_forwards(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    list_mock = AsyncMock(return_value=MagicMock(items=[_map_row()], total=1, page=1, page_size=20))
+    harness.stub("list_lifecycle_maps", list_mock)
+    open_mock = AsyncMock()
+
+    with patch("farna.api.routes.lifecycle_maps.require_workspace_open", new=open_mock):
+        resp = http.get(_BASE, params={"workspace_id": str(_WS)})
+
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+    assert list_mock.await_args.kwargs["workspace_id"] == _WS
+
+
+def test_map_detail_carries_workspace_id(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_lifecycle_map", AsyncMock(return_value=_map_row()))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["workspace_id"] == str(_WS)

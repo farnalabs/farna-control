@@ -44,6 +44,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.secret import Secret
 from farna.db.models.workspace import Workspace
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -98,10 +99,12 @@ class TestEmptyLifecycleMapScanOnPostgres:
         empty_id = uuid.uuid4()
         ui_emptied_id = uuid.uuid4()
         filled_id = uuid.uuid4()
+        workspace_id = await ensure_workspace_id(db_session, org_id, account_id)
         db_session.add(
             LifecycleMap(
                 id=empty_id,
                 organisation_id=org_id,
+                workspace_id=workspace_id,
                 account_id=account_id,
                 name="hk-empty-map",
                 content_json={},
@@ -115,6 +118,7 @@ class TestEmptyLifecycleMapScanOnPostgres:
             LifecycleMap(
                 id=ui_emptied_id,
                 organisation_id=org_id,
+                workspace_id=workspace_id,
                 account_id=account_id,
                 name="hk-ui-emptied-map",
                 content_json={"stages": [], "edges": [], "notes": ""},
@@ -124,6 +128,7 @@ class TestEmptyLifecycleMapScanOnPostgres:
             LifecycleMap(
                 id=filled_id,
                 organisation_id=org_id,
+                workspace_id=workspace_id,
                 account_id=account_id,
                 name="hk-filled-map",
                 content_json={"stages": ["build", "test"], "edges": [], "notes": "n"},

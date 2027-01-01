@@ -30,6 +30,7 @@ async def create_lifecycle_map(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     account_id: uuid.UUID,
     description: str | None = None,
@@ -40,6 +41,7 @@ async def create_lifecycle_map(
 ) -> LifecycleMap:
     lifecycle_map = LifecycleMap(
         organisation_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         account_id=account_id,
         updated_by=account_id,
@@ -108,6 +110,7 @@ async def list_lifecycle_maps(
     page_size: int = 20,
     owner_team_id: uuid.UUID | None = None,
     include_archived: bool = False,
+    workspace_id: uuid.UUID | None = None,
 ) -> PageResult[LifecycleMap]:
     offset = (page - 1) * page_size
     query = select(LifecycleMap).where(LifecycleMap.deleted_at.is_(None))
@@ -118,6 +121,9 @@ async def list_lifecycle_maps(
     if owner_team_id is not None:
         query = query.where(LifecycleMap.owner_team_id == owner_team_id)
         count_query = count_query.where(LifecycleMap.owner_team_id == owner_team_id)
+    if workspace_id is not None:
+        query = query.where(LifecycleMap.workspace_id == workspace_id)
+        count_query = count_query.where(LifecycleMap.workspace_id == workspace_id)
     try:
         total = (await session.execute(count_query)).scalar_one()
     except ProgrammingError:

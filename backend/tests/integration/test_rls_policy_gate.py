@@ -1315,7 +1315,7 @@ _SNAPSHOT_INSERT = (
 _RUN_INSERT = "INSERT INTO runs (id, organisation_id, pipeline_id, snapshot_id, trigger_type, status, run_number, input_hash, langgraph_thread_id, owner_team_id) VALUES (:id, :oid, :pid, :sid, 'manual', 'complete', :number, :hash, :thread, :tid)"
 _CONNECTOR_INSERT = "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, visibility, owner_team_id, credentials_ciphertext, config_json, allowed_operations, workspace_id) VALUES (:id, :oid, :name, 'generic_http', :aid, 'team', :tid, :secret, '{}'::jsonb, '[]'::jsonb, test_default_workspace(:oid))"  # noqa: E501
 _MODEL_BACKEND_INSERT = "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, default_params, visibility, owner_team_id, credentials_ciphertext, status, account_id, workspace_id) VALUES (:id, :oid, :name, :name, 'opencode', 'test-model', '{}'::jsonb, 'team', :tid, :secret, 'active', :aid, test_default_workspace(:oid))"  # noqa: E501
-_SYSTEM_MAP_INSERT = "INSERT INTO system_maps (id, organisation_id, name, account_id, visibility, owner_team_id) VALUES (:id, :oid, :name, :aid, 'team', :tid)"
+_SYSTEM_MAP_INSERT = "INSERT INTO system_maps (id, organisation_id, name, account_id, visibility, owner_team_id, workspace_id) VALUES (:id, :oid, :name, :aid, 'team', :tid, test_default_workspace(:oid))"
 # ``onboarding_progress`` is org-scoped and unique per organisation, so it is
 # seeded once per org (no team, no owner) — completed/skipped/dismissed carry
 # server defaults.

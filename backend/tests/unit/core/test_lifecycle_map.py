@@ -19,6 +19,7 @@ from farna.db.crud.base import PageResult
 from farna.db.models.lifecycle_map import LifecycleMap
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _MAP_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
@@ -73,6 +74,7 @@ async def test_create_lifecycle_map_passes_all_fields(session: AsyncMock) -> Non
         result = await create_lifecycle_map(
             session,
             org_id=_ORG_ID,
+            workspace_id=_WS_ID,
             name="Release Plan",
             account_id=_ACCOUNT_ID,
             description="Q3 release",
@@ -84,6 +86,7 @@ async def test_create_lifecycle_map_passes_all_fields(session: AsyncMock) -> Non
 
     model_cls.assert_called_once_with(
         organisation_id=_ORG_ID,
+        workspace_id=_WS_ID,
         name="Release Plan",
         account_id=_ACCOUNT_ID,
         updated_by=_ACCOUNT_ID,
@@ -101,7 +104,7 @@ async def test_create_lifecycle_map_passes_all_fields(session: AsyncMock) -> Non
 
 async def test_create_lifecycle_map_defaults(session: AsyncMock) -> None:
     with patch("farna.core.lifecycle_map.service.LifecycleMap", return_value=_make_map()) as model_cls:
-        await create_lifecycle_map(session, org_id=_ORG_ID, name="Default", account_id=_ACCOUNT_ID)
+        await create_lifecycle_map(session, org_id=_ORG_ID, workspace_id=_WS_ID, name="Default", account_id=_ACCOUNT_ID)
 
     _, kwargs = model_cls.call_args
     assert kwargs["description"] is None
@@ -113,7 +116,7 @@ async def test_create_lifecycle_map_defaults(session: AsyncMock) -> None:
 
 async def test_create_lifecycle_map_none_content_becomes_empty_dict(session: AsyncMock) -> None:
     with patch("farna.core.lifecycle_map.service.LifecycleMap", return_value=_make_map()) as model_cls:
-        await create_lifecycle_map(session, org_id=_ORG_ID, name="Empty", account_id=_ACCOUNT_ID, content_json=None)
+        await create_lifecycle_map(session, org_id=_ORG_ID, workspace_id=_WS_ID, name="Empty", account_id=_ACCOUNT_ID, content_json=None)
 
     assert not model_cls.call_args.kwargs["content_json"]
 
@@ -167,6 +170,17 @@ async def test_list_lifecycle_maps_returns_paginated_result(session: AsyncMock) 
     assert result.total == 10
     assert result.page == 1
     assert result.page_size == 20
+
+
+async def test_list_lifecycle_maps_filters_by_workspace(session: AsyncMock) -> None:
+    session.execute.side_effect = [_count_result(1), _items_result(_make_map())]
+
+    await list_lifecycle_maps(session, page=1, page_size=20, workspace_id=_WS_ID)
+
+    count_sql = _compiled_sql(session.execute.await_args_list[0].args[0])
+    items_sql = _compiled_sql(session.execute.await_args_list[1].args[0])
+    assert "lifecycle_maps.workspace_id" in count_sql
+    assert "lifecycle_maps.workspace_id" in items_sql
 
 
 async def test_list_lifecycle_maps_applies_offset_and_limit(session: AsyncMock) -> None:

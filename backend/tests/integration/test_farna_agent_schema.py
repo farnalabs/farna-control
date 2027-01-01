@@ -66,7 +66,7 @@ async def _agent(conn: AsyncConnection, org_id: uuid.UUID, account_id: uuid.UUID
 async def _snippet(conn: AsyncConnection, org_id: uuid.UUID, slug: str, *, deleted: bool = False) -> uuid.UUID:
     snippet_id = uuid.uuid4()
     await conn.execute(
-        text("INSERT INTO snippets (id, organisation_id, name, slug, kind, deleted_at) VALUES (:id, :oid, :name, :slug, 'guidance', CASE WHEN :deleted THEN CURRENT_TIMESTAMP ELSE NULL END)"),
+        text("INSERT INTO snippets (id, organisation_id, name, slug, kind, deleted_at, workspace_id) VALUES (:id, :oid, :name, :slug, 'guidance', CASE WHEN :deleted THEN CURRENT_TIMESTAMP ELSE NULL END, test_default_workspace(:oid))"),
         {"id": str(snippet_id), "oid": str(org_id), "name": f"Snippet {snippet_id.hex[:6]}", "slug": slug, "deleted": deleted},
     )
     return snippet_id
@@ -594,7 +594,7 @@ async def test_cross_org_tenant_guards_reject_foreign_folder_backend_and_schema(
         with pytest.raises(DBAPIError):
             async with db_engine.begin() as conn:
                 await conn.execute(
-                    text("INSERT INTO snippets (id, organisation_id, folder_id, name, slug, kind) VALUES (:id, :oid, :fid, 'Cross', 'cross', 'guidance')"),
+                    text("INSERT INTO snippets (id, organisation_id, folder_id, name, slug, kind, workspace_id) VALUES (:id, :oid, :fid, 'Cross', 'cross', 'guidance', test_default_workspace(:oid))"),
                     {"id": str(uuid.uuid4()), "oid": str(org_a), "fid": str(folder_b)},
                 )
         with pytest.raises(DBAPIError):
@@ -611,7 +611,7 @@ async def test_cross_org_tenant_guards_reject_foreign_folder_backend_and_schema(
                 )
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("INSERT INTO snippets (id, organisation_id, folder_id, name, slug, kind) VALUES (:id, :oid, :fid, 'Local', 'local', 'guidance')"),
+                text("INSERT INTO snippets (id, organisation_id, folder_id, name, slug, kind, workspace_id) VALUES (:id, :oid, :fid, 'Local', 'local', 'guidance', test_default_workspace(:oid))"),
                 {"id": str(uuid.uuid4()), "oid": str(org_a), "fid": str(folder_a)},
             )
             await conn.execute(

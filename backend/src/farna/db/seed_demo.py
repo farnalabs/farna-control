@@ -2719,6 +2719,9 @@ async def _seed_demo_system_map(
     try:
         content = _system_map_content(pipeline_lookup)
         now = datetime.now(UTC)
+        from farna.db.crud.workspace import ensure_default_workspace
+
+        workspace = await ensure_default_workspace(session, org_id=org.id, created_by=account.id)
         async with session.begin_nested():
             result = await session.execute(
                 select(SystemMap)
@@ -2735,6 +2738,7 @@ async def _seed_demo_system_map(
             if system_map is None:
                 system_map = SystemMap(
                     organisation_id=org.id,
+                    workspace_id=workspace.id,
                     name=_DEMO_SYSTEM_MAP_NAME,
                     description="Delivery system map demonstrating the full System Maps feature set.",
                     visibility="org",
@@ -2865,12 +2869,16 @@ async def _seed_demo_lifecycle_map(  # vulture: ignore - retained internal dogfo
     """
     try:
         content = _lifecycle_map_content(pipeline_lookup)
+        from farna.db.crud.workspace import ensure_default_workspace
+
+        workspace = await ensure_default_workspace(session, org_id=org.id, created_by=account.id)
         async with session.begin_nested():
             result = await session.execute(select(LifecycleMap).where(LifecycleMap.organisation_id == org.id, LifecycleMap.name == _DEMO_LIFECYCLE_MAP_NAME).order_by(LifecycleMap.created_at).limit(1))
             lifecycle_map = result.scalars().first()
             if lifecycle_map is None:
                 lifecycle_map = LifecycleMap(
                     organisation_id=org.id,
+                    workspace_id=workspace.id,
                     name=_DEMO_LIFECYCLE_MAP_NAME,
                     description="Ticket to production: the delivery stages the demo pipelines automate.",
                     visibility="org",

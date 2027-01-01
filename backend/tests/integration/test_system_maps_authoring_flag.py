@@ -24,6 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
+from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -113,11 +114,12 @@ async def test_org_override_unlocks_discovery_through_the_real_plan_context(
     """An org admin enabling ``system_maps`` really unlocks discovery (201)."""
     org_id = await _seed_org(db_engine, overrides={"system_maps": True})
     account_id = await _seed_operator(db_engine, org_id)
+    workspace_id = await default_workspace_id(db_engine, org_id)
     headers = {"Authorization": f"Bearer {_operator_token(org_id, account_id)}"}
 
     response = await real_plan_client.post(
         "/api/v1/system-maps/discover",
-        json={"name": f"Override Unlocked {uuid.uuid4().hex[:8]}"},
+        json={"name": f"Override Unlocked {uuid.uuid4().hex[:8]}", "workspace_id": str(workspace_id)},
         headers=headers,
     )
 
@@ -134,11 +136,12 @@ async def test_discovery_is_refused_without_the_org_override(
     """The same operator with no override is refused with feature_required (402)."""
     org_id = await _seed_org(db_engine, overrides={})
     account_id = await _seed_operator(db_engine, org_id)
+    workspace_id = await default_workspace_id(db_engine, org_id)
     headers = {"Authorization": f"Bearer {_operator_token(org_id, account_id)}"}
 
     response = await real_plan_client.post(
         "/api/v1/system-maps/discover",
-        json={"name": f"No Override {uuid.uuid4().hex[:8]}"},
+        json={"name": f"No Override {uuid.uuid4().hex[:8]}", "workspace_id": str(workspace_id)},
         headers=headers,
     )
 

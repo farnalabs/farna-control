@@ -217,6 +217,7 @@ async def test_plan_does_not_create_rows_and_reuses_immutable_snippet(session: A
     _snippet, created_version, _tags = await create_snippet_service(
         session,
         org_id=ORG_ID,
+        workspace_id=WORKSPACE_ID,
         account_id=ACCOUNT_ID,
         name="Review Role",
         slug="review-role",
@@ -342,6 +343,7 @@ async def test_plan_resolves_mcp_by_name_and_existing_snippet_ref(session: Async
     snippet, snippet_version, _tags = await create_snippet_service(
         session,
         org_id=ORG_ID,
+        workspace_id=WORKSPACE_ID,
         account_id=ACCOUNT_ID,
         name="Existing Role",
         slug="existing-role",
@@ -370,6 +372,7 @@ async def test_plan_existing_snippet_kind_and_immutable_conflicts(session: Async
     await create_snippet_service(
         session,
         org_id=ORG_ID,
+        workspace_id=WORKSPACE_ID,
         account_id=ACCOUNT_ID,
         name="Review Role",
         slug="review-role",
@@ -660,6 +663,7 @@ async def test_materialize_reuses_existing_snippet_rows_without_duplicates(sessi
     await create_snippet_service(
         session,
         org_id=ORG_ID,
+        workspace_id=WORKSPACE_ID,
         account_id=ACCOUNT_ID,
         name="Review Role",
         slug="review-role",
@@ -1521,3 +1525,41 @@ async def test_preflight_reports_secret_use_required_issue(session: AsyncSession
     assert any(issue.code == "secret_use_required" for issue in denied)
     allowed = await preflight._agent_definition_issues(session, ORG_ID, bundle, secret_use_allowed=True)
     assert not allowed
+
+
+async def test_materialize_assigns_default_workspace_when_agent_has_none(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = await seed_agent(session, name="No Workspace", slug="no-workspace-agent", kind="harness")
+    agent.workspace_id = None
+    await session.flush()
+    default_workspace = uuid.UUID("00000000-0000-0000-0000-0000000000d9")
+    ensure = AsyncMock(return_value=SimpleNamespace(id=default_workspace))
+    monkeypatch.setattr("farna.db.crud.workspace.ensure_default_workspace", ensure)
+    monkeypatch.setattr(session, "get_bind", lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    ad = _ad(
+        agent_version=1,
+        agent_version_status="draft",
+        snippets=[{"slug": "new-role", "kind": "role", "version": 1, "name": "New Role", "body": ROLE_BODY, "config_json": {}}],
+        snippet_refs=[],
+        files=[],
+        mcp_servers=[],
+        secret_refs=[],
+    )
+
+    version = await materialize_agent_version(
+        session,
+        org_id=ORG_ID,
+        created_by=ACCOUNT_ID,
+        agent=agent,
+        ad=ad,
+        resolved_agent_fields={"kind": "harness"},
+        secret_use_allowed=True,
+    )
+
+    assert version is not None
+    snippet = (await session.execute(select(Snippet).where(Snippet.slug == "new-role"))).scalar_one()
+    assert snippet.workspace_id == default_workspace
+    assert snippet.visibility == "org"
+    ensure.assert_awaited_once()

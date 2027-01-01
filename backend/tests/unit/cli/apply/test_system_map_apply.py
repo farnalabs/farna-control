@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from tests.unit.cli.test_apply_executor import _mock_current
 
 from farna.api.schemas.system_maps import SystemMapUpdate
-from farna.cli.apply.executor import PAGE_SIZE, ApplyExecutor
+from farna.cli.apply.executor import PAGE_SIZE, ApplyExecutor, resolve_entity_workspace_id
 from farna.cli.apply.loader import parse_apply_documents
 from farna.cli.apply.models import (
     SystemMapEntity,
@@ -37,6 +37,19 @@ _ORG_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _USER_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
 _MAP_ID = uuid.UUID("33333333-3333-3333-3333-333333333333")
 _PIPELINE_ID = uuid.UUID("44444444-4444-4444-4444-444444444444")
+_WS_ID = "00000000-0000-0000-0000-0000000000a0"
+
+
+def _workspace_state(**extra: Any) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "workspace_ids_by_name": {"default": _WS_ID},
+        "workspace_ids_by_id": {_WS_ID.lower(): _WS_ID},
+        "ambiguous_workspace_names": {},
+        "ambiguous_workspace_ids": {},
+        "workspaces_error": None,
+    }
+    state.update(extra)
+    return state
 
 
 def _map_row(
@@ -304,8 +317,9 @@ class _MockReport:
 
 def test_create_payload() -> None:
     entity = _system_map_entity(name="Test Map", visibility="team", owner_team_id=_USER_ID)
-    payload = _create_payload(entity)
+    payload = _create_payload(entity, _WS_ID)
     assert payload["name"] == "Test Map"
+    assert payload["workspace_id"] == _WS_ID
     assert payload["visibility"] == "team"
     assert payload["owner_team_id"] == str(_USER_ID)
 
@@ -348,6 +362,7 @@ def test_apply_one_system_map_create() -> None:
         executor,
         entity,
         "created",
+        current_entities=_workspace_state(),
         current_system_maps=current_system_maps,
         map_ids=map_ids,
     )
@@ -374,6 +389,7 @@ def test_apply_one_system_map_create_with_revision() -> None:
         executor,
         entity,
         "created",
+        current_entities=_workspace_state(),
         current_system_maps=current_system_maps,
         map_ids=map_ids,
     )
@@ -399,6 +415,7 @@ def test_apply_one_system_map_update() -> None:
         executor,
         entity,
         "updated",
+        current_entities=_workspace_state(),
         current_system_maps=current_system_maps,
         map_ids=map_ids,
     )
@@ -526,7 +543,7 @@ def test_apply_system_maps_create() -> None:
     entity = _system_map_entity(name="New Map")
     EntitySet(system_maps=[entity])
     entities = {"system_map": [("New Map", entity)]}
-    current_entities: dict[str, dict[str, Any]] = {"system_map": {}}
+    current_entities: dict[str, Any] = _workspace_state(system_map={})
     report = _MockReport()
     report["created"] = [{"kind": "system_map", "name": "New Map"}]
 
@@ -534,6 +551,7 @@ def test_apply_system_maps_create() -> None:
 
     assert map_ids["New Map"] == str(_MAP_ID)
     assert len(executor.posts) == 1
+    assert executor.posts[0][1]["workspace_id"] == _WS_ID
 
 
 def test_apply_system_maps_update() -> None:
@@ -543,7 +561,7 @@ def test_apply_system_maps_update() -> None:
     entity = _system_map_entity(name="Existing Map", description="Updated")
     EntitySet(system_maps=[entity])
     entities = {"system_map": [("Existing Map", entity)]}
-    current_entities = {"system_map": {"Existing Map": {"id": str(_MAP_ID), "name": "Existing Map", "description": "Original"}}}
+    current_entities = _workspace_state(system_map={"Existing Map": {"id": str(_MAP_ID), "name": "Existing Map", "description": "Original"}})
     report = _MockReport()
     report["updated"] = [{"kind": "system_map", "name": "Existing Map"}]
 
@@ -564,7 +582,7 @@ def test_apply_system_maps_create_with_revision() -> None:
     entity = _system_map_entity(name="New Map", revision=rev)
     EntitySet(system_maps=[entity])
     entities = {"system_map": [("New Map", entity)]}
-    current_entities = {"system_map": {}}
+    current_entities = _workspace_state(system_map={})
     report = _MockReport()
     report["created"] = [{"kind": "system_map", "name": "New Map"}]
 
@@ -590,7 +608,7 @@ def test_apply_system_maps_failure_isolated() -> None:
     entity = _system_map_entity(name="New Map", revision=rev)
     EntitySet(system_maps=[entity])
     entities = {"system_map": [("New Map", entity)]}
-    current_entities = {"system_map": {}}
+    current_entities = _workspace_state(system_map={})
     report = _MockReport()
     report["created"] = [{"kind": "system_map", "name": "New Map"}]
 
@@ -632,7 +650,7 @@ def test_system_map_plan_apply_plan_is_idempotent(caplog) -> None:
         "blocked": [],
         "failed": [],
     }
-    apply_system_maps(executor, {"system_map": [("Converge Map", entity)]}, {"system_map": {}}, report)
+    apply_system_maps(executor, {"system_map": [("Converge Map", entity)]}, _workspace_state(system_map={}), report)
     assert len(executor.posts) == 2
 
     # GET /api/v1/system-maps returns map metadata only (no revision content).
@@ -755,3 +773,14 @@ def test_system_map_existing_map_without_revision_is_unchanged() -> None:
 
     assert [entry["name"] for entry in report["unchanged"]] == ["Converge Map"]
     assert not report["updated"]
+
+
+def test_system_map_declared_workspace_resolves_by_name() -> None:
+    other_ws = "00000000-0000-0000-0000-0000000000b0"
+    entity = SystemMapEntity(name="Beta Map", workspace="Beta")
+    state = _workspace_state(
+        workspace_ids_by_name={"default": _WS_ID, "beta": other_ws},
+        workspace_ids_by_id={_WS_ID.lower(): _WS_ID, other_ws.lower(): other_ws},
+    )
+    payload = _create_payload(entity, resolve_entity_workspace_id(entity, state))
+    assert payload["workspace_id"] == other_ws
