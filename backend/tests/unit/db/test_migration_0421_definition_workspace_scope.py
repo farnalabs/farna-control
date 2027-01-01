@@ -1,4 +1,4 @@
-"""Migration 0420 scopes the definition item slice to workspaces, expand-only (FAR-3679)."""
+"""Migration 0421 scopes the definition item slice to workspaces, expand-only (FAR-3679)."""
 
 from __future__ import annotations
 
@@ -22,13 +22,13 @@ from sqlalchemy.engine import make_url
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0420_definition_workspace_scope.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0421_definition_workspace_scope.py"
 _PG_URL_ENV = "FARNA_0420_TEST_PG_URL"
 _TABLES = ("external_agents", "mcp_servers", "parameter_schemas", "composite_templates")
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0420_definition_workspace_scope", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0421_definition_workspace_scope", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -38,15 +38,15 @@ def _load_migration() -> ModuleType:
 
 
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0420_definition_workspace_scope"
+    assert assert_single_linear_head(script_directory()) == "0421_definition_workspace_scope"
     assert not classify_file(_MIGRATION_PATH)
 
 
 def test_migration_adds_workspace_and_visibility_columns_and_verifies() -> None:
     source = _MIGRATION_PATH.read_text(encoding="utf-8")
     module = _load_migration()
-    assert module.revision == "0420_definition_workspace_scope"
-    assert module.down_revision == "0419_tool_event_ingest"
+    assert module.revision == "0421_definition_workspace_scope"
+    assert module.down_revision == "0420_unattributed_preauth_errors"
     assert module._WORKSPACE_TABLES == _TABLES
     assert module._NEW_VISIBILITY_TABLES == ("parameter_schemas", "composite_templates")
     assert "'Default', 'Default workspace', 'org'" in source
