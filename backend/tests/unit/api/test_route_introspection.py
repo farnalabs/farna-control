@@ -529,7 +529,7 @@ def test_read_credential_guidance_documents_the_justified_addition_path() -> Non
     assert "read-credential-addition-approved" in normalized
     assert "genuinely new human-only / non-mk_ admin read" in normalized
     assert "named owner" in normalized
-    assert "approved_read_credential_addition" in normalized
+    assert "approved_read_credential_additions" in normalized
     assert "A kind change on an existing route" in normalized
     assert "shared_secret" in normalized
     assert "FAR-3752" in normalized

@@ -84,16 +84,16 @@ def test_ratchet_step_does_not_supply_a_read_credential_approval_override() -> N
     """The PR path must rely on the trusted event payload, never an inline approval."""
     step = _step_running(RATCHET_SCRIPT)
     env = step.get("env") or {}
-    assert "RATCHET_READ_CREDENTIAL_ADDITION_APPROVED" not in env
+    assert "RATCHET_READ_CREDENTIAL_ADDITIONS_APPROVED" not in env
     run = step.get("run") or ""
-    assert "RATCHET_READ_CREDENTIAL_ADDITION_APPROVED" not in run
+    assert "RATCHET_READ_CREDENTIAL_ADDITIONS_APPROVED" not in run
 
 
 def test_workflow_contract_documents_the_read_credential_addition_rule() -> None:
     """The workflow contract comment block names the label, owner rule and train input."""
     text = CI_YML.read_text(encoding="utf-8")
     assert "read-credential-addition-approved" in text
-    assert "approved_read_credential_addition" in text
+    assert "approved_read_credential_additions" in text
 
 
 def test_the_manifest_step_runs_the_whole_network_free_file() -> None:

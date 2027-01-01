@@ -812,6 +812,10 @@ def _approved() -> mod.ReadCredentialApproval:
     return mod.ReadCredentialApproval(True, f"PR approval label {APPROVAL_LABEL}")
 
 
+def _binding_json(pr: int, *entries: tuple[str, str]) -> str:
+    return json.dumps({"pr": pr, "entries": [{"method": method, "path": path} for method, path in entries]})
+
+
 def _write_event_file(tmp_path: Path, payload: object) -> str:
     path = tmp_path / "github-event.json"
     text = payload if isinstance(payload, str) else json.dumps(payload)
@@ -961,9 +965,11 @@ def test_removed_route_still_passes_with_approval():
     [
         ("", False, ""),
         ("   ", False, ""),
-        ("false", False, ""),
-        (APPROVAL_LABEL, True, f"{mod.READ_CREDENTIAL_APPROVAL_ENV_VAR}={APPROVAL_LABEL}"),
-        ("true", True, f"{mod.READ_CREDENTIAL_APPROVAL_ENV_VAR} approval input for PR label {APPROVAL_LABEL}"),
+        (
+            _binding_json(5046, ("GET", "/api/v1/extra")),
+            True,
+            f"merge-validation {mod.READ_CREDENTIAL_APPROVAL_ENV_VAR} binding for PR #5046 (GET /api/v1/extra)",
+        ),
     ],
 )
 def test_env_approval_marker_states(env_value, approved, evidence):
@@ -973,10 +979,62 @@ def test_env_approval_marker_states(env_value, approved, evidence):
     assert result.evidence == evidence
 
 
-@pytest.mark.parametrize("env_value", ["yes", "1", "TRUE", f"{APPROVAL_LABEL} extra"])
+@pytest.mark.parametrize(
+    "env_value",
+    [
+        "yes",
+        "1",
+        "TRUE",
+        "true",
+        "false",
+        "null",
+        "[]",
+        f"{APPROVAL_LABEL} extra",
+        '{"pr": 5046}',
+        '{"pr": 0, "entries": [{"method": "GET", "path": "/a"}]}',
+        '{"pr": true, "entries": [{"method": "GET", "path": "/a"}]}',
+        '{"pr": 5046, "entries": []}',
+        '{"pr": 5046, "entries": [{"method": "GET"}]}',
+        '{"pr": 5046, "entries": [{"method": "GET", "path": "/a"}], "extra": 1}',
+        '{"pr": 5046, "entries": "nope"}',
+    ],
+    ids=[
+        "yes",
+        "digit-one",
+        "uppercase-true",
+        "true-boolean",
+        "false-boolean",
+        "json-null",
+        "json-list",
+        "label-extra-text",
+        "missing-entries",
+        "pr-zero",
+        "pr-boolean",
+        "entries-empty",
+        "entry-missing-path",
+        "extra-top-level-key",
+        "entries-not-list",
+    ],
+)
 def test_env_approval_marker_malformed_fails_closed(env_value):
     with pytest.raises(mod.RatchetError, match="malformed"):
         mod._read_credential_env_approval(env_value)
+
+
+def test_env_approval_binding_rejects_duplicate_entries():
+    value = _binding_json(5046, ("GET", "/api/v1/extra"), ("GET", "/api/v1/extra"))
+
+    with pytest.raises(mod.RatchetError, match="duplicate"):
+        mod._read_credential_env_approval(value)
+
+
+def test_env_approval_binding_binds_only_the_listed_entries():
+    value = _binding_json(5046, ("GET", "/api/v1/extra"))
+
+    result = mod._read_credential_env_approval(value)
+
+    assert result.permits(("GET", "/api/v1/extra")) is True
+    assert result.permits(("GET", "/api/v1/other")) is False
 
 
 def test_event_approval_reads_the_pr_label(tmp_path):
@@ -997,13 +1055,13 @@ def test_event_approval_absent_label_is_unapproved(tmp_path):
     assert not result.evidence
 
 
-def test_event_approval_uses_payload_with_pull_request_for_non_pr_event(tmp_path):
+def test_event_approval_ignores_payload_with_pull_request_for_non_pr_event(tmp_path):
     event_path = _write_event_file(tmp_path, {"pull_request": {"labels": [{"name": APPROVAL_LABEL}]}})
 
     result = mod._read_credential_event_approval("push", event_path)
 
-    assert result.approved is True
-    assert result.evidence == f"PR approval label {APPROVAL_LABEL}"
+    assert result.approved is False
+    assert not result.evidence
 
 
 def test_event_approval_non_pr_payload_without_pull_request_is_unapproved(tmp_path):
@@ -1033,7 +1091,7 @@ def test_event_approval_without_event_path_or_name_is_unapproved():
         ("pull_request", {"pull_request": {"labels": "nope"}}, "labels' must be a list"),
         ("pull_request", {"pull_request": {"labels": ["nope"]}}, "label must be an object"),
         ("pull_request", {"pull_request": {"labels": [{"name": 1}]}}, "string 'name'"),
-        ("push", {"pull_request": {"labels": "nope"}}, "labels' must be a list"),
+        ("pull_request_target", {"pull_request": {"labels": "nope"}}, "labels' must be a list"),
     ],
     ids=[
         "missing-path",
@@ -1044,7 +1102,7 @@ def test_event_approval_without_event_path_or_name_is_unapproved():
         "labels-not-list",
         "label-not-object",
         "label-name-not-string",
-        "non-pr-malformed-pr",
+        "pull-request-target-malformed-pr",
     ],
 )
 def test_event_approval_malformed_payload_fails_closed(tmp_path, event_name, payload, match):
@@ -1052,6 +1110,15 @@ def test_event_approval_malformed_payload_fails_closed(tmp_path, event_name, pay
 
     with pytest.raises(mod.RatchetError, match=match):
         mod._read_credential_event_approval(event_name, event_path)
+
+
+def test_event_approval_non_pr_malformed_payload_is_unapproved(tmp_path):
+    event_path = _write_event_file(tmp_path, {"pull_request": {"labels": "nope"}})
+
+    result = mod._read_credential_event_approval("push", event_path)
+
+    assert result.approved is False
+    assert not result.evidence
 
 
 def test_event_approval_unreadable_event_path_fails_closed(tmp_path):
@@ -1092,7 +1159,7 @@ def test_read_credential_context_check_reads_the_approval_marker(monkeypatch):
     current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_JUSTIFIED_ADDED, source="current")
     monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
     monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
-    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, "true")
+    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, _binding_json(5046, ("GET", "/api/v1/extra")))
 
     findings, evidence = mod._read_credential_context_check(Path(), "HEAD", base, current)
 
@@ -1105,7 +1172,7 @@ def test_addition_approval_prefers_event_label_over_env(monkeypatch, tmp_path):
     event_path = _write_event_file(tmp_path, {"pull_request": {"labels": [{"name": APPROVAL_LABEL}]}})
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.setenv("GITHUB_EVENT_PATH", event_path)
-    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, "true")
+    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, _binding_json(5046, ("GET", "/api/v1/extra")))
 
     result = mod._read_credential_addition_approval()
 
@@ -1116,12 +1183,13 @@ def test_addition_approval_prefers_event_label_over_env(monkeypatch, tmp_path):
 def test_addition_approval_uses_env_marker_when_no_event_context(monkeypatch):
     monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
     monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
-    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, "true")
+    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, _binding_json(5046, ("GET", "/api/v1/extra")))
 
     result = mod._read_credential_addition_approval()
 
     assert result.approved is True
-    assert APPROVAL_LABEL in result.evidence
+    assert "PR #5046" in result.evidence
+    assert APPROVAL_LABEL not in result.evidence, "the merge-train binding must not claim a PR label was read"
 
 
 def test_addition_approval_malformed_env_fails_even_with_event_label(monkeypatch, tmp_path):
@@ -1132,6 +1200,18 @@ def test_addition_approval_malformed_env_fails_even_with_event_label(monkeypatch
 
     with pytest.raises(mod.RatchetError, match="malformed"):
         mod._read_credential_addition_approval()
+
+
+def test_approved_binding_does_not_authorize_an_unlisted_route():
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_JUSTIFIED_ADDED, source="current")
+    approval = mod._read_credential_env_approval(_binding_json(5046, ("GET", "/api/v1/other")))
+
+    findings, evidence = mod._read_credential_loosenings_with_approval(base, current, approval)
+
+    assert not evidence
+    assert len(findings) == 1
+    assert "not covered by the approval binding" in findings[0]
 
 
 def test_apply_rename_mappings_preserves_reason_and_owner():
@@ -1942,12 +2022,13 @@ def test_end_to_end_approved_justified_addition_via_workflow_input_passes(tmp_pa
         repo,
         "--base",
         "HEAD^",
-        extra_env={mod.READ_CREDENTIAL_APPROVAL_ENV_VAR: "true"},
+        extra_env={mod.READ_CREDENTIAL_APPROVAL_ENV_VAR: _binding_json(5046, ("GET", "/api/v1/extra"))},
     )
 
     assert proc.returncode == 0, proc.stderr
     assert "ALLOWED ADDED jwt_only GET /api/v1/extra" in proc.stderr
-    assert f"PR label {APPROVAL_LABEL}" in proc.stderr
+    assert "PR #5046" in proc.stderr
+    assert "PR label" not in proc.stderr
 
 
 def test_end_to_end_unapproved_justified_addition_fails_with_path_guidance(tmp_path):
@@ -2682,23 +2763,23 @@ def test_merge_train_feeds_the_ratchet_guard_the_train_base():
 
 
 def test_merge_validate_declares_the_read_credential_approval_input_fail_closed():
-    """Both triggers declare the optional boolean input, defaulting false."""
+    """Both triggers declare the optional per-PR binding input, defaulting empty."""
     workflow = yaml.safe_load(VALIDATE_WORKFLOW.read_text(encoding="utf-8"))
     triggers = workflow.get("on") or workflow.get(True)
     assert isinstance(triggers, dict), "merge-validate.yml has no trigger mapping"
     for trigger_name in ("workflow_call", "workflow_dispatch"):
         inputs = triggers[trigger_name].get("inputs")
         assert isinstance(inputs, dict), f"{trigger_name} declares no inputs"
-        assert "approved_read_credential_addition" in inputs, f"{trigger_name} is missing approved_read_credential_addition"
-        definition = inputs["approved_read_credential_addition"]
-        assert definition.get("type") == "boolean"
+        assert "approved_read_credential_additions" in inputs, f"{trigger_name} is missing approved_read_credential_additions"
+        definition = inputs["approved_read_credential_additions"]
+        assert definition.get("type") == "string", "a boolean cannot bind approval per PR/entry"
         assert definition.get("required") is False
-        assert definition.get("default") is False, "the approval input must default false (shrink-only)"
+        assert definition.get("default") == "", "the approval binding must default empty (shrink-only)"
 
 
 def test_merge_train_passes_the_read_credential_approval_input_to_the_guard():
-    """The caller input reaches the guard through the documented env var."""
+    """The caller binding reaches the guard through the documented env var."""
     step = _ratchet_guard_step()
     env = step.get("env")
     assert isinstance(env, dict)
-    assert env.get("RATCHET_READ_CREDENTIAL_ADDITION_APPROVED") == "${{ inputs.approved_read_credential_addition }}"
+    assert env.get("RATCHET_READ_CREDENTIAL_ADDITIONS_APPROVED") == "${{ inputs.approved_read_credential_additions }}"
