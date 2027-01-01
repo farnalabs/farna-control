@@ -2903,6 +2903,7 @@ describe('PipelineListView — workspace filter query parameter', () => {
     mockResponses['/api/v1/pipelines?page_size=1&workspace_id=ws-1'] = { items: [], total: 1, page: 1, page_size: 1 }
     const routeState = reactive({ query: { workspace_id: 'ws-1' } as Record<string, string> })
     const useRouteMock = vi.mocked(useRoute)
+    const originalUseRoute = useRouteMock.getMockImplementation()
     useRouteMock.mockReturnValue(routeState as unknown as ReturnType<typeof useRoute>)
     try {
       const wrapper = mount(PipelineListView, {
@@ -2921,6 +2922,9 @@ describe('PipelineListView — workspace filter query parameter', () => {
       expect(wrapper.find('[data-testid="pipeline-tree-row-p1"]').exists()).toBe(true)
       expect(wrapper.text()).toContain('Showing pipelines in the selected workspace.')
       expect(wrapper.text()).toContain('Show all pipelines')
+      const clearFilter = wrapper.find('[data-testid="pipeline-list-clear-workspace-filter"]')
+      expect(clearFilter.exists()).toBe(true)
+      expect(clearFilter.attributes('href')).toBe('/pipelines')
 
       routeState.query = {}
       await flushPromises()
@@ -2933,6 +2937,11 @@ describe('PipelineListView — workspace filter query parameter', () => {
     } finally {
       delete mockResponses['/api/v1/pipelines?page_size=100&workspace_id=ws-1']
       delete mockResponses['/api/v1/pipelines?page_size=1&workspace_id=ws-1']
+      if (originalUseRoute) {
+        useRouteMock.mockImplementation(originalUseRoute)
+      } else {
+        useRouteMock.mockReset()
+      }
     }
   })
 })
