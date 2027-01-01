@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "f5adf95d11ab1582f3aa872e3dadd52211cd6efe",
   "batch_head_sha": "5923c9ab50b25baeb263f15cd4de7cbaaf4127af",
   "batch_id": "1798803328-2eecb17f",
@@ -15,7 +15,6 @@
       "pr_number": 4724
     }
   ],
-  "continuation_run_id": "a2f8321e-4215-47ca-9f8b-c654f85ba56e",
   "created_at": "2027-01-01T11:35:28Z",
   "deterministic_repair": {
     "at": "2027-01-01T12:55:53Z",
@@ -29,7 +28,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2027-01-01T12:03:40Z",
+  "dispatched_at": "2027-01-01T13:08:11Z",
   "excluded": [
     {
       "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
@@ -158,67 +157,6 @@
       "title": "feat: FAR-3806 - build/runs"
     }
   ],
-  "failed_at": "2027-01-01T12:23:33Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164542152872,
-      "name": "Validation: frontend unit (shard 2/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164542153054,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164542153076,
-      "name": "Validation: frontend unit (shard 1/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164542153122,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164548665154,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164542152872,
-        "name": "Validation: frontend unit (shard 2/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164542153054,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164542153076,
-        "name": "Validation: frontend unit (shard 1/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164542153122,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164548665154,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 53135774456
-  },
   "included": [
     {
       "head_ref": "dist/far-3529-pipeline-picker",
@@ -280,8 +218,10 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    53135774456
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -322,212 +262,8 @@
     }
   ],
   "repair_commit": "5923c9ab50b25baeb263f15cd4de7cbaaf4127af",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": [
-          "backend/tests/architecture/test_agents_catalogue_copy.py",
-          "backend/tests/architecture/test_behaviour_bindings.py",
-          "backend/tests/architecture/test_sensitive_data_logging.py",
-          "tests/architecture/test_agents_catalogue_copy.py",
-          "tests/architecture/test_behaviour_bindings.py",
-          "tests/architecture/test_sensitive_data_logging.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 1/2)",
-        "kind": "job",
-        "paths": [
-          "src/__tests__/AdminConnectorsView.spec.ts",
-          "src/__tests__/AdminErrorsView.spec.ts",
-          "src/__tests__/AdminHousekeepingView.spec.ts",
-          "src/__tests__/AdminModelBackendsView.spec.ts",
-          "src/__tests__/AdminNotificationDeliveryLogView.spec.ts",
-          "src/__tests__/AdminSystemOrgsView.spec.ts",
-          "src/__tests__/AdminUpdateCheckView.spec.ts",
-          "src/__tests__/AdminUsersView.spec.ts",
-          "src/__tests__/AgentSnippetsView.spec.ts",
-          "src/__tests__/AgentsManagementViews.spec.ts",
-          "src/__tests__/AssistantChat.spec.ts",
-          "src/__tests__/CheckEditorView.spec.ts",
-          "src/__tests__/CheckEditorViewPolicyGate.spec.ts",
-          "src/__tests__/DashboardView-branches.spec.ts",
-          "src/__tests__/GovernanceStackView.spec.ts",
-          "src/__tests__/HitlReviewCard.spec.ts",
-          "src/__tests__/LifecycleMapList.spec.ts",
-          "src/__tests__/LifecycleMapView.spec.ts",
-          "src/__tests__/PipelineEditorKeyboard.spec.ts",
-          "src/__tests__/PipelineEditorView.spec.ts",
-          "src/__tests__/PipelineEditorViewAgentPicker.spec.ts",
-          "src/__tests__/PipelineEditorViewBranch.spec.ts",
-          "src/__tests__/PipelineEditorViewMobileFit.spec.ts",
-          "src/__tests__/PipelineEditorViewNodeRunner.spec.ts",
-          "src/__tests__/PipelineListView.spec.ts",
-          "src/__tests__/RunDetailViewCoverage.spec.ts",
-          "src/__tests__/SchemaEditorView.spec.ts",
-          "src/__tests__/SettingsHitlReviewView.spec.ts",
-          "src/__tests__/SettingsMcpView.spec.ts",
-          "src/__tests__/SettingsTriggerEventLogView.spec.ts",
-          "src/__tests__/SettingsTriggersView.spec.ts",
-          "src/__tests__/SystemMapComponents.coverage.spec.ts",
-          "src/__tests__/VariantBatchCompareView.spec.ts",
-          "src/__tests__/VariantCompareView.spec.ts",
-          "src/__tests__/agentResourceEditors.spec.ts",
-          "src/__tests__/components/FirstRunWizardModal.spec.ts",
-          "src/__tests__/components/OnboardingModelStep.spec.ts",
-          "src/__tests__/components/PipelineSnapshotCompare.spec.ts",
-          "src/__tests__/components/PipelineSnapshotTimeline.spec.ts",
-          "src/__tests__/design-system-components.spec.ts",
-          "src/__tests__/determination/DeterminationEvidence.spec.ts",
-          "src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts",
-          "src/__tests__/monitor-backends.spec.ts",
-          "src/__tests__/pipeline/CompositeEditorView.spec.ts",
-          "src/__tests__/planStore.spec.ts",
-          "src/__tests__/routerGuards.spec.ts",
-          "src/__tests__/useAssistantStream.spec.ts",
-          "src/__tests__/useFirstRun.spec.ts",
-          "src/__tests__/usePipelineEditorCanvasInteraction.spec.ts",
-          "src/__tests__/usePipelineEditorRunFlow.spec.ts"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 2/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 2/2)",
-        "kind": "job",
-        "paths": [
-          "src/__tests__/AdminAuditView.spec.ts",
-          "src/__tests__/AdminCostBreakdownView.spec.ts",
-          "src/__tests__/AdminCostControlsView.spec.ts",
-          "src/__tests__/AdminFeaturesView.spec.ts",
-          "src/__tests__/AdminOrgSettingsView.spec.ts",
-          "src/__tests__/AdminProductAnalyticsView.spec.ts",
-          "src/__tests__/AdminRunRetentionView.spec.ts",
-          "src/__tests__/AgentCatalogueView.spec.ts",
-          "src/__tests__/AgentEditorResources.spec.ts",
-          "src/__tests__/AgentEditorView.spec.ts",
-          "src/__tests__/AnalyticsView.spec.ts",
-          "src/__tests__/CheckEditorViewTypedJudge.spec.ts",
-          "src/__tests__/CollectionDetailView.spec.ts",
-          "src/__tests__/CommandPalette.spec.ts",
-          "src/__tests__/DashboardSystemOverview.spec.ts",
-          "src/__tests__/DashboardView.spec.ts",
-          "src/__tests__/DirectoryCheckPanel.spec.ts",
-          "src/__tests__/LifecycleMapEditor.spec.ts",
-          "src/__tests__/LifecycleMapView-branches.spec.ts",
-          "src/__tests__/LoginView.spec.ts",
-          "src/__tests__/MyProfileView.spec.ts",
-          "src/__tests__/OrgLoginView.spec.ts",
-          "src/__tests__/ParameterSchemasView.spec.ts",
-          "src/__tests__/PipelineEditorHistoricVersion.spec.ts",
-          "src/__tests__/PipelineEditorViewCoverage.spec.ts",
-          "src/__tests__/RunDetailView.spec.ts",
-          "src/__tests__/RunsListView.spec.ts",
-          "src/__tests__/SchemaListView.spec.ts",
-          "src/__tests__/SettingsLicenseView.spec.ts",
-          "src/__tests__/SettingsObservabilityView.spec.ts",
-          "src/__tests__/SettingsSsoView.spec.ts",
-          "src/__tests__/SystemMapDetailView.spec.ts",
-          "src/__tests__/SystemMapsView.spec.ts",
-          "src/__tests__/architecture/no-swallowed-api-errors.spec.ts",
-          "src/__tests__/complexity-budget.spec.ts",
-          "src/__tests__/components/FirstRunWizardActionScreen.spec.ts",
-          "src/__tests__/components/FirstRunWizardResultScreen.spec.ts",
-          "src/__tests__/components/OnboardingSourceStep.spec.ts",
-          "src/__tests__/components/SidebarNav.spec.ts",
-          "src/__tests__/components/SourceForgeTargetPicker.spec.ts",
-          "src/__tests__/components/SsoProviderForm.spec.ts",
-          "src/__tests__/navigation.spec.ts",
-          "src/__tests__/systemMapsAuthoring.spec.ts",
-          "src/__tests__/systemMapsStore.spec.ts",
-          "src/__tests__/useEventStream.test.ts",
-          "src/__tests__/usePageContextCollector.spec.ts",
-          "src/__tests__/usePipelineEditorHistoricView.spec.ts",
-          "src/__tests__/usePipelineEditorNodeInspector.spec.ts",
-          "src/__tests__/usePipelineEditorPipelineSettings.spec.ts",
-          "src/__tests__/useRunEventStream.spec.ts"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": [
-          "src/__tests__/AdminAuditView.spec.ts",
-          "src/__tests__/AdminConnectorsView.spec.ts",
-          "src/__tests__/AdminFeaturesView.spec.ts",
-          "src/__tests__/AdminModelBackendsView.spec.ts",
-          "src/__tests__/AdminSystemOrgsView.spec.ts",
-          "src/__tests__/AdminUsersView.spec.ts",
-          "src/__tests__/AgentEditorResources.spec.ts",
-          "src/__tests__/AgentEditorView.spec.ts",
-          "src/__tests__/AgentSnippetsView.spec.ts",
-          "src/__tests__/AgentsManagementViews.spec.ts",
-          "src/__tests__/AnalyticsView.spec.ts",
-          "src/__tests__/CheckEditorView.spec.ts",
-          "src/__tests__/CheckEditorViewPolicyGate.spec.ts",
-          "src/__tests__/CheckEditorViewTypedJudge.spec.ts",
-          "src/__tests__/CollectionDetailView.spec.ts",
-          "src/__tests__/DashboardView-branches.spec.ts",
-          "src/__tests__/DashboardView.spec.ts",
-          "src/__tests__/DirectoryCheckPanel.spec.ts",
-          "src/__tests__/HitlReviewCard.spec.ts",
-          "src/__tests__/LifecycleMapEditor.spec.ts",
-          "src/__tests__/LifecycleMapView.spec.ts",
-          "src/__tests__/ParameterSchemasView.spec.ts",
-          "src/__tests__/PipelineEditorHistoricVersion.spec.ts",
-          "src/__tests__/PipelineEditorView.spec.ts",
-          "src/__tests__/PipelineEditorViewCoverage.spec.ts",
-          "src/__tests__/PipelineEditorViewMobileFit.spec.ts",
-          "src/__tests__/PipelineListView.spec.ts",
-          "src/__tests__/RunDetailView.spec.ts",
-          "src/__tests__/RunDetailViewCoverage.spec.ts",
-          "src/__tests__/RunsListView.spec.ts",
-          "src/__tests__/SchemaEditorView.spec.ts",
-          "src/__tests__/SettingsHitlReviewView.spec.ts",
-          "src/__tests__/SettingsLicenseView.spec.ts",
-          "src/__tests__/SettingsMcpView.spec.ts",
-          "src/__tests__/SettingsSsoView.spec.ts",
-          "src/__tests__/SettingsTriggersView.spec.ts",
-          "src/__tests__/SystemMapDetailView.spec.ts",
-          "src/__tests__/VariantCompareView.spec.ts",
-          "src/__tests__/agentResourceEditors.spec.ts",
-          "src/__tests__/architecture/no-swallowed-api-errors.spec.ts",
-          "src/__tests__/components/OnboardingSourceStep.spec.ts",
-          "src/__tests__/components/PipelineSnapshotCompare.spec.ts",
-          "src/__tests__/components/PipelineSnapshotTimeline.spec.ts",
-          "src/__tests__/components/SourceForgeTargetPicker.spec.ts",
-          "src/__tests__/design-system-components.spec.ts",
-          "src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts",
-          "src/__tests__/pipeline/CompositeEditorView.spec.ts",
-          "src/__tests__/planStore.spec.ts",
-          "src/__tests__/useEventStream.test.ts",
-          "src/__tests__/useRunEventStream.spec.ts"
-        ]
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites",
-      "job:Validation: frontend unit (shard 1/2)",
-      "job:Validation: frontend unit (shard 2/2)",
-      "job:Validation: frontend unit parity (4 workers)"
-    ],
-    "run_id": 53135774456
-  },
-  "run_id": 53135774456,
-  "updated_at": "2027-01-01T13:08:08Z",
-  "validation_conclusion": "failure",
+  "run_id": 53142849981,
+  "updated_at": "2027-01-01T13:08:42Z",
   "validation_pr_number": 5072,
   "version": 1
 }
