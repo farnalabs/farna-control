@@ -80,6 +80,7 @@ from farna.core.pipeline_engine.node_sandbox_commands import (
     _exec_issue_agent_bundle_bootstrap,
     _exec_issue_run_credential_for_sandbox,
     _exec_store_script_lease,
+    _resolve_agent_trace_payload,
     _SandboxExecContext,
     _wait_command_with_exec_process,
 )
@@ -1856,6 +1857,7 @@ async def _sandbox_prepare_exec_environment(
     watchdog: _SandboxWatchdog,
     wallclock_budget_seconds: int | None,
     agent_version_id: str | None = None,
+    node_def: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Build the command environment, claim the script lease, issue a credential.
 
@@ -1890,6 +1892,15 @@ async def _sandbox_prepare_exec_environment(
             org_id=org_id,
             run_id=run_id,
         )
+        agent_trace_payload = await _resolve_agent_trace_payload(
+            session_factory=_exec_ctx.session_factory,
+            org_id=org_id,
+            run_id=run_id,
+            node_id=node_id,
+            attempt_key=_state.attempt_key,
+            node_def=node_def or {},
+            sandbox_mode=sandbox_mode,
+        )
         sandbox_envs = _build_sandbox_envs(
             run_id=run_id,
             pipeline_id=pipeline_id,
@@ -1901,6 +1912,7 @@ async def _sandbox_prepare_exec_environment(
             sandbox_timeout=_exec_ctx.sandbox_timeout,
             provider_type=_exec_ctx.provider,
             node_id=node_id,
+            agent_trace=agent_trace_payload,
         )
         sandbox_envs = {**_schema_dir_for_sandbox, **sandbox_envs}
         # FAR-296 Phase 4a: wall-clock spend budget — non-tick path. A very
@@ -2340,6 +2352,7 @@ async def _sandbox_prepare_command(
         watchdog=_runtime.watchdog,
         wallclock_budget_seconds=wallclock_budget_seconds,
         agent_version_id=request.node_def.get("_resolved_agent_version_id"),
+        node_def=request.node_def,
     )
     _bridge_wrapped_command = await _sandbox_wrap_command_with_bridge(
         _state,
