@@ -144,6 +144,87 @@
       "title": "feat(FAR-3769): add approved justified-addition path for read-credential ratchet"
     }
   ],
+  "failed_at": "2027-01-01T00:10:05Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 164293618132,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164293618503,
+      "name": "Validation: frontend unit (shard 1/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164293618554,
+      "name": "Validation: backend lint"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164293618643,
+      "name": "Validation: frontend unit parity (4 workers)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164293827975,
+      "name": "Validation: integration shard 3/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164293828102,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164302582581,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 164293618132,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164293618503,
+        "name": "Validation: frontend unit (shard 1/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164293618554,
+        "name": "Validation: backend lint"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164293618643,
+        "name": "Validation: frontend unit parity (4 workers)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164293827975,
+        "name": "Validation: integration shard 3/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164293828102,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164302582581,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 53057314670
+  },
   "included": [
     {
       "head_ref": "deliver/far-2086-tool-event-ingest",
@@ -201,7 +282,7 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -217,7 +298,8 @@
   ],
   "repair_commit": "dcf2562f3a43e668b59220b2dacd00cef4514b2f",
   "run_id": 53057314670,
-  "updated_at": "2026-12-31T23:45:19Z",
+  "updated_at": "2027-01-01T00:10:05Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5049,
   "version": 1
 }
