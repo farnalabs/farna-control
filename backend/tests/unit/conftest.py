@@ -13,11 +13,17 @@ import pytest
 from tests.helpers.audit_session import install_audit_session_double
 from tests.unit._e2b_sandbox_bridge import install_bridge
 
+_ENV_PATCHER = pytest.MonkeyPatch()
+
 
 def _bootstrap_unit_env() -> None:
-    os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://localhost/test")
-    os.environ.setdefault("SECRET_KEY", "a" * 32)
-    os.environ.setdefault("FARNA_CONTROL_ADMIN_PASSWORD", "test")
+    for name, value in (
+        ("DATABASE_URL", "postgresql+asyncpg://localhost/test"),
+        ("SECRET_KEY", "a" * 32),
+        ("FARNA_CONTROL_ADMIN_PASSWORD", "test"),
+    ):
+        if name not in os.environ:
+            _ENV_PATCHER.setenv(name, value)
 
 
 _bootstrap_unit_env()
