@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "ec969c8d51a3cbb176d599c6d812a9b3bea8eca2",
-  "batch_head_sha": "28879abd8564a5173a690077b877302e331b9eb0",
+  "batch_head_sha": "6ae40fb189856adf0f7eb89bb8321b8199392c0a",
   "batch_id": "1798832731-31756a2c",
   "branch": "batch/1798832731-31756a2c",
   "checkpointed_at": "2027-01-01T19:45:44Z",
@@ -9,7 +9,7 @@
   "compose_checkpoints": [],
   "continuation_run_id": "4b254096-72bb-476e-bdc6-fc95edc93dbf",
   "created_at": "2027-01-01T19:45:32Z",
-  "dispatched_at": null,
+  "dispatched_at": "2027-01-01T19:51:39Z",
   "excluded": [
     {
       "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
@@ -121,13 +121,7 @@
       ],
       "number": 5054,
       "title": "feat(FAR-3681): workspace management page (create, rename, visibility, delete guard)"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3831-upgrade-backup-freshness",
       "head_sha": "f16cfb33768e5b73fe56abe139d30b658689912d",
@@ -141,8 +135,14 @@
       "title": "fix(FAR-3831): bound upgrade backup acknowledgement to a 24-hour freshness window"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2027-01-01T19:50:39Z",
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 53190711542,
+  "updated_at": "2027-01-01T19:52:10Z",
+  "validation_pr_number": 5085,
   "version": 1
 }
