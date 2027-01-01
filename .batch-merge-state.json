@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "2d8614dc6e34ad46461759ba0abafd36117d91cd",
-  "batch_head_sha": "2d8614dc6e34ad46461759ba0abafd36117d91cd",
+  "batch_head_sha": "73547117848b481dee7b3989a2eb640a4b9aa03f",
   "batch_id": "1798813594-7c87575f",
   "branch": "batch/1798813594-7c87575f",
-  "checkpointed_at": "2027-01-01T14:26:52Z",
+  "checkpointed_at": "2027-01-01T14:26:56Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2027-01-01T14:26:56Z",
+      "head_sha": "73547117848b481dee7b3989a2eb640a4b9aa03f",
+      "included_count": 1,
+      "pending_count": 6,
+      "pr_number": 4958
+    }
+  ],
   "created_at": "2027-01-01T14:26:34Z",
   "dispatched_at": null,
   "excluded": [
@@ -119,12 +127,7 @@
       "title": "feat(FAR-3681): workspace management page (create, rename, visibility, delete guard)"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3726-reviewer-starter",
       "head_sha": "259e107c9f7b0fec6712fc601a1546a7022e93e2",
@@ -139,7 +142,13 @@
       ],
       "number": 4958,
       "title": "feat(FAR-3726): ship separate Reviewer Starter bundle and review recipe"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3766-trace-e2e",
       "head_sha": "4c5656536986ed17d502fbb8ed17958b3aa7c375",
@@ -215,6 +224,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-01T14:26:52Z",
+  "updated_at": "2027-01-01T14:26:56Z",
   "version": 1
 }
