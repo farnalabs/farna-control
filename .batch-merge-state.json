@@ -155,7 +155,7 @@
       "title": "feat(FAR-3681): workspace management page (create, rename, visibility, delete guard)"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "2f9ca6b67e68376400a5012f6961d2b82ca87570",
       "number": 5056,
       "reason": "stale head refresh rejected moved PR (PR is conflicting)",
@@ -230,7 +230,7 @@
     53103808219
   ],
   "run_id": 53107030957,
-  "updated_at": "2027-01-01T07:29:35Z",
+  "updated_at": "2027-01-01T07:29:37Z",
   "validation_pr_number": 5059,
   "version": 1
 }
