@@ -27,8 +27,6 @@ ERROR_FILE = "/home/user/.farna/bootstrap-error.json"
 RUNNER_MANIFEST_PATH = "/home/user/.farna/runner-manifest.json"
 RUNNER_COMMAND_PATH = "/home/user/.farna/harness-command.sh"
 PROVENANCE_FILE = "bootstrap-provenance.json"
-#: Preinstalled location of the opt-in Langfuse OpenCode trace plugin in the
-#: first-party runner image (deploy/docker/runner-opencode.Dockerfile).
 PREINSTALLED_TRACE_PLUGIN_PATH = "/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin/dist/index.js"
 _TRACE_PLUGIN_PACKAGE = "@langfuse/opencode-observability-plugin"
 
@@ -551,7 +549,6 @@ def _write_provenance(
 
 
 def _trace_plugin_spec_matches(spec: str) -> bool:
-    """True for the bare package spec or a versioned ``@scope/name@version`` form."""
     return spec == _TRACE_PLUGIN_PACKAGE or spec.startswith(f"{_TRACE_PLUGIN_PACKAGE}@")
 
 
@@ -590,12 +587,10 @@ def rewrite_trace_plugin_config(content: str, plugin_file_url: str) -> str:
 
 
 def _file_url_for_path(path: Path) -> str:
-    """Return a ``file://`` URL for *path* without percent-encoding ``@``."""
     return "file:///" + path.as_posix().lstrip("/")
 
 
 def _preinstalled_trace_plugin_file_url() -> str | None:
-    """Return the preinstalled trace plugin's file URL, or ``None`` when absent."""
     path = Path(PREINSTALLED_TRACE_PLUGIN_PATH)
     if not path.is_file():
         return None

@@ -39,16 +39,14 @@ fail() {
   exit 1
 }
 
-# 0. preinstalled Langfuse OpenCode trace plugin (FAR-3807): present at the
-# pinned path, expected package version, and importable without network access.
 PLUGIN_DIR="/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin"
 PLUGIN_FILE="$PLUGIN_DIR/dist/index.js"
 [[ -f "$PLUGIN_FILE" ]] || fail "preinstalled trace plugin missing at $PLUGIN_FILE"
 [[ -r "$PLUGIN_FILE" ]] || fail "preinstalled trace plugin not readable at $PLUGIN_FILE"
 PLUGIN_VERSION="$(node -p "require('$PLUGIN_DIR/package.json').version")"
 [[ "$PLUGIN_VERSION" == "0.7.0" ]] || fail "preinstalled trace plugin expected version 0.7.0, got $PLUGIN_VERSION"
-node --input-type=module -e "const mod = await import('file://$PLUGIN_FILE'); if (!mod.default) process.exit(1);" \
-  || fail "preinstalled trace plugin did not import as a module"
+node --input-type=module -e "const mod = await import('file://$PLUGIN_FILE'); if (!mod.default?.server) process.exit(1);" \
+  || fail "preinstalled trace plugin did not import as an OpenCode server plugin"
 
 # The checked-in fixture file carries a trailing layout newline; the canonical
 # bundle bytes never do. Normalise one copy for every smoke assertion.
@@ -231,6 +229,8 @@ config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
 expected = [["file://" + sys.argv[2], {"tags": ["farna:run_id=smoke"]}]]
 assert config["plugin"] == expected, config
 PY
+python3 "$SMOKE_DIR/smoke_runner_trace_proof.py" --plugin-file "$PLUGIN_FILE" \
+  || fail "trace plugin proof failed"
 
 # 6. wrapper digest tamper fails closed with a typed envelope, no harness run
 mkdir -p "$WORK/wrapper-tamper"

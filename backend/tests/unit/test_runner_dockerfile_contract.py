@@ -104,7 +104,6 @@ def test_runner_image_does_not_install_bootstrapper_at_runtime():
 def test_runner_image_preinstalls_the_pinned_langfuse_trace_plugin():
     dockerfile = _DOCKERFILE_PATH.read_text(encoding="utf-8")
 
-    assert "#   - the Langfuse OpenCode observability plugin" in dockerfile
     assert "ARG LANGFUSE_OPENCODE_PLUGIN_VERSION=0.7.0" in dockerfile
     assert "mkdir -p /opt/farna-opencode-plugins" in dockerfile
     assert "npm install --prefix /opt/farna-opencode-plugins --ignore-scripts --no-audit --no-fund --no-save" in dockerfile
