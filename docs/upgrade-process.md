@@ -627,7 +627,7 @@ same name on the same table AND includes a matching `ALTER TABLE ... VALIDATE
 CONSTRAINT` for that name. The recreate is still held to the `NOT VALID` then
 `VALIDATE` rule, and the declaration does not waive a bare drop, a same-named
 constraint of another type or table, a missing `VALIDATE CONSTRAINT`, or any
-other contraction. A migration using it (0419 widens `ck_pipeline_edges_type`
+other contraction. A migration using it (0422 widens `ck_pipeline_edges_type`
 to admit `loop` edges) passes the pre-deploy gate and is treated as additive
 for the upgrade-stop record.
 

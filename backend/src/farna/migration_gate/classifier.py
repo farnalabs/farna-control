@@ -1355,6 +1355,9 @@ def _constraint_op_target(op: RecordedOp) -> tuple[str, str] | None:
 def _dropped_constraint(op: RecordedOp) -> tuple[str, str] | None:
     if op.name != "drop_constraint":
         return None
+    raw_type = op.args[2] if len(op.args) > 2 else op.kwargs.get("type_")
+    if not isinstance(raw_type, str) or raw_type.strip().lower() != "check":
+        return None
     return _constraint_op_target(op)
 
 

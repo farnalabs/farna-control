@@ -13,15 +13,18 @@ rationale) the gate rejects the change as usual.
 
 ``CONSTRAINT_REPLACEMENT_ACCEPTANCES``
     The classifier rejects ``drop_constraint`` as contraction. A migration that
-    ATOMICALLY replaces a same-named CHECK constraint with a wider predicate
-    (drop, ``ADD CONSTRAINT ... NOT VALID``, then ``VALIDATE CONSTRAINT`` in
-    its single transaction) is accepted by declaring the revision and the
-    widening rationale here. The gate honours the entry only when the same
-    migration recreates a ``create_check_constraint`` of the same name on the
-    same table AND includes a matching ``ALTER TABLE ... VALIDATE CONSTRAINT``
-    for that name, and the recreate still has to satisfy the NOT VALID rule.
-    The declaration cannot waive a drop that is not paired that way, nor any
-    other contraction.
+    replaces a same-named CHECK constraint with a wider predicate is accepted
+    by declaring the revision and a widening rationale here. The replacement
+    runs as ``DROP CONSTRAINT``, ``ADD CONSTRAINT ... NOT VALID`` and
+    ``VALIDATE CONSTRAINT`` in one transaction. PostgreSQL holds the
+    ``ACCESS EXCLUSIVE`` lock acquired by the drop until transaction end, so
+    writes to the table are blocked during the replacement and validation
+    scan; the rationale must state and size that real exclusive window. The
+    gate honours the entry only when the same migration recreates a CHECK
+    constraint of the same name on the same table AND includes a matching
+    ``ALTER TABLE ... VALIDATE CONSTRAINT`` for that name, and the recreate
+    still has to satisfy the NOT VALID rule. The declaration cannot waive a
+    drop that is not paired that way, nor any other contraction.
 """
 
 from __future__ import annotations
@@ -47,10 +50,13 @@ BLOCKING_INDEX_ACCEPTANCES: dict[str, str] = {
 
 CONSTRAINT_REPLACEMENT_ACCEPTANCES: dict[str, str] = {
     "0422_pipeline_edge_loop_fields": (
-        "atomic same-name widening of ck_pipeline_edges_type to admit loop edges: the widened predicate is a "
+        "same-name widening of ck_pipeline_edges_type to admit loop edges: the widened predicate is a "
         "strict superset of the three-value predicate, so every existing row and every previous-release write "
         "stays valid, and drop + NOT VALID add + VALIDATE run in the migration's single transaction so the "
-        "running previous release never observes the constraint missing"
+        "running previous release never observes the constraint missing. drop_constraint takes ACCESS EXCLUSIVE "
+        "on pipeline_edges and holds it to transaction end, so the add and the VALIDATE full-table scan also "
+        "run under that exclusive lock: writes to pipeline_edges are blocked for one heap scan of the table, "
+        "sized by pipeline_edges row count"
     ),
 }
 
