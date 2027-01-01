@@ -271,13 +271,13 @@ def _prompt_sections(
     *,
     max_diff_bytes: int,
 ) -> str:
-    bounded_diff = _bounded_text(diff, max_diff_bytes)
-    bounded_files = _bounded_text(str([dict(item) for item in files]), max_diff_bytes)
+    bounded_diff = _bounded_text(mask_prompt_secrets(diff), max_diff_bytes)
+    bounded_files = _bounded_text(mask_prompt_secrets(str([dict(item) for item in files])), max_diff_bytes)
     return "\n\n".join(
         (
             "Pull request metadata:\n" + data_boundary(mask_prompt_secrets(str(dict(pull_request))), label="pull_request"),
-            "Diff:\n" + data_boundary(mask_prompt_secrets(bounded_diff), label="diff"),
-            "Changed files:\n" + data_boundary(mask_prompt_secrets(bounded_files), label="files"),
+            "Diff:\n" + data_boundary(bounded_diff, label="diff"),
+            "Changed files:\n" + data_boundary(bounded_files, label="files"),
             "Relevant file contents:\n" + data_boundary(mask_prompt_secrets(str([dict(item) for item in file_contents])), label="file_contents"),
             "Available checks:\n" + data_boundary(mask_prompt_secrets(str([dict(item) for item in checks])), label="checks"),
         )
@@ -379,7 +379,7 @@ def _extract_review_id(result: Any) -> str | None:
 
 
 def _review_url(pr_url: str | None, review_id: str | None, provider: str) -> str:
-    base = pr_url or ""
+    base = redact_secrets(pr_url or "")
     if not base or not review_id:
         return ""
     if provider == "github":

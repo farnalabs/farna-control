@@ -58,7 +58,7 @@ changed files read at the target and source refs; a pull request carrying no
 source or target ref fails closed with a validation error rather than falling
 back to `main`. Provider check normalisation preserves a structured check name
 such as Azure Repos `context.name` and its `targetUrl`. Review posting uses
-`post_pull_request_review`; GitHub, GitLab, Gitea and Bitbucket accept
+`post_pull_request_review`; GitHub, GitLab, Gitea, Forgejo and Bitbucket accept
 `approve`, `request_changes` and `comment` (GitLab posts a comment as a
 merge-request note and Bitbucket also posts the review body as a comment so
 the findings and retry marker are visible), while Azure Repos has no

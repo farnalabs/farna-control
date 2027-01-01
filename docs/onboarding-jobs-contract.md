@@ -220,11 +220,11 @@ contents and available checks through `CodeSourceAdapter`. A checks-list read
 failure (`CodeSourceError` or `ConnectorPermissionError`) degrades to an empty
 checks list, records the safe error code (or exception class name when the
 error carries no code) as `evidence["checks_error"]` and logs a warning, so the
-review still proceeds. A per-file content read that is missing or fails with a
-code-source or connector permission error skips that file, records a hard
-failure in `evidence["file_read_errors"]` and logs it, never aborting the
-review. The changed-files prompt section is bounded like the diff. The
-review-post failure paths stay fail-closed.
+review still proceeds. A per-file content read that is missing is skipped with
+an info log; another code-source or connector permission error skips that file,
+records the failure in `evidence["file_read_errors"]` and logs a warning, never
+aborting the review. The changed-files prompt section is bounded like the diff.
+The review-post failure paths stay fail-closed.
 
 A review target that is closed raises `ReviewTargetClosedError`, a merged one
 raises `ReviewTargetMergedError`, and a private/inaccessible pull request
@@ -232,9 +232,10 @@ raises `ReviewTargetMergedError`, and a private/inaccessible pull request
 raises `ReviewTargetAccessError`. Generated reviews are validated to require
 decision, summary and per-finding severity, file, line and comment. The review
 summary, finding file paths and finding comments are masked with
-`mask_prompt_secrets` before the review is returned, persisted or posted, so
+`mask_prompt_secrets` before the review is returned or posted, so
 credential-shaped values are never echoed while source identifiers remain
-intact.
+intact in the returned review and posted body; the evidence copy is separately
+redacted with `redact_secrets`.
 
 The `review.post` operation key is derived with `operation_key`, embedded in a
 deterministic review-body marker and checked across every page of the forge's

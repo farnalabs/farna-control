@@ -476,6 +476,9 @@ async def test_execute_review_job_redacts_secrets_from_evidence() -> None:
     assert SECRET_TOKEN not in repr(outcome.evidence)
     assert outcome.evidence["target"].endswith("#7")
     assert "[REDACTED]" in str(outcome.evidence["summary"])
+    assert outcome.review_url is not None
+    assert SECRET_TOKEN not in outcome.review_url
+    assert SECRET_TOKEN not in repr(outcome.to_dict())
 
 
 async def test_execute_review_job_uses_adapter_default_location() -> None:
@@ -675,6 +678,9 @@ def test_review_url_uses_provider_specific_fragment_only_when_valid() -> None:
     assert not _review_url(None, "1", "github")
     assert not _review_url("https://forge/pr/1", None, "github")
     assert _review_url("https://forge/pr/1", "1", "github") == "https://forge/pr/1#pullrequestreview-1"
+    redacted = _review_url(f"https://forge/pr/1?token={SECRET_TOKEN}", "1", "github")
+    assert SECRET_TOKEN not in redacted
+    assert redacted.endswith("#pullrequestreview-1")
     assert _review_url("https://forge/pr/1", "2", "gitlab") == "https://forge/pr/1#note_2"
     assert _review_url("https://forge/pr/1", "mr-2-request-changes", "gitlab") == "https://forge/pr/1"
     assert _review_url("https://forge/pr/1", "3", "bitbucket") == "https://forge/pr/1"
@@ -896,16 +902,24 @@ async def test_collect_review_context_bounds_the_changed_files_section_in_prompt
 
 async def test_collect_review_context_degrades_when_a_file_read_fails(caplog: pytest.LogCaptureFixture) -> None:
     adapter = FakeReviewAdapter()
-    adapter.files = [{"path": "src/app.py", "status": "modified"}, {"path": "src/big.py", "status": "modified"}]
+    adapter.files = [
+        {"path": "src/app.py", "status": "modified"},
+        {"path": "src/big.py", "status": "modified"},
+        {"path": "src/denied.py", "status": "modified"},
+    ]
     adapter.file_contents = {"src/app.py": "ok = 1\n"}
     adapter.read_errors["src/big.py"] = CodeSourceAccessDeniedError("file too large")
+    adapter.read_errors["src/denied.py"] = ConnectorPermissionError("denied")
     with caplog.at_level(logging.WARNING, logger="farna.core.onboarding_jobs.review_pr"):
         context = await collect_review_context(adapter, "7", repository="repo", owner="owner")
     assert [item["path"] for item in context.file_contents] == ["src/app.py"]
-    assert context.file_read_errors == ({"path": "src/big.py", "error_code": "no_access"},)
+    assert context.file_read_errors == (
+        {"path": "src/big.py", "error_code": "no_access"},
+        {"path": "src/denied.py", "error_code": "ConnectorPermissionError"},
+    )
     assert "Diff:" in context.prompt_input
-    record = next(record for record in caplog.records if record.message == "review_pr.file_unreadable")
-    assert record.file_error_code == "no_access"
+    records = [record for record in caplog.records if record.message == "review_pr.file_unreadable"]
+    assert {record.file_error_code for record in records} == {"no_access", "ConnectorPermissionError"}
 
 
 async def test_execute_review_job_posts_when_a_file_read_fails() -> None:
@@ -937,7 +951,13 @@ async def test_execute_review_job_masks_generated_review_content_before_persisti
                 "file": "src/app.py",
                 "line": 2,
                 "comment": f"Prefer api_key: str here, never echo {SECRET_TOKEN}",
-            }
+            },
+            {
+                "severity": "minor",
+                "file": f"src/{SECRET_TOKEN}.py",
+                "line": 3,
+                "comment": "Rename this file.",
+            },
         ],
     }
     outcome = await execute_review_job(
@@ -952,6 +972,11 @@ async def test_execute_review_job_masks_generated_review_content_before_persisti
     assert outcome.status == REVIEW_STATUS_POSTED
     assert SECRET_TOKEN not in repr(outcome.to_dict())
     assert "api_key: str" in outcome.review["findings"][0]["comment"]
+    masked_path = outcome.review["findings"][1]["file"]
+    assert SECRET_TOKEN not in masked_path
+    assert "[REDACTED]" in masked_path
     posted_body = next(call for call in adapter.calls if call[0] == "post_pull_request_review")[3]["body"]
     assert SECRET_TOKEN not in posted_body
     assert "api_key: str" in posted_body
+    assert masked_path in posted_body
+    assert SECRET_TOKEN not in repr(outcome.evidence)
