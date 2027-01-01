@@ -18,14 +18,16 @@ Expand-only:
 
 * two nullable ``ADD COLUMN`` statements, no server default, so PostgreSQL 11+
   adds them as metadata only (no table rewrite, no backfill);
-* ``ck_pipeline_edges_type`` is replaced ATOMICALLY inside the migration
-  transaction: ``DROP CONSTRAINT`` then ``ADD CONSTRAINT ... NOT VALID`` and a
-  separate ``VALIDATE CONSTRAINT`` (``SHARE UPDATE EXCLUSIVE``, not the
-  write-blocking full-table scan an immediately-valid add takes). The widened
-  vocabulary is a STRICT SUPERSET of the three-value predicate, so every
-  existing row and every write a still-running previous release can make stays
-  valid, and no other session observes the constraint missing between the two
-  statements.
+* ``ck_pipeline_edges_type`` is replaced inside the migration transaction:
+  ``DROP CONSTRAINT`` takes ``ACCESS EXCLUSIVE`` and holds it until commit, so
+  the ``ADD CONSTRAINT ... NOT VALID`` and ``VALIDATE CONSTRAINT`` also run
+  during that exclusive window. Validation therefore performs a
+  write-blocking full-table scan in this transaction; the window is bounded by
+  the existing ``pipeline_edges`` table size and must be measured before
+  deployment. The widened vocabulary is a STRICT SUPERSET of the three-value
+  predicate, so every existing row and every write a still-running previous
+  release can make stays valid, and no other session observes the constraint
+  missing between the two statements.
 
   A same-name constraint replacement is contraction (the gate cannot prove the
   new predicate does not narrow the vocabulary), so this revision carries an
