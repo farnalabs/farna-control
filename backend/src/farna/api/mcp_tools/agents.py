@@ -78,6 +78,19 @@ async def _parameter_schema_binding_error(
     return None
 
 
+def _parse_agent_ids(**values: str | None) -> tuple[dict[str, UUID | None], dict[str, Any] | None]:
+    """Parse every UUID-shaped create-agent argument before opening a session."""
+    parsed: dict[str, UUID | None] = {}
+    for field, value in values.items():
+        parsed_value, error = _parse_optional_uuid(value, field)
+        if error is not None:
+            return {}, error
+        parsed[field] = parsed_value
+    if parsed["workspace_id"] is None:
+        return {}, {"error": "workspace_required", "detail": "workspace_id is required"}
+    return parsed, None
+
+
 @mcp.tool(description="Create a new agent. Returns the created agent details.")
 @mcp_audited("agent_created", "agent", fail_closed=False)
 @_RETRY_DB
@@ -128,24 +141,22 @@ async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch v
         # layer's lenient ``coerce_uuid`` silently DROPPED it, so the agent was
         # created with no template and no error at all). Same helper, same
         # ``invalid_id`` payload, as every other tool on this surface.
-        parsed_model_backend_id, model_backend_err = _parse_optional_uuid(model_backend_id, "model_backend_id")
-        if model_backend_err is not None:
-            return model_backend_err
-        parsed_input_schema_id, input_schema_err = _parse_optional_uuid(input_schema_id, "input_schema_id")
-        if input_schema_err is not None:
-            return input_schema_err
-        parsed_output_schema_id, output_schema_err = _parse_optional_uuid(output_schema_id, "output_schema_id")
-        if output_schema_err is not None:
-            return output_schema_err
-        parsed_parameter_schema_id, parameter_schema_err = _parse_optional_uuid(parameter_schema_id, "parameter_schema_id")
-        if parameter_schema_err is not None:
-            return parameter_schema_err
-        parsed_template_id, template_err = _parse_optional_uuid(template_id, "template_id")
-        if template_err is not None:
-            return template_err
-        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
-        if workspace_err is not None:
-            return workspace_err
+        parsed_ids, id_error = _parse_agent_ids(
+            model_backend_id=model_backend_id,
+            input_schema_id=input_schema_id,
+            output_schema_id=output_schema_id,
+            parameter_schema_id=parameter_schema_id,
+            template_id=template_id,
+            workspace_id=workspace_id,
+        )
+        if id_error is not None:
+            return id_error
+        parsed_model_backend_id = parsed_ids["model_backend_id"]
+        parsed_input_schema_id = parsed_ids["input_schema_id"]
+        parsed_output_schema_id = parsed_ids["output_schema_id"]
+        parsed_parameter_schema_id = parsed_ids["parameter_schema_id"]
+        parsed_template_id = parsed_ids["template_id"]
+        parsed_workspace_id = parsed_ids["workspace_id"]
         if parsed_workspace_id is None:
             return {"error": "workspace_required", "detail": "workspace_id is required"}
         if kind is not None and kind not in ("inline_llm", "harness"):

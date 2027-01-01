@@ -60,6 +60,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -764,6 +765,7 @@ async def _seed_team_private_connector(
         name = f"parity-teamb-{label}-{uuid.uuid4().hex[:6]}"
         connector = await create_connector_instance(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=name,
             connector_type_id="github",

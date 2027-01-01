@@ -20,6 +20,7 @@ from farna.db.crud.schema import (
     list_schemas,
     update_schema,
 )
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -30,7 +31,7 @@ pytestmark = pytest.mark.integration
 
 
 async def test_create_schema(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name="MySchema", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name="MySchema", account_id=test_user)
     assert s.id is not None
     assert s.name == "MySchema"
     assert s.organisation_id == test_org
@@ -41,7 +42,7 @@ async def test_get_schema_returns_existing(
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name="FetchSchema", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name="FetchSchema", account_id=test_user)
     fetched = await get_schema(rls_session, s.id)
     assert fetched is not None
     assert fetched.id == s.id
@@ -55,6 +56,7 @@ async def test_list_schemas_pagination(rls_session: AsyncSession, test_org: uuid
     for i in range(3):
         await create_schema(
             rls_session,
+            workspace_id=await ensure_workspace_id(rls_session, test_org),
             org_id=test_org,
             name=f"ListSchema-{uuid.uuid4().hex[:6]}",
             account_id=test_user,
@@ -65,7 +67,7 @@ async def test_list_schemas_pagination(rls_session: AsyncSession, test_org: uuid
 
 
 async def test_update_schema(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name="OldSchemaName", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name="OldSchemaName", account_id=test_user)
     updated = await update_schema(rls_session, s.id, {"description": "Now has description"})
     assert updated is not None
     assert updated.description == "Now has description"
@@ -76,7 +78,7 @@ async def test_update_schema_unknown_returns_none(rls_session: AsyncSession) -> 
 
 
 async def test_delete_schema(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name="DeleteSchema", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name="DeleteSchema", account_id=test_user)
     assert await delete_schema(rls_session, s.id) is True
     assert await get_schema(rls_session, s.id) is None
 
@@ -96,6 +98,7 @@ async def test_delete_schema_protected_by_agent_reference(
 
     schema = await create_schema(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"ProtectedSchema-{uuid.uuid4().hex[:6]}",
         account_id=test_user,
@@ -111,6 +114,7 @@ async def test_delete_schema_protected_by_agent_reference(
     )
     mb = await create_model_backend(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"MB-{uuid.uuid4().hex[:6]}",
         display_name="Test Backend",
@@ -121,6 +125,7 @@ async def test_delete_schema_protected_by_agent_reference(
     )
     await create_agent(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name="AgentReferencing",
         account_id=test_user,
@@ -143,7 +148,7 @@ async def test_delete_schema_protected_by_agent_reference(
 
 
 async def test_deprecate_schema(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name="DeprecateSchema", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name="DeprecateSchema", account_id=test_user)
     assert s.deprecated is False
     assert s.deprecated_at is None
 
@@ -158,7 +163,7 @@ async def test_deprecate_schema_twice_is_idempotent(
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name="DeprecateTwice", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name="DeprecateTwice", account_id=test_user)
     first = await deprecate_schema(rls_session, s.id)
     assert first is not None
     assert first.deprecated is True
@@ -175,7 +180,7 @@ async def test_deprecate_schema_twice_is_idempotent(
 
 
 async def test_create_schema_version(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name=f"SVSchema-{uuid.uuid4().hex[:6]}", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name=f"SVSchema-{uuid.uuid4().hex[:6]}", account_id=test_user)
     sv = await create_schema_version(
         rls_session,
         org_id=test_org,
@@ -195,7 +200,7 @@ async def test_get_schema_version_returns_existing(
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name=f"SVFetch-{uuid.uuid4().hex[:6]}", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name=f"SVFetch-{uuid.uuid4().hex[:6]}", account_id=test_user)
     await create_schema_version(
         rls_session,
         org_id=test_org,
@@ -215,12 +220,12 @@ async def test_get_schema_version_returns_none_for_unknown(
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name=f"SVMiss-{uuid.uuid4().hex[:6]}", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name=f"SVMiss-{uuid.uuid4().hex[:6]}", account_id=test_user)
     assert await get_schema_version(rls_session, s.id, "99.0") is None
 
 
 async def test_list_schema_versions(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    s = await create_schema(rls_session, org_id=test_org, name=f"SVList-{uuid.uuid4().hex[:6]}", account_id=test_user)
+    s = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name=f"SVList-{uuid.uuid4().hex[:6]}", account_id=test_user)
     for i in range(1, 4):
         await create_schema_version(
             rls_session,

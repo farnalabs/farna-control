@@ -95,11 +95,7 @@ async def _create_backend(
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
-                "credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier, "
-                "owner_team_id) "
-                "VALUES (:id, :oid, :name, 'Backfill', :provider, 'model-1', :ciphertext, :aid, "
-                "CAST(:params AS jsonb), 'enabled', :visibility, 'native', :team_id)"
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier, owner_team_id, workspace_id) VALUES (:id, :oid, :name, 'Backfill', :provider, 'model-1', :ciphertext, :aid, CAST(:params AS jsonb), 'enabled', :visibility, 'native', :team_id, test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(backend_id),

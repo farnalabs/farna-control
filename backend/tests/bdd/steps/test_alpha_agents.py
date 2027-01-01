@@ -53,6 +53,9 @@ def _make_mock_agent(name: str = "test", **kwargs) -> MagicMock:
     a.schema_profile = None
     a.kind = kwargs.get("kind", "inline_llm")
     a.slug = kwargs.get("slug", name.lower().replace(" ", "-"))
+    a.visibility = "org"
+    a.owner_team_id = None
+    a.workspace_id = uuid.uuid4()
     a.current_version_id = kwargs.get("current_version_id")
     a.account_id = USER_ID
     a.created_at = datetime.now(UTC)
@@ -84,6 +87,7 @@ def create_agent(name: str, prompt: str, client, request):
             "/api/v1/agents",
             json={
                 "name": name,
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "description": "Test agent description",
                 "prompt_template": prompt,
                 "input_schema_id": str(_schema_id_for("input")),
@@ -199,6 +203,7 @@ def assign_schema_to_agent(schema: str, agent: str, client, request):
             "/api/v1/agents",
             json={
                 "name": agent,
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "description": "Test agent description",
                 "prompt_template": "Review the code for bugs",
                 "input_schema_id": str(schema_id),
@@ -372,6 +377,7 @@ def assign_output_schema(schema: str, agent: str, client, request):
             "/api/v1/agents",
             json={
                 "name": agent,
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "description": "Test agent description",
                 "prompt_template": "Review the code for bugs",
                 "input_schema_id": str(_schema_id_for("input")),

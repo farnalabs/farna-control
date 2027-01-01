@@ -22,7 +22,10 @@ async def seed_bound_local_profile(
     profile_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """Insert a runnable ``local``-provider profile and return its id."""
+    from farna.db.crud.workspace import ensure_default_workspace
+
     bound_id = profile_id if profile_id is not None else uuid.uuid4()
+    workspace = await ensure_default_workspace(session, org_id=org_id)
     session.add(
         EnvironmentProfile(
             id=bound_id,
@@ -31,6 +34,7 @@ async def seed_bound_local_profile(
             account_id=account_id if account_id is not None else org_id,
             provider_type="local",
             visibility="org",
+            workspace_id=workspace.id,
             capabilities_json=[],
             config_json={},
             secret_refs_json=[],
@@ -66,7 +70,7 @@ async def insert_local_profile(
 
     bound_id = profile_id if profile_id is not None else uuid.uuid4()
     await conn.execute(
-        text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :aid)"),
+        text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id, workspace_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :aid, test_default_workspace(:oid))"),
         {
             "id": str(bound_id),
             "oid": str(org_id),

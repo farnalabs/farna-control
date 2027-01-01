@@ -61,6 +61,7 @@ def _schema_item(name: str, description: str | None, schema_id: str | None = Non
 def _mock_current(schemas: list[dict], backends: list[dict]) -> dict:
     """Mock the list/create endpoints for a schema/backend config (unit-suite shape)."""
     routes: dict[str, Any] = {}
+    routes["workspaces_get"] = respx.get(f"{_API_BASE}/api/v1/workspaces", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
     routes["schemas_get"] = respx.get(f"{_API_BASE}/api/v1/schemas", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": schemas, "total": len(schemas), "page": 1, "page_size": PAGE_SIZE})
     routes["backends_get"] = respx.get(f"{_API_BASE}/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": backends, "total": len(backends), "page": 1, "page_size": PAGE_SIZE})
     routes["versions_get"] = respx.get(

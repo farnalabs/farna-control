@@ -37,6 +37,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
+from tests.integration._workspace import default_workspace_id, ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -141,6 +142,7 @@ async def _seed_org_visible_profile(db_engine: AsyncEngine, org_id: uuid.UUID, a
         await session.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
         profile = await create_environment_profile(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"scope-guard-{uuid.uuid4().hex[:6]}",
             account_id=account_id,
@@ -240,6 +242,7 @@ async def test_plain_field_update_succeeds_without_consulting_bindings(
         created = await integration_client.post(
             "/api/v1/environment-profiles",
             json={
+                "workspace_id": str(await default_workspace_id(db_engine, test_org)),
                 "name": f"created-{uuid.uuid4().hex[:6]}",
                 "provider_type": "local_docker",
                 "image_ref": "python:3.12-slim",

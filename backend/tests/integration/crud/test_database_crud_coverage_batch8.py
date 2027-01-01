@@ -67,6 +67,7 @@ from farna.db.crud.schema_folder import (
 )
 from farna.db.crud.tier_catalog import get_feature_flag, list_feature_flags, list_tiers
 from farna.db.crud.workspace import ensure_default_workspace
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -111,7 +112,7 @@ async def test_schema_folder_crud_and_org_ownership_guard(rls_session: AsyncSess
     assert await update_schema_folder(rls_session, child.id, {"name": "Updated", "parent_id": None}) is child
     assert child.name == "Updated"
 
-    schema = await create_schema(rls_session, org_id=test_org, name="Folder schema", account_id=test_user)
+    schema = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name="Folder schema", account_id=test_user)
     assert await move_schema_to_folder(rls_session, schema.id, parent.id, test_org) is schema
     assert schema.folder_id == parent.id
     assert await move_schema_to_folder(rls_session, uuid.uuid4(), None) is None

@@ -25,6 +25,7 @@ from farna.db.crud.model_backend import (
     update_model_backend,
 )
 from farna.db.models.model_backend import ModelBackend
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -46,14 +47,14 @@ def _mb_kwargs(test_org: uuid.UUID, test_user: uuid.UUID, *, suffix: str = "") -
 
 
 async def test_create_model_backend(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user))
+    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user), workspace_id=await ensure_workspace_id(rls_session, test_org))
     assert mb.id is not None
     assert mb.provider == "anthropic"
     assert mb.organisation_id == test_org
 
 
 async def test_create_model_backend_defaults_to_active(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user, suffix="-default"))
+    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user, suffix="-default"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     assert mb.status == "active"
 
 
@@ -66,6 +67,7 @@ async def test_pending_setup_backend_becomes_active_on_credential_save(rls_sessi
             "credentials_ciphertext": b"",
             "status": "pending_setup",
         },
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
     )
     assert mb.status == "pending_setup"
     updated = await update_model_backend(rls_session, mb.id, {"credentials_ciphertext": b"enc", "status": "active"})
@@ -78,7 +80,7 @@ async def test_get_model_backend_returns_existing(
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
-    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user, suffix="-fetch"))
+    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user, suffix="-fetch"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     fetched = await get_model_backend(rls_session, mb.id)
     assert fetched is not None
     assert fetched.id == mb.id
@@ -94,10 +96,7 @@ async def test_list_model_backends_pagination(
     test_user: uuid.UUID,
 ) -> None:
     for i in range(3):
-        await create_model_backend(
-            rls_session,
-            **_mb_kwargs(test_org, test_user, suffix=f"-list-{i}-{uuid.uuid4().hex[:4]}"),
-        )
+        await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user, suffix=f"-list-{i}-{uuid.uuid4().hex[:4]}"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     page1 = await list_model_backends(rls_session, org_id=test_org, page=1, page_size=2)
     assert page1.total >= 3
     assert len(page1.items) == 2
@@ -105,7 +104,7 @@ async def test_list_model_backends_pagination(
 
 
 async def test_update_model_backend(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user, suffix="-upd"))
+    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user, suffix="-upd"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     updated = await update_model_backend(rls_session, mb.id, {"display_name": "Updated Name"})
     assert updated is not None
     assert updated.display_name == "Updated Name"
@@ -116,7 +115,7 @@ async def test_update_model_backend_unknown_returns_none(rls_session: AsyncSessi
 
 
 async def test_delete_model_backend(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user, suffix="-del"))
+    mb = await create_model_backend(rls_session, **_mb_kwargs(test_org, test_user, suffix="-del"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     assert await delete_model_backend(rls_session, mb.id) is True
     assert await get_model_backend(rls_session, mb.id) is None
 
@@ -182,11 +181,7 @@ class TestListModelBackendsTierFiltering:
         tier: str,
         suffix: str,
     ) -> None:
-        await create_model_backend(
-            session,
-            tier=tier,
-            **_mb_kwargs(org_id, test_user, suffix=suffix),
-        )
+        await create_model_backend(session, tier=tier, **_mb_kwargs(org_id, test_user, suffix=suffix), workspace_id=await ensure_workspace_id(session, org_id))
 
     async def test_default_excludes_in_dev(
         self,
@@ -288,6 +283,7 @@ async def _seed_backends(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uui
     async with factory() as session:
         primary = await create_model_backend(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"primary-{uuid.uuid4().hex[:6]}",
             display_name="Primary",
@@ -298,6 +294,7 @@ async def _seed_backends(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uui
         )
         fallback = await create_model_backend(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"fallback-{uuid.uuid4().hex[:6]}",
             display_name="Fallback",

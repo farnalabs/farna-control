@@ -9,7 +9,7 @@ Feature: Library Schemas
   Scenario: Create a new schema
     When the user sends POST /api/v1/schemas with body
       """
-      {"name": "meeting-notes", "description": "Structured meeting notes"}
+      {"name": "meeting-notes", "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "description": "Structured meeting notes"}
       """
     Then the response status is 201
     And the response contains a schema with name "meeting-notes"

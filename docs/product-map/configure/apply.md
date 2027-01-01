@@ -81,6 +81,16 @@ see the [`farna-control apply` GitHub Actions example](../../farna-control-apply
       (`backend/src/farna/cli/apply/loader.py`,
       `backend/tests/unit/cli/test_apply_loader.py`)
       <!-- behaviour: apply-01 | tests: backend/tests/unit/cli/test_apply_loader.py -->
+- [x] Declared `schemas`, `model_backends` and `agents` carry an optional
+      `workspace` field (name matched case-insensitively or UUID); when omitted,
+      apply resolves the organisation's Default workspace through
+      `GET /api/v1/workspaces` at plan time, and the resolved `workspace_id` is
+      sent on create only — apply never moves an existing entity between
+      workspaces
+      (`backend/src/farna/cli/apply/models.py`,
+      `backend/src/farna/cli/apply/executor.py`,
+      `backend/tests/unit/cli/test_apply_executor.py`)
+      <!-- behaviour: apply-18 | tests: backend/tests/unit/cli/test_apply_executor.py::test_resolve_workspace_declaration_defaults_when_missing_or_blank, backend/tests/unit/cli/test_apply_executor.py::test_resolve_workspace_declaration_matches_name_case_insensitively_and_strips, backend/tests/unit/cli/test_apply_executor.py::test_resolve_workspace_declaration_matches_uuid_by_id -->
 - [x] Secrets are refs-only: backend `api_key` / `credential_ref` and trigger
       `config_json` secret-shaped entries must be `${env:VAR}` or
       `secretref://<key>` references – inline secret literals are forbidden at

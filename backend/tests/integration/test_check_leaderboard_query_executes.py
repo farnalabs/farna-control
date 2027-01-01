@@ -63,10 +63,7 @@ async def _seed_leaderboard_fixture(
         )
         await conn.execute(
             text(
-                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
-                "default_params, visibility, credentials_ciphertext, status, account_id) "
-                "VALUES (:id, :oid, 'Test Backend', 'Test Backend', 'opencode', 'test-model', '{}'::jsonb, "
-                "'org', ''::bytea, 'active', :aid)"
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, default_params, visibility, credentials_ciphertext, status, account_id, workspace_id) VALUES (:id, :oid, 'Test Backend', 'Test Backend', 'opencode', 'test-model', '{}'::jsonb, 'org', ''::bytea, 'active', :aid, test_default_workspace(:oid))"  # noqa: E501
             ),
             {"id": str(model_backend_id), "oid": str(org_id), "aid": str(account_id)},
         )

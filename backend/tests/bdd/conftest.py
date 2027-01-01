@@ -655,6 +655,7 @@ def make_connector_row(pdata: dict | None, name: str, org_id: uuid.UUID = ORG_ID
     row.status = "active"
     row.visibility = (pdata or {}).get("visibility", "org")
     row.owner_team_id = uuid.UUID(pdata["owner_team_id"]) if pdata and pdata.get("owner_team_id") else None
+    row.workspace_id = uuid.UUID(pdata["workspace_id"]) if pdata and pdata.get("workspace_id") else uuid.uuid4()
     row.tier = "native"
     now = datetime.now(UTC)
     row.created_at = now

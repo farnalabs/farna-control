@@ -1310,7 +1310,7 @@ async def test_environment_profile(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :uid)",
+                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id, workspace_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :uid, test_default_workspace(:oid))",
             ),
             {
                 "id": str(profile_id),
@@ -1428,7 +1428,7 @@ async def test_suite_run(
         )
         await conn.execute(
             text(
-                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, default_params, visibility, credentials_ciphertext, status, account_id) VALUES (:id, :oid, 'Test Backend', 'Test Backend', 'opencode', 'test-model', '{}'::jsonb, 'org', '\\x00', 'active', :aid)"
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, default_params, visibility, credentials_ciphertext, status, account_id, workspace_id) VALUES (:id, :oid, 'Test Backend', 'Test Backend', 'opencode', 'test-model', '{}'::jsonb, 'org', '\\x00', 'active', :aid, test_default_workspace(:oid))"  # noqa: E501
             ),
             {"id": str(model_backend_id), "oid": str(test_org), "aid": str(test_user)},
         )

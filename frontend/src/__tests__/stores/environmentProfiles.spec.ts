@@ -2,6 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 
+vi.mock('../../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('../../lib/api/auth', () => ({
   getAuthHeaders: vi.fn(() => ({ Authorization: 'Bearer token-1' })),
   attemptTokenRefresh: vi.fn(async () => true),
@@ -160,7 +164,7 @@ describe('useEnvironmentProfilesStore', () => {
     await store.createProfile({ name: 'New', provider_type: 'e2b', max_node_seconds: 3300, network_policy: 'outbound', initialisation_strategy: 'git_clone', persistence_policy: 'ephemeral', visibility: 'org' })
 
     const [, init] = fetchMock.mock.calls[0]
-    expect(init).toMatchObject({ method: 'POST', body: JSON.stringify({ name: 'New', provider_type: 'e2b', max_node_seconds: 3300, network_policy: 'outbound', initialisation_strategy: 'git_clone', persistence_policy: 'ephemeral', visibility: 'org' }) })
+    expect(init).toMatchObject({ method: 'POST', body: JSON.stringify({ name: 'New', provider_type: 'e2b', max_node_seconds: 3300, network_policy: 'outbound', initialisation_strategy: 'git_clone', persistence_policy: 'ephemeral', visibility: 'org', workspace_id: 'ws-1' }) })
     expect(store.profiles).toHaveLength(1)
     expect(store.profiles[0].id).toBe('env-new')
     expect(store.profiles[0].name).toBe('New')

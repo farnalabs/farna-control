@@ -40,6 +40,7 @@ scenarios("../features/connectors/connector_crud.feature")
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _FOREIGN_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000009")
+_WORKSPACE_ID = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
 
 _FERNET_KEY = Fernet.generate_key().decode()
 
@@ -72,6 +73,7 @@ def _make_connector(**overrides: object) -> MagicMock:
     ci.status = overrides.get("status", "active")
     ci.visibility = overrides.get("visibility", "org")
     ci.owner_team_id = overrides.get("owner_team_id")
+    ci.workspace_id = overrides.get("workspace_id", _WORKSPACE_ID)
     ci.tier = overrides.get("tier", "native")
     ci.created_at = overrides.get("created_at", datetime(2025, 1, 1, tzinfo=UTC))
     ci.updated_at = overrides.get("updated_at", datetime(2025, 1, 1, tzinfo=UTC))
@@ -175,6 +177,7 @@ def _standard_patches() -> list[Any]:
     return [
         patch("farna.api.routes.connectors.set_rls_org", new=AsyncMock()),
         patch("farna.api.routes.connectors.set_rls_user_context", new=AsyncMock()),
+        patch("farna.api.routes.connectors.require_workspace_open", new=AsyncMock()),
     ]
 
 
@@ -300,6 +303,7 @@ def _when_create_connector(request: Any, name: str, conn_type: str) -> None:
     config_json = ctx.get("config_json") or {}
     body = {
         "name": name,
+        "workspace_id": str(_WORKSPACE_ID),
         "connector_type_id": conn_type,
         "credentials": ctx.get("credentials", "tok"),
         "config_json": config_json,

@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
 from tests.integration._agent_cleanup import delete_agent_rows
-from tests.integration._workspace import default_workspace_id
+from tests.integration._workspace import default_workspace_id, ensure_workspace_id
 
 os.environ.setdefault("FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED", "false")
 os.environ.setdefault("REDIS_URL", "")
@@ -54,10 +54,7 @@ async def _seed_agent(db_engine: AsyncEngine, org_id: uuid.UUID, account_id: uui
         await conn.execute(text("SELECT set_config('app.execution_context', 'true', true)"))
         await conn.execute(
             text(
-                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, "
-                "is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, "
-                "required_environment_capabilities, retry_policy) "
-                "VALUES (:id, :oid, :n, 't', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json)"
+                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, workspace_id) VALUES (:id, :oid, :n, 't', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(agent_id),
@@ -84,6 +81,7 @@ async def _seed_connector(
         await session.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
         connector = await create_connector_instance(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"binding-roundtrip-{uuid.uuid4().hex[:6]}",
             connector_type_id=_GITHUB,

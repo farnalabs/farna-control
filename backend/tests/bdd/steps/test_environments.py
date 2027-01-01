@@ -42,6 +42,7 @@ def ctx():
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ALT_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
 
 
 def _fake_profile(**overrides: Any) -> MagicMock:
@@ -65,6 +66,7 @@ def _fake_profile(**overrides: Any) -> MagicMock:
     p.status = overrides.get("status", "active")
     p.visibility = overrides.get("visibility", "org")
     p.owner_team_id = overrides.get("owner_team_id")
+    p.workspace_id = overrides.get("workspace_id", _WORKSPACE_ID)
     p.is_active = overrides.get("is_active", True)
     p.created_by = overrides.get("created_by", _USER_ID)
     p.created_at = overrides.get("created_at", datetime(2026, 1, 1, tzinfo=UTC))
@@ -90,6 +92,7 @@ def _stub_provider() -> RuntimeProvider:
 def valid_profile_payload(name: str, image: str, caps: str, egress: str, timeout: int, ctx):
     ctx["payload"] = {
         "name": name,
+        "workspace_id": str(_WORKSPACE_ID),
         "provider_type": "e2b",
         "image_ref": image,
         "capabilities": json.loads(caps),

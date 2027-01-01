@@ -43,7 +43,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
-from tests.integration._workspace import default_workspace_id
+from tests.integration._workspace import default_workspace_id, ensure_workspace_id
 
 from farna.api import mcp_server as ms
 from farna.auth.jwt import create_access_token
@@ -114,6 +114,7 @@ async def _seed_schema(db_engine: AsyncEngine, org_id: uuid.UUID, account_id: uu
         )
         schema = await create_schema(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"Far1109Schema-{uuid.uuid4().hex[:6]}",
             account_id=account_id,

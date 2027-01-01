@@ -41,6 +41,7 @@ from farna.db.crud.pipeline import clone_pipeline
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.pipeline_snapshot_versioning import rollback_to_snapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -123,6 +124,7 @@ async def _seed_profile(
         await session.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
         profile = await create_environment_profile(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"nb-profile-{uuid.uuid4().hex[:8]}",
             account_id=account_id,

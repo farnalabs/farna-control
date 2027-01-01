@@ -28,6 +28,9 @@ def _make_mock_schema(name: str = "meeting-notes", description: str | None = Non
     s.updated_at = _NOW
     s.deprecated = False
     s.deprecated_at = None
+    s.visibility = "org"
+    s.owner_team_id = None
+    s.workspace_id = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
     return s
 
 

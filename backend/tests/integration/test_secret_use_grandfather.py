@@ -29,9 +29,7 @@ from farna.core.secret_use import (
     SecretUseDenied,
     enforce_secret_use,
 )
-from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
-from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.snippet import Snippet, SnippetVersion
 from tests.integration.conftest import _create_database, _drop_database, _with_database
@@ -120,20 +118,17 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                     },
                 )
         async with factory() as session:
-            session.add(
-                Agent(
-                    id=_AGENT_ID,
-                    organisation_id=_ORG_ID,
-                    account_id=_ACCOUNT_ID,
-                    name="Grandfather Agent",
-                    prompt_template="",
-                    kind="harness",
-                    slug="grandfather-agent",
-                    required_environment_capabilities=[],
-                    connector_type_refs=[],
-                    retry_policy={},
-                    prompt_version_history=[],
-                )
+            # Raw insert: this test runs against the pre-0422 schema, before the
+            # FAR-3808 workspace_id/visibility columns exist on agents.
+            await session.execute(
+                text(
+                    "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, kind, slug, "
+                    "required_environment_capabilities, connector_type_refs, retry_policy, prompt_version_history, "
+                    "is_executable, prompt_always_visible) "
+                    "VALUES (:id, :org, :acct, 'Grandfather Agent', '', 'harness', 'grandfather-agent', "
+                    "'[]'::jsonb, '[]'::jsonb, '{}'::jsonb, '[]'::jsonb, true, false)"
+                ),
+                {"id": str(_AGENT_ID), "org": str(_ORG_ID), "acct": str(_ACCOUNT_ID)},
             )
             parent_version = AgentVersion(
                 id=_VERSION_ID,
@@ -197,20 +192,15 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                     "graph": json.dumps({"nodes": [node_template], "edges": []}),
                 },
             )
-            session.add(
-                EnvironmentProfile(
-                    id=_PROFILE_ID,
-                    organisation_id=_ORG_ID,
-                    account_id=_ACCOUNT_ID,
-                    name="grandfather-profile",
-                    provider_type="e2b",
-                    capabilities_json=[],
-                    config_json={},
-                    secret_refs_json=["PROFILE_KEY"],
-                    persistence_policy="ephemeral",
-                    status="active",
-                    visibility="org",
-                )
+            # Raw insert: pre-0422 schema has no environment_profiles.workspace_id.
+            await session.execute(
+                text(
+                    "INSERT INTO environment_profiles (id, organisation_id, account_id, name, provider_type, "
+                    "capabilities_json, config_json, secret_refs_json, persistence_policy, status, visibility) "
+                    "VALUES (:id, :org, :acct, 'grandfather-profile', 'e2b', '[]'::json, '{}'::json, "
+                    "'[\"PROFILE_KEY\"]'::json, 'ephemeral', 'active', 'org')"
+                ),
+                {"id": str(_PROFILE_ID), "org": str(_ORG_ID), "acct": str(_ACCOUNT_ID)},
             )
             session.add(
                 Snippet(
@@ -408,20 +398,17 @@ async def test_migration_0395_cycle_guard_handles_cyclic_agent_version_parent_ch
             await conn.execute(text("ALTER TABLE public.agent_versions DISABLE TRIGGER USER"))
             await conn.execute(text("ALTER TABLE public.agent_version_secret_refs DISABLE TRIGGER USER"))
         async with factory() as session:
-            session.add(
-                Agent(
-                    id=cycle_agent,
-                    organisation_id=cycle_org,
-                    account_id=cycle_account,
-                    name="Cycle Agent",
-                    prompt_template="",
-                    kind="harness",
-                    slug="cycle-agent",
-                    required_environment_capabilities=[],
-                    connector_type_refs=[],
-                    retry_policy={},
-                    prompt_version_history=[],
-                )
+            # Raw insert: this test runs against the pre-0422 schema, before the
+            # FAR-3808 workspace_id/visibility columns exist on agents.
+            await session.execute(
+                text(
+                    "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, kind, slug, "
+                    "required_environment_capabilities, connector_type_refs, retry_policy, prompt_version_history, "
+                    "is_executable, prompt_always_visible) "
+                    "VALUES (:id, :org, :acct, 'Cycle Agent', '', 'harness', 'cycle-agent', "
+                    "'[]'::jsonb, '[]'::jsonb, '{}'::jsonb, '[]'::jsonb, true, false)"
+                ),
+                {"id": str(cycle_agent), "org": str(cycle_org), "acct": str(cycle_account)},
             )
             session.add(
                 AgentVersion(

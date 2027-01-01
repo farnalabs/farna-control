@@ -6,6 +6,7 @@ code:
   - backend/src/farna/api/routes/schemas.py
   - backend/src/farna/api/routes/parameter_schemas.py
   - backend/src/farna/db/migrations/versions/0421_definition_workspace_scope.py
+  - backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py
   - backend/src/farna/core/schema_registry
 unit-tests:
   - backend/tests/unit/api/test_schemas_endpoint.py
@@ -46,6 +47,12 @@ applied migration between versions (`core/schema_registry/*`).
 
 ## Behaviors
 
+- [x] Schemas are workspace-scoped: create requires an open `workspace_id`
+      (missing gives 422 `workspace_required`), list accepts an optional
+      `workspace_id` filter, and schema responses carry `workspace_id`
+      (`backend/src/farna/api/routes/schemas.py`,
+      `backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py`)
+      <!-- behaviour: schemas-11 | tests: backend/tests/unit/api/test_schemas_endpoint.py::test_create_schema_requires_workspace_id, backend/tests/unit/api/test_schemas_endpoint.py::test_create_schema_forwards_workspace_and_validates_open, backend/tests/unit/api/test_schemas_endpoint.py::test_list_schemas_workspace_filter_validates_open_and_forwards -->
 - [x] A schema is created with a name that must be unique within the org – duplicate
       name is 409, cross-org read is 404 (`create.feature`)
       <!-- behaviour: schemas-01 | tests: backend/tests/bdd/features/schemas/create.feature -->

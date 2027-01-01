@@ -12,6 +12,7 @@ code:
   - backend/src/farna/binding_snapshot/mint.py
   - backend/src/farna/db/models/agent.py
   - backend/src/farna/db/migrations/versions/0393_agent_catalogue_source.py
+  - backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py
   - frontend/src/views/AgentCatalogueView.vue
   - frontend/src/composables/useAgentCatalogue.ts
   - frontend/src/views/AgentEditorView.vue

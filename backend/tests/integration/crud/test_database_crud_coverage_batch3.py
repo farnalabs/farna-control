@@ -34,6 +34,7 @@ from farna.db.crud.trigger import (
     restore_trigger,
     soft_delete_trigger,
 )
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -94,6 +95,7 @@ async def test_connector_cursor_and_org_filtering(
 ) -> None:
     first = await create_connector_instance(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"cursor-native-{uuid.uuid4().hex[:8]}",
         connector_type_id="filesystem",
@@ -103,6 +105,7 @@ async def test_connector_cursor_and_org_filtering(
     )
     await create_connector_instance(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"cursor-dev-{uuid.uuid4().hex[:8]}",
         connector_type_id="filesystem",

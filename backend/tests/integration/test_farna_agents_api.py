@@ -26,10 +26,7 @@ _INSERT_ORG_SQL = text("INSERT INTO organisations (id, name, slug, settings_json
 _INSERT_ACCOUNT_SQL = text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :e, :n, 'h', 'local', true)")
 _INSERT_MEMBERSHIP_SQL = text("INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'admin')")
 _INSERT_AGENT_SQL = text(
-    "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, "
-    "is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, "
-    "required_environment_capabilities, retry_policy, kind, slug) "
-    "VALUES (:id, :oid, :n, '', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, 'harness', :slug)"
+    "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, kind, slug, workspace_id) VALUES (:id, :oid, :n, '', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, 'harness', :slug, test_default_workspace(:oid))"  # noqa: E501
 )
 
 

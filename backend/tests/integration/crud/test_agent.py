@@ -20,6 +20,7 @@ from farna.db.crud.agent import (
 )
 from farna.db.crud.model_backend import create_model_backend
 from farna.db.crud.schema import create_schema, create_schema_version
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -38,6 +39,7 @@ async def _make_prerequisites(
     """Return (schema_id, version_string, model_backend_id) for agent creation."""
     schema = await create_schema(
         session,
+        workspace_id=await ensure_workspace_id(session, test_org),
         org_id=test_org,
         name=f"AgentSchema-{uuid.uuid4().hex[:6]}",
         account_id=test_user,
@@ -53,6 +55,7 @@ async def _make_prerequisites(
     )
     mb = await create_model_backend(
         session,
+        workspace_id=await ensure_workspace_id(session, test_org),
         org_id=test_org,
         name=f"AgentMB-{uuid.uuid4().hex[:6]}",
         display_name="Stub",
@@ -68,6 +71,7 @@ async def test_create_agent(rls_session: AsyncSession, test_org: uuid.UUID, test
     schema_id, version, mb_id = await _make_prerequisites(rls_session, test_org, test_user)
     agent = await create_agent(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name="My Agent",
         account_id=test_user,
@@ -87,6 +91,7 @@ async def test_get_agent_returns_existing(rls_session: AsyncSession, test_org: u
     schema_id, version, mb_id = await _make_prerequisites(rls_session, test_org, test_user)
     agent = await create_agent(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name="Fetch Agent",
         account_id=test_user,
@@ -111,6 +116,7 @@ async def test_list_agents_pagination(rls_session: AsyncSession, test_org: uuid.
     for i in range(3):
         await create_agent(
             rls_session,
+            workspace_id=await ensure_workspace_id(rls_session, test_org),
             org_id=test_org,
             name=f"List Agent {i}",
             account_id=test_user,
@@ -131,6 +137,7 @@ async def test_update_agent(rls_session: AsyncSession, test_org: uuid.UUID, test
     schema_id, version, mb_id = await _make_prerequisites(rls_session, test_org, test_user)
     agent = await create_agent(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name="Update Agent",
         account_id=test_user,
@@ -154,6 +161,7 @@ async def test_delete_agent(rls_session: AsyncSession, test_org: uuid.UUID, test
     schema_id, version, mb_id = await _make_prerequisites(rls_session, test_org, test_user)
     agent = await create_agent(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name="Delete Agent",
         account_id=test_user,

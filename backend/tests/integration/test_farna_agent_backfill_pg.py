@@ -27,6 +27,7 @@ from farna.db.crud.agent import add_prompt_version, create_agent, delete_agent, 
 from farna.db.crud.agent_version import InlineVersionContent, build_inline_version_artifacts, canonical_json_text, sha256_hex
 from farna.db.migrations import env as migration_env
 from farna.db.models.agent_version import AgentVersion
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -392,6 +393,7 @@ async def test_migration_backfill_is_idempotent_on_rerun(seeded_backfill_db: Any
 async def test_legacy_agent_crud_dual_writes_versions_and_soft_deletes(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
     agent = await create_agent(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name="Dual Write Reviewer",
         account_id=test_user,

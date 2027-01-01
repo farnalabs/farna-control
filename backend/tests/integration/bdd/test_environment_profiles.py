@@ -20,6 +20,7 @@ from farna.db.crud.environment_profile import (
     update_environment_profile,
 )
 from farna.db.rls import set_rls_org
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -105,6 +106,7 @@ async def org_a_profile(
         await set_rls_org(session, org_a)
         profile = await create_environment_profile(
             session,
+            workspace_id=await ensure_workspace_id(session, org_a),
             org_id=org_a,
             name="integration-profile",
             account_id=user_a,
@@ -137,6 +139,7 @@ class TestCreateProfileRoundTrip:
                 await set_rls_org(session, org_a)
                 profile = await create_environment_profile(
                     session,
+                    workspace_id=await ensure_workspace_id(session, org_a),
                     org_id=org_a,
                     name="roundtrip-profile",
                     account_id=user_a,
@@ -181,6 +184,7 @@ class TestCreateProfileRoundTrip:
                 await set_rls_org(session, org_a)
                 profile = await create_environment_profile(
                     session,
+                    workspace_id=await ensure_workspace_id(session, org_a),
                     org_id=org_a,
                     name="updatable-int-profile",
                     account_id=user_a,
@@ -212,6 +216,7 @@ class TestCreateProfileRoundTrip:
                 await set_rls_org(session, org_a)
                 profile = await create_environment_profile(
                     session,
+                    workspace_id=await ensure_workspace_id(session, org_a),
                     org_id=org_a,
                     name="delete-me",
                     account_id=user_a,
@@ -303,6 +308,7 @@ async def deletable_profile(
         await set_rls_org(session, org_a)
         profile = await create_environment_profile(
             session,
+            workspace_id=await ensure_workspace_id(session, org_a),
             org_id=org_a,
             name="hard-delete-test-profile",
             account_id=user_a,

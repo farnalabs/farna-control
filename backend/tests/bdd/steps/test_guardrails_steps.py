@@ -309,6 +309,7 @@ def bdd_bound_guardrail(name: str, pattern: str, field: str, ctx: dict[str, Any]
             EnvironmentProfile(
                 id=_PROFILE_ID,
                 organisation_id=_ORG_ID,
+                workspace_id=uuid.uuid4(),
                 name="bdd-bound-local",
                 provider_type="local",
                 account_id=_ACCOUNT_ID,

@@ -126,9 +126,7 @@ async def _seed_connector(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, "
-                "credentials_ciphertext, config_json, allowed_operations, status, visibility, owner_team_id) "
-                "VALUES (:id, :oid, :name, :ctype, :aid, :cred, '{}'::json, '[]'::json, 'active', :visibility, :owner_team_id)"
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status, visibility, owner_team_id, workspace_id) VALUES (:id, :oid, :name, :ctype, :aid, :cred, '{}'::json, '[]'::json, 'active', :visibility, :owner_team_id, test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(connector_id),
@@ -156,7 +154,9 @@ async def _seed_env_profile(
     profile_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id, visibility, owner_team_id) VALUES (:id, :oid, :name, :provider_type, '{}'::json, '[]'::json, '[]'::json, :aid, :visibility, :owner_team_id)"),
+            text(
+                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id, visibility, owner_team_id, workspace_id) VALUES (:id, :oid, :name, :provider_type, '{}'::json, '[]'::json, '[]'::json, :aid, :visibility, :owner_team_id, test_default_workspace(:oid))"  # noqa: E501
+            ),
             {
                 "id": str(profile_id),
                 "oid": str(org_id),
@@ -179,12 +179,7 @@ async def _seed_model_backend(
     owner_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     backend_id = uuid.uuid4()
-    sql = (
-        "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
-        "default_params, visibility, credentials_ciphertext, status, account_id, owner_team_id) "
-        "VALUES (:id, :oid, :name, 'Wizard Backend', 'openai', 'gpt-4o', '{}'::jsonb, :visibility, "
-        "''::bytea, 'active', :aid, :owner_team_id)"
-    )
+    sql = "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, default_params, visibility, credentials_ciphertext, status, account_id, owner_team_id, workspace_id) VALUES (:id, :oid, :name, 'Wizard Backend', 'openai', 'gpt-4o', '{}'::jsonb, :visibility, ''::bytea, 'active', :aid, :owner_team_id, test_default_workspace(:oid))"  # noqa: E501
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(sql),

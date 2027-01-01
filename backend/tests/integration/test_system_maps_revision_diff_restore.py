@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.pipeline import Pipeline
@@ -107,9 +108,11 @@ async def _create_pipeline(session: AsyncSession, org_id: uuid.UUID, account_id:
 
 
 async def _create_connector_instance(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    workspace = await ensure_default_workspace(session, org_id=org_id, created_by=account_id)
     instance = ConnectorInstance(
         id=uuid.uuid4(),
         organisation_id=org_id,
+        workspace_id=workspace.id,
         name=f"Connector {uuid.uuid4().hex[:8]}",
         connector_type_id="github",
         account_id=account_id,

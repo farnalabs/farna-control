@@ -13,6 +13,7 @@ scenarios("../features/agents/crud.feature")
 _AGENT_ID: uuid.UUID | None = None
 _AGENT_BODY: dict = {
     "name": "code-review",
+    "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     "description": "Reviews pull requests",
     "input_schema_id": str(uuid.uuid4()),
     "input_schema_version": "1.0",
@@ -52,6 +53,9 @@ def _make_mock_agent(name: str = "test") -> MagicMock:
     a.prompt_always_visible = False
     a.kind = "inline_llm"
     a.slug = name.lower().replace(" ", "-")
+    a.visibility = "org"
+    a.owner_team_id = None
+    a.workspace_id = uuid.uuid4()
     a.current_version_id = None
     a.account_id = uuid.uuid4()
     a.prompt_version_history = []

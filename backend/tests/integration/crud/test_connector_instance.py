@@ -20,6 +20,7 @@ from farna.db.crud.connector_instance import (
     update_connector_instance,
 )
 from farna.db.rls import set_rls_org
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -35,7 +36,7 @@ def _ci_kwargs(test_org: uuid.UUID, test_user: uuid.UUID, *, suffix: str = "") -
 
 
 async def test_create_connector_instance(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user))
+    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user), workspace_id=await ensure_workspace_id(rls_session, test_org))
     assert ci.id is not None
     assert ci.connector_type_id == "filesystem"
     assert ci.organisation_id == test_org
@@ -46,7 +47,7 @@ async def test_get_connector_instance_returns_existing(
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
-    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-fetch"))
+    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-fetch"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     fetched = await get_connector_instance(rls_session, ci.id)
     assert fetched is not None
     assert fetched.id == ci.id
@@ -64,10 +65,7 @@ async def test_list_connector_instances_pagination(
     test_user: uuid.UUID,
 ) -> None:
     for i in range(3):
-        await create_connector_instance(
-            rls_session,
-            **_ci_kwargs(test_org, test_user, suffix=f"-list-{i}-{uuid.uuid4().hex[:4]}"),
-        )
+        await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix=f"-list-{i}-{uuid.uuid4().hex[:4]}"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     page1 = await list_connector_instances(rls_session, page=1, page_size=2)
     assert page1.total >= 3
     assert len(page1.items) == 2
@@ -75,7 +73,7 @@ async def test_list_connector_instances_pagination(
 
 
 async def test_update_connector_instance(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-upd"))
+    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-upd"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     updated = await update_connector_instance(rls_session, ci.id, {"name": "Renamed Connector"})
     assert updated is not None
     assert updated.name == "Renamed Connector"
@@ -109,7 +107,7 @@ async def test_update_connector_instance_unknown_returns_none(
 
 
 async def test_delete_connector_instance(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-del"))
+    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-del"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     assert await delete_connector_instance(rls_session, ci.id) is True
     assert await get_connector_instance(rls_session, ci.id) is None
 
@@ -126,7 +124,7 @@ async def test_mark_instances_degraded_persists_marker(
     test_user: uuid.UUID,
 ) -> None:
     """FAR-495: mark_instances_degraded writes degraded_at/last_skip_error."""
-    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-degraded"))
+    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-degraded"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     await mark_instances_degraded(rls_session, {ci.id: "ValueError: Missing credential key 'token'"})
     fetched = await get_connector_instance(rls_session, ci.id)
     assert fetched is not None
@@ -146,7 +144,7 @@ async def test_mark_instances_degraded_sanitizes_overlong_and_nul_summary(
     batched summary fails the WHOLE UPDATE so no instance gets marked) and the
     column is String(2000).
     """
-    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-sanitized"))
+    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-sanitized"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     summary = f"RuntimeError: bad\x00summary{'x' * 3000}"
     await mark_instances_degraded(rls_session, {ci.id: summary})
     fetched = await get_connector_instance(rls_session, ci.id)
@@ -164,7 +162,7 @@ async def test_mark_instances_degraded_empty_dict_is_noop(
     test_user: uuid.UUID,
 ) -> None:
     """FAR-495: an empty skipped dict leaves rows untouched."""
-    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-noop"))
+    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-noop"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     await mark_instances_degraded(rls_session, {})
     fetched = await get_connector_instance(rls_session, ci.id)
     assert fetched is not None
@@ -178,7 +176,7 @@ async def test_clear_degraded_markers_persists_nulls(
     test_user: uuid.UUID,
 ) -> None:
     """FAR-495: clear_degraded_markers resets degraded_at/last_skip_error to NULL."""
-    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-cleared"))
+    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-cleared"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     await mark_instances_degraded(rls_session, {ci.id: "ValueError: Missing credential key 'token'"})
     await clear_degraded_markers(rls_session, {ci.id})
     fetched = await get_connector_instance(rls_session, ci.id)
@@ -193,7 +191,7 @@ async def test_clear_degraded_markers_empty_collection_is_noop(
     test_user: uuid.UUID,
 ) -> None:
     """FAR-495: an empty instance-id collection leaves existing markers untouched."""
-    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-clear-noop"))
+    ci = await create_connector_instance(rls_session, **_ci_kwargs(test_org, test_user, suffix="-clear-noop"), workspace_id=await ensure_workspace_id(rls_session, test_org))
     await mark_instances_degraded(rls_session, {ci.id: "ValueError: boom"})
     await clear_degraded_markers(rls_session, set())
     fetched = await get_connector_instance(rls_session, ci.id)
@@ -240,11 +238,7 @@ class TestListConnectorInstancesTierFiltering:
         tier: str,
         suffix: str,
     ) -> None:
-        await create_connector_instance(
-            rls_session,
-            tier=tier,
-            **_ci_kwargs(org_id, test_user, suffix=suffix),
-        )
+        await create_connector_instance(rls_session, tier=tier, **_ci_kwargs(org_id, test_user, suffix=suffix), workspace_id=await ensure_workspace_id(rls_session, org_id))
 
     async def test_default_excludes_in_dev(
         self,

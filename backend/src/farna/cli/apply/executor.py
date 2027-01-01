@@ -986,7 +986,7 @@ class ApplyExecutor:
             config,
             pipelines_list=pipelines_list,
             wants_pipelines=wants_pipelines,
-            workspace_lookup_enabled=wants_pipelines or bool(config.entities.schemas) or bool(config.entities.model_backends) or bool(config.entities.agents),
+            workspace_lookup_enabled=_workspace_lookup_needed(wants_pipelines, config),
             agents_list=agents_list,
             needs_users=needs_users,
             needs_checks=needs_checks,
@@ -1791,6 +1791,16 @@ def _find(
     raise KeyError(msg)
 
 
+def _workspace_lookup_needed(wants_pipelines: bool, config: Any) -> bool:
+    """Whether this config needs the workspace lookup table for create resolution.
+
+    Pipelines require a declared workspace; schemas, model backends and agents
+    resolve an omitted declaration to the Default workspace, so any of them in
+    the config needs the lookup.
+    """
+    return wants_pipelines or bool(config.entities.schemas) or bool(config.entities.model_backends) or bool(config.entities.agents)
+
+
 def resolve_workspace_declaration(declared_raw: str | None, current_entities: dict[str, Any]) -> str:
     """Resolve a declared ``workspace`` (name or UUID) to its workspace id.
 
@@ -1812,6 +1822,14 @@ def resolve_workspace_declaration(declared_raw: str | None, current_entities: di
     workspaces_error = current_entities.get("workspaces_error")
     if workspaces_error:
         raise ApplyEntityResolutionError(f"cannot resolve workspace {declared!r}: {workspaces_error}")
+    ambiguity_error = _workspace_ambiguity_error(declared, declared_key, current_entities)
+    if ambiguity_error is not None:
+        raise ApplyEntityResolutionError(ambiguity_error)
+    return _matched_workspace_id(declared, declared_key, current_entities)
+
+
+def _workspace_ambiguity_error(declared: str, declared_key: str, current_entities: dict[str, Any]) -> str | None:
+    """Return an ambiguity error naming the conflict, or ``None`` when unambiguous."""
     by_name = current_entities.get("workspace_ids_by_name") or {}
     by_id = current_entities.get("workspace_ids_by_id") or {}
     ambiguous_names = current_entities.get("ambiguous_workspace_names") or {}
@@ -1822,12 +1840,22 @@ def resolve_workspace_declaration(declared_raw: str | None, current_entities: di
     if declared_key in ambiguous_ids:
         ambiguity_parts.append(f"ambiguous id, {ambiguous_ids[declared_key]} matches")
     if ambiguity_parts:
-        raise ApplyEntityResolutionError(f"workspace {declared!r}: {'; '.join(ambiguity_parts)}")
+        return f"workspace {declared!r}: {'; '.join(ambiguity_parts)}"
     name_match = by_name.get(declared_key)
     id_match = by_id.get(declared_key)
     if name_match is not None and id_match is not None and name_match != id_match:
-        raise ApplyEntityResolutionError(f"workspace {declared!r} is ambiguous: matches workspace {name_match} by name and workspace {id_match} by id")
-    resolved = name_match if name_match is not None else id_match
+        return f"workspace {declared!r} is ambiguous: matches workspace {name_match} by name and workspace {id_match} by id"
+    return None
+
+
+def _matched_workspace_id(declared: str, declared_key: str, current_entities: dict[str, Any]) -> str:
+    """Return the workspace id matching the declaration by name or id, or raise."""
+    from farna.cli.apply.models import ApplyEntityResolutionError
+
+    by_name = current_entities.get("workspace_ids_by_name") or {}
+    by_id = current_entities.get("workspace_ids_by_id") or {}
+    name_match = by_name.get(declared_key)
+    resolved = name_match if name_match is not None else by_id.get(declared_key)
     if resolved is None:
         raise ApplyEntityResolutionError(f"workspace {declared!r} does not resolve to a workspace in this organisation")
     return str(resolved)

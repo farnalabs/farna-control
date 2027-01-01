@@ -100,7 +100,9 @@ async def _insert_model_backend(db_engine: AsyncEngine, org_id: uuid.UUID, accou
     backend_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, default_params, visibility, credentials_ciphertext, status, account_id) VALUES (:id, :oid, :name, 'First Run Backend', 'openai', 'gpt-4o', '{}'::jsonb, 'org', ''::bytea, :status, :aid)"),
+            text(
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, default_params, visibility, credentials_ciphertext, status, account_id, workspace_id) VALUES (:id, :oid, :name, 'First Run Backend', 'openai', 'gpt-4o', '{}'::jsonb, 'org', ''::bytea, :status, :aid, test_default_workspace(:oid))"  # noqa: E501
+            ),
             {
                 "id": str(backend_id),
                 "oid": str(org_id),
@@ -166,7 +168,7 @@ async def _insert_bundled_runner_profile(db_engine: AsyncEngine, org_id: uuid.UU
     profile_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :name, 'runner_docker', '{}'::json, '[]'::json, '[]'::json, :aid)"),
+            text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id, workspace_id) VALUES (:id, :oid, :name, 'runner_docker', '{}'::json, '[]'::json, '[]'::json, :aid, test_default_workspace(:oid))"),
             {"id": str(profile_id), "oid": str(org_id), "name": "Bundled Runner (Docker)", "aid": str(account_id)},
         )
     return profile_id

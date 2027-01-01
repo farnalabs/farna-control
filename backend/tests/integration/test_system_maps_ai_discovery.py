@@ -153,10 +153,7 @@ async def _insert_backend(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
-                "default_params, visibility, credentials_ciphertext, status, account_id, tier) "
-                "VALUES (:id, :oid, :name, :name, 'custom', 'system-map-test', CAST(:params AS jsonb), "
-                "'org', :credentials, :status, :aid, 'native')"
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, default_params, visibility, credentials_ciphertext, status, account_id, tier, workspace_id) VALUES (:id, :oid, :name, :name, 'custom', 'system-map-test', CAST(:params AS jsonb), 'org', :credentials, :status, :aid, 'native', test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(backend_id),

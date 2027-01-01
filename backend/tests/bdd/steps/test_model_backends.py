@@ -56,6 +56,7 @@ def _make_mock_model_backend(**kwargs: object) -> MagicMock:
     )
     mb.default_params = kwargs.get("default_params", {})
     mb.visibility = kwargs.get("visibility", "org")
+    mb.workspace_id = kwargs.get("workspace_id", uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"))
     mb.fallback_backend_ids = kwargs.get("fallback_backend_ids")
     mb.account_id = kwargs.get("account_id", uuid.UUID("00000000-0000-0000-0000-000000000002"))
     mb.created_at = kwargs.get("created_at")
@@ -291,6 +292,7 @@ def run_blocked_with_unhealthy_error(ctx):
 def valid_model_backend_payload(provider: str, ctx):
     ctx["payload"] = {
         "name": f"test-{provider}",
+        "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "display_name": f"Test {provider.title()} Backend",
         "provider": provider,
         "model_id": {"openai": "gpt-4o", "anthropic": "claude-sonnet-4-20250514"}.get(provider, "default-model"),
@@ -381,6 +383,7 @@ def _model_backend_row(
     row = ModelBackend(
         id=uuid.UUID(str(existing_id)) if existing_id is not None else uuid.uuid4(),
         organisation_id=_CRUD_ORG_ID,
+        workspace_id=uuid.uuid4(),
         name=name if name is not None else _crud_field(backend, "name", "test-backend"),
         display_name=_crud_field(backend, "display_name", "Test Backend"),
         provider=provider if provider is not None else _crud_field(backend, "provider", "openai"),
@@ -514,6 +517,7 @@ def _drive_model_backend_crud(
         with (
             patch("farna.api.routes.model_backends.set_rls_org"),
             patch("farna.api.routes.model_backends.set_rls_user_context"),
+            patch("farna.api.routes.model_backends.require_workspace_open", new=AsyncMock()),
             patch(
                 "farna.api.routes.model_backends._run_health_check_on_save",
                 new=AsyncMock(return_value=_HealthCheckOutcome("ok", None)),
@@ -583,6 +587,7 @@ def model_backend_payload_missing_name(ctx):
 def model_backend_payload_unknown_fallback(ctx):
     ctx["payload"] = {
         "name": "test-unknown-fallback",
+        "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "display_name": "Test Backend",
         "provider": "openai",
         "model_id": "gpt-4o",
@@ -683,6 +688,7 @@ def delete_model_backend_by_id(request, backend_id: str, ctx):
 def post_create_model_backend_duplicate(name: str, request, ctx):
     payload = {
         "name": name,
+        "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "display_name": f"Test {name} Backend",
         "provider": "openai",
         "model_id": "gpt-4o",
@@ -795,6 +801,7 @@ def model_backend_slow_provider(ctx):
 def model_backend_unsupported_provider(provider: str, ctx):
     ctx["payload"] = {
         "name": f"test-{provider}",
+        "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "display_name": f"Test {provider}",
         "provider": provider,
         "model_id": "default-model",
@@ -967,6 +974,7 @@ def _submit_model_backend_save(ctx: dict, *, method: str, body: dict) -> None:
     mb = ModelBackend(
         id=backend_id,
         organisation_id=_HC_ORG_ID,
+        workspace_id=uuid.uuid4(),
         name=body.get("name", "test-backend"),
         display_name=body.get("display_name", "Test Backend"),
         provider=body.get("provider", "openai"),
@@ -1035,6 +1043,7 @@ def _submit_model_backend_save(ctx: dict, *, method: str, body: dict) -> None:
             ),
             patch("farna.api.routes.model_backends.set_rls_org"),
             patch("farna.api.routes.model_backends.set_rls_user_context"),
+            patch("farna.api.routes.model_backends.require_workspace_open", new=AsyncMock()),
             patch("farna.api.routes.model_backends.create_secrets_backend", return_value=AsyncMock()),
             patch(
                 "farna.api.routes.model_backends.get_model_backend",
@@ -1075,6 +1084,7 @@ def backend_key_update_unhealthy_health_check(ctx):
 def model_backend_creation_submitted(ctx):
     body = {
         "name": "test-backend",
+        "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "display_name": "Test Backend",
         "provider": "openai",
         "model_id": "gpt-4o",
