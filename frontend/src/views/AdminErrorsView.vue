@@ -10,8 +10,9 @@
     />
 
     <!-- Instance scope (FAR-1547): system admins can switch the dashboard to
-         the SYSTEM_ORG_ID sentinel partition (instance-level / unattributed
-         errors). Hidden entirely for tenant users — they can never read it. -->
+         the SYSTEM_ORG_ID sentinel partition (public frontend ingest errors).
+         Organisation-less backend errors live separately as unattributed
+         records. Hidden entirely for tenant users — they can never read it. -->
     <fieldset
       v-if="isSystemAdmin"
       class="m-0 mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-0 p-0"

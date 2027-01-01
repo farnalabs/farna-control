@@ -7,6 +7,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -578,23 +579,14 @@ class TestErrorTrackingLogHandlerEmit:
         handler.emit(_record(level=logging.WARNING))
         assert handler._pending_tasks == 0
 
-    def test_no_org_id_returns_without_task(self) -> None:
-        handler = ErrorTrackingLogHandler()
-        token = org_id_var.set(None)
-        try:
-            handler.emit(_record(level=logging.ERROR))
-        finally:
-            org_id_var.reset(token)
-        assert handler._pending_tasks == 0
+    def test_no_org_id_without_event_loop_discards_and_logs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
 
-    def test_no_org_id_drop_is_announced_not_silent(self, caplog: pytest.LogCaptureFixture) -> None:
-        """A record that cannot be persisted must leave a trace (FAR-1417).
-
-        ``error_events.organisation_id`` is NOT NULL with an FK + RLS, so the
-        row genuinely cannot be written without an organisation — but the
-        handler's whole purpose is preserving diagnostics, so the drop is
-        logged instead of being a bare ``return``.
-        """
+        recorded: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", recorded.append)
         handler = ErrorTrackingLogHandler()
         token = org_id_var.set(None)
         try:
@@ -602,7 +594,37 @@ class TestErrorTrackingLogHandlerEmit:
                 handler.emit(_record(level=logging.ERROR))
         finally:
             org_id_var.reset(token)
-        assert any("no_org_context" in r.getMessage() for r in caplog.records)
+        assert handler._pending_tasks == 0
+        assert recorded == ["discarded"]
+        assert any("unattributed_no_event_loop" in record.getMessage() for record in caplog.records)
+
+    async def test_unbound_org_record_is_retained_as_unattributed(self) -> None:
+        handler = ErrorTrackingLogHandler()
+        emitted: list[logging.LogRecord] = []
+
+        async def fake_async_emit(rec: logging.LogRecord) -> None:
+            emitted.append(rec)
+
+        handler._async_emit = fake_async_emit  # type: ignore[method-assign]
+        token = org_id_var.set(None)
+        try:
+            handler.emit(_record(level=logging.ERROR))
+            await asyncio.sleep(0)
+            assert len(emitted) == 1
+            await asyncio.sleep(0)
+            assert handler._pending_tasks == 0
+        finally:
+            org_id_var.reset(token)
+
+    def test_marked_record_is_skipped_by_the_handler(self) -> None:
+        handler = ErrorTrackingLogHandler()
+        record = _record(level=logging.ERROR)
+        record.error_tracking_skip = True  # type: ignore[attr-defined]
+        token = org_id_var.set(None)
+        try:
+            handler.emit(record)
+        finally:
+            org_id_var.reset(token)
         assert handler._pending_tasks == 0
 
     def test_backlog_full_drops_record(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -616,6 +638,86 @@ class TestErrorTrackingLogHandlerEmit:
             org_id_var.reset(token)
         assert handler._pending_tasks == handler._backlog_limit
         assert any("backlog_full" in r.getMessage() for r in caplog.records)
+
+    def test_backlog_full_without_org_counts_discarded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        recorded: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", recorded.append)
+        handler = ErrorTrackingLogHandler()
+        handler._pending_tasks = handler._backlog_limit
+        token = org_id_var.set(None)
+        try:
+            handler.emit(_record(level=logging.ERROR))
+        finally:
+            org_id_var.reset(token)
+        assert recorded == ["discarded"]
+
+    def test_pending_request_records_full_discards_and_logs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.core import logging_config as logging_config_mod
+
+        recorded: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", recorded.append)
+        handler = ErrorTrackingLogHandler()
+        ctx = logging_config_mod.RequestContext(method="POST", path="/api/v1/auth/login")
+        ctx.pending_records = [_record(level=logging.ERROR) for _ in range(handler._backlog_limit)]
+        org_token = org_id_var.set(None)
+        ctx_token = logging_config_mod.request_context_var.set(ctx)
+        try:
+            with caplog.at_level(logging.WARNING, logger="farna.core.logging_config"):
+                handler.emit(_record(level=logging.ERROR))
+        finally:
+            logging_config_mod.request_context_var.reset(ctx_token)
+            org_id_var.reset(org_token)
+        assert recorded == ["discarded"]
+        assert len(ctx.pending_records) == handler._backlog_limit
+        assert any("backlog_full" in record.getMessage() for record in caplog.records)
+
+    async def test_flush_logs_when_async_emit_raises(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.core import logging_config as logging_config_mod
+
+        ctx = logging_config_mod.RequestContext(method="GET", path="/x", status_code=200)
+        ctx.pending_records.append(_record(level=logging.ERROR))
+
+        async def boom(self: object, record: logging.LogRecord) -> None:
+            raise RuntimeError("flush boom")
+
+        monkeypatch.setattr(logging_config_mod.ErrorTrackingLogHandler, "_async_emit", boom)
+        with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+            await logging_config_mod.flush_request_unattributed(ctx)
+        assert any("request_flush_failed" in record.getMessage() for record in caplog.records)
+        assert not ctx.pending_records
+
+    async def test_record_emitted_after_flush_is_discarded_and_logged(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.core import logging_config as logging_config_mod
+
+        outcomes: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+        ctx = logging_config_mod.RequestContext(method="GET", path="/x", status_code=200)
+        org_token = org_id_var.set(None)
+        ctx_token = logging_config_mod.request_context_var.set(ctx)
+        try:
+            await logging_config_mod.flush_request_unattributed(ctx)
+            handler = ErrorTrackingLogHandler()
+            with caplog.at_level(logging.WARNING, logger="farna.core.logging_config"):
+                handler.emit(_record(level=logging.ERROR))
+        finally:
+            logging_config_mod.request_context_var.reset(ctx_token)
+            org_id_var.reset(org_token)
+        assert outcomes == ["discarded"]
+        assert not ctx.pending_records
+        assert any("unattributed_late_record" in record.getMessage() for record in caplog.records)
 
     def test_rate_limited_within_window(self) -> None:
         handler = ErrorTrackingLogHandler()
@@ -786,18 +888,224 @@ class TestErrorTrackingLogHandlerAsyncEmit:
         assert any("invalid organisation ID" in r.getMessage() for r in caplog.records)
         service.ingest.assert_not_awaited()
 
-    async def test_none_org_id_returns_early(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_none_org_id_persists_unattributed_not_org_ingest(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.api import dependencies as deps_mod
+        from farna.db.crud import error_tracking as crud_mod
+
         service = MagicMock()
         service.ingest = AsyncMock()
         session = self._make_session()
         self._patch_deps(monkeypatch, service, session)
+        monkeypatch.setattr(
+            deps_mod,
+            "get_or_create_system_session_factory",
+            MagicMock(return_value=MagicMock(return_value=_AsyncCtx(session))),
+        )
+        record_unattributed = AsyncMock()
+        monkeypatch.setattr(crud_mod, "record_unattributed_error", record_unattributed)
+        outcomes: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+
+        handler = ErrorTrackingLogHandler()
+        record = _record(level=logging.ERROR, msg="pre-auth boom")
+        record.path = "/api/v1/auth/login"  # type: ignore[attr-defined]
+        record.method = "POST"  # type: ignore[attr-defined]
+        record.status_code = 500  # type: ignore[attr-defined]
+        token = org_id_var.set(None)
+        try:
+            await handler._async_emit(record)
+        finally:
+            org_id_var.reset(token)
+
+        service.ingest.assert_not_awaited()
+        record_unattributed.assert_awaited_once()
+        kwargs = record_unattributed.await_args.kwargs
+        assert kwargs["route"] == "/api/v1/auth/login"
+        assert kwargs["method"] == "POST"
+        assert kwargs["status_code"] == 500
+        assert kwargs["error_class"] == "LogRecord"
+        assert kwargs["message"] == "pre-auth boom"
+        assert outcomes == ["persisted"]
+
+    async def test_unattributed_persist_failure_is_logged_with_reason_and_discarded(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.api import dependencies as deps_mod
+        from farna.db.crud import error_tracking as crud_mod
+
+        session = self._make_session()
+        service = MagicMock()
+        service.ingest = AsyncMock()
+        self._patch_deps(monkeypatch, service, session)
+        monkeypatch.setattr(
+            deps_mod,
+            "get_or_create_system_session_factory",
+            MagicMock(return_value=MagicMock(return_value=_AsyncCtx(session))),
+        )
+        monkeypatch.setattr(
+            crud_mod,
+            "record_unattributed_error",
+            AsyncMock(side_effect=RuntimeError("dedupe store down")),
+        )
+        outcomes: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+
         handler = ErrorTrackingLogHandler()
         token = org_id_var.set(None)
         try:
-            await handler._async_emit(_record(level=logging.ERROR))
+            with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+                await handler._async_emit(_record(level=logging.ERROR, msg="pre-auth boom"))
         finally:
             org_id_var.reset(token)
-        service.ingest.assert_not_awaited()
+
+        assert outcomes == ["discarded"]
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("unattributed_persist_failed" in m and "RuntimeError" in m for m in messages)
+
+    def _patch_unattributed_deps(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        record_unattributed: Any,
+    ) -> None:
+        from farna.api import dependencies as deps_mod
+        from farna.db.crud import error_tracking as crud_mod
+
+        session = self._make_session()
+        monkeypatch.setattr(
+            deps_mod,
+            "get_or_create_system_session_factory",
+            MagicMock(return_value=MagicMock(return_value=_AsyncCtx(session))),
+        )
+        monkeypatch.setattr(crud_mod, "record_unattributed_error", record_unattributed)
+
+    async def test_unattributed_uses_request_context_route_method_and_status(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from farna.core import logging_config as logging_config_mod
+
+        record_unattributed = AsyncMock()
+        self._patch_unattributed_deps(monkeypatch, record_unattributed)
+        outcomes: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+        handler = ErrorTrackingLogHandler()
+        org_token = org_id_var.set(None)
+        ctx_token = logging_config_mod.request_context_var.set(logging_config_mod.RequestContext(method="POST", path="/api/v1/auth/login", status_code=503))
+        try:
+            await handler._async_emit(_record(level=logging.ERROR, msg="pre-auth boom"))
+        finally:
+            logging_config_mod.request_context_var.reset(ctx_token)
+            org_id_var.reset(org_token)
+
+        kwargs = record_unattributed.await_args.kwargs
+        assert kwargs["route"] == "/api/v1/auth/login"
+        assert kwargs["method"] == "POST"
+        assert kwargs["status_code"] == 503
+        assert outcomes == ["persisted"]
+
+    async def test_unattributed_exception_record_without_context_falls_back_to_500(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+
+        record_unattributed = AsyncMock()
+        self._patch_unattributed_deps(monkeypatch, record_unattributed)
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", lambda _outcome: None)
+        handler = ErrorTrackingLogHandler()
+        org_token = org_id_var.set(None)
+        try:
+            await handler._async_emit(_record(level=logging.ERROR, msg="boom", exc_info=(ValueError, ValueError("x"), None)))
+        finally:
+            org_id_var.reset(org_token)
+
+        kwargs = record_unattributed.await_args.kwargs
+        assert kwargs["route"] == "test.logging_config"
+        assert kwargs["status_code"] == 500
+        assert kwargs["error_class"] == "ValueError"
+
+    async def test_unattributed_preflight_failure_is_discarded_and_logged(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        outcomes: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+        monkeypatch.setattr(
+            "farna.core.error_tracking._sanitize_context_json",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("sanitize boom")),
+        )
+        handler = ErrorTrackingLogHandler()
+        token = org_id_var.set(None)
+        try:
+            with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+                await handler._async_emit(_record(level=logging.ERROR, msg="pre-auth boom"))
+        finally:
+            org_id_var.reset(token)
+
+        assert outcomes == ["discarded"]
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("unattributed_persist_failed" in message for message in messages)
+        assert any("ErrorTrackingLogHandler.ingest_failed" in message for message in messages)
+
+    async def test_unattributed_capacity_exhausted_discards_and_logs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+
+        record_unattributed = AsyncMock(return_value=None)
+        self._patch_unattributed_deps(monkeypatch, record_unattributed)
+        outcomes: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+        handler = ErrorTrackingLogHandler()
+        org_token = org_id_var.set(None)
+        try:
+            with caplog.at_level(logging.WARNING, logger="farna.core.logging_config"):
+                await handler._async_emit(_record(level=logging.ERROR, msg="pre-auth boom"))
+        finally:
+            org_id_var.reset(org_token)
+
+        assert outcomes == ["discarded"]
+        assert any("unattributed_capacity_exhausted" in record.getMessage() for record in caplog.records)
+
+    async def test_unattributed_persist_sanitizes_message_and_stacktrace(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+
+        record_unattributed = AsyncMock()
+        self._patch_unattributed_deps(monkeypatch, record_unattributed)
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", lambda _outcome: None)
+        handler = ErrorTrackingLogHandler()
+        record = _record(level=logging.ERROR, msg="bad\x00message" + "x" * 6000)
+        org_token = org_id_var.set(None)
+        try:
+            await handler._async_emit(record)
+        finally:
+            org_id_var.reset(org_token)
+
+        kwargs = record_unattributed.await_args.kwargs
+        assert "\x00" not in kwargs["message"]
+        assert len(kwargs["message"]) <= 5000
+
+    async def test_unattributed_failure_diagnostics_are_marked_skip(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._patch_unattributed_deps(monkeypatch, AsyncMock(side_effect=RuntimeError("dedupe store down")))
+        handler = ErrorTrackingLogHandler()
+        org_token = org_id_var.set(None)
+        try:
+            with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+                await handler._async_emit(_record(level=logging.ERROR, msg="pre-auth boom"))
+        finally:
+            org_id_var.reset(org_token)
+        error_records = [record for record in caplog.records if record.levelno >= logging.ERROR]
+        assert error_records
+        assert all(getattr(record, "error_tracking_skip", False) is True for record in error_records)
 
     async def test_programming_error_is_logged_and_re_raised(
         self,
@@ -969,3 +1277,149 @@ def test_emit_swallows_missing_event_loop() -> None:
         assert handler._pending_tasks == 0
     finally:
         org_id_var.reset(token)
+
+
+class TestUnattributedRecordHelpers:
+    def test_metric_failure_is_swallowed_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        from farna.core import logging_config as logging_config_mod
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        record_unattributed_outcome = logging_config_mod.record_unattributed_outcome
+
+        with (
+            patch.object(metrics_mod, "record_unattributed_error_outcome", side_effect=RuntimeError("metric down")),
+            caplog.at_level(logging.DEBUG, logger="farna.core.logging_config"),
+        ):
+            record_unattributed_outcome(
+                "persisted",
+                logger=logging_config_mod._log,
+                event="ErrorTrackingLogHandler.unattributed_metric_failed",
+            )
+        assert any("unattributed_metric_failed" in record.getMessage() for record in caplog.records)
+
+    def test_error_class_prefers_exc_info_then_extra_then_default(self) -> None:
+        from farna.core.logging_config import _error_class_from_record
+
+        exc_record = _record(exc_info=(ValueError, ValueError("x"), None))
+        declared_record = _record()
+        declared_record.error_class = "CustomError"  # type: ignore[attr-defined]
+        plain_record = _record()
+
+        assert _error_class_from_record(exc_record) == "ValueError"
+        assert _error_class_from_record(declared_record) == "CustomError"
+        assert _error_class_from_record(plain_record) == "LogRecord"
+
+    def test_status_code_from_record_handles_bool_int_text_and_garbage(self) -> None:
+        from farna.core.logging_config import _status_code_from_record
+
+        bool_record = _record()
+        bool_record.status_code = True  # type: ignore[attr-defined]
+        int_record = _record()
+        int_record.status_code = 503  # type: ignore[attr-defined]
+        text_record = _record()
+        text_record.status_code = "502"  # type: ignore[attr-defined]
+        garbage_record = _record()
+        garbage_record.status_code = "not-a-number"  # type: ignore[attr-defined]
+        none_record = _record()
+
+        assert _status_code_from_record(bool_record) == 0
+        assert _status_code_from_record(int_record) == 503
+        assert _status_code_from_record(text_record) == 502
+        assert _status_code_from_record(garbage_record) == 0
+        assert _status_code_from_record(none_record) == 0
+
+
+def test_unattributed_admission_prunes_old_entries_and_allows_known_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as time_mod
+
+    from farna.core import logging_config as logging_mod
+
+    now = time_mod.monotonic()
+    monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [now - 120.0])
+    monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {})
+    assert logging_mod._admit_unattributed_key("new-key")
+    assert len(logging_mod._unattributed_admission_times) == 1
+    monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {"known-key": now})
+    assert logging_mod._admit_unattributed_key("known-key")
+
+
+def test_discard_request_unattributed_empty_context() -> None:
+    from farna.core.logging_config import RequestContext, discard_request_unattributed
+
+    context = RequestContext(method="GET", path="/api/v1/auth/login")
+    assert discard_request_unattributed(context, "cancelled") == 0
+    assert context.flushed is True
+
+
+async def test_unattributed_failed_write_is_not_marked_suppressed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core import logging_config as logging_mod
+
+    outcomes: list[str] = []
+    factory = MagicMock(side_effect=RuntimeError("db down"))
+    monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {})
+    monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [])
+    monkeypatch.setattr(logging_mod, "_unattributed_system_role_warned", False)
+    monkeypatch.setattr("farna.api.dependencies.system_engine_is_fallback", lambda: False)
+    monkeypatch.setattr("farna.api.dependencies.get_or_create_system_session_factory", factory)
+    monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+    for _ in range(2):
+        await logging_mod.persist_unattributed_error(
+            logger=logging.getLogger("test.unattributed.failure"),
+            metric_event="test.metric",
+            failure_event="test.failure",
+            outer_failure_event="test.outer",
+            capacity_event="test.capacity",
+            payload=logging_mod.UnattributedErrorPayload(
+                route="/api/v1/auth/login",
+                status_code=500,
+                error_class="RuntimeError",
+                message="login failed",
+            ),
+        )
+    assert factory.call_count == 2
+    assert outcomes == ["discarded", "discarded"]
+
+
+async def test_unattributed_fallback_guard_logs_once_and_skips_database(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from farna.core import logging_config as logging_mod
+
+    outcomes: list[str] = []
+    factory = MagicMock(side_effect=AssertionError("must not open a session"))
+    monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {})
+    monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [])
+    monkeypatch.setattr(logging_mod, "_unattributed_system_role_warned", False)
+    monkeypatch.setattr("farna.api.dependencies.system_engine_is_fallback", lambda: True)
+    monkeypatch.setattr("farna.api.dependencies.get_or_create_system_session_factory", factory)
+    monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+    with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+        for index in range(2):
+            await logging_mod.persist_unattributed_error(
+                logger=logging.getLogger("test.unattributed.fallback"),
+                metric_event="test.metric",
+                failure_event="test.failure",
+                outer_failure_event="test.outer",
+                capacity_event="test.capacity",
+                payload=logging_mod.UnattributedErrorPayload(
+                    route=f"/api/v1/auth/step{index}",
+                    status_code=500,
+                    error_class="RuntimeError",
+                    message="login failed",
+                ),
+            )
+    factory.assert_not_called()
+    assert outcomes == ["discarded", "discarded"]
+    warnings = [record.getMessage() for record in caplog.records if "unattributed_system_role_missing" in record.getMessage()]
+    assert len(warnings) == 1
+
+
+@pytest.fixture(autouse=True)
+def _reset_unattributed_suppression() -> None:
+    from farna.core import logging_config
+
+    logging_config._unattributed_last_persisted.clear()
+    logging_config._unattributed_admission_times.clear()
+    logging_config._unattributed_system_role_warned = False

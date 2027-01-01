@@ -12607,7 +12607,7 @@ export interface paths {
         };
         /**
          * List Instance Error Groups
-         * @description List the instance-scope (unattributed) error groups — system admin only.
+         * @description List system-admin errors for the selected scope.
          */
         get: operations["list_instance_error_groups_api_v1_errors_instance_get"];
         put?: never;
@@ -12627,7 +12627,7 @@ export interface paths {
         };
         /**
          * Get Instance Error Group Detail
-         * @description Read one instance-scope error group — system admin only.
+         * @description Read one system-admin error record for the selected scope.
          */
         get: operations["get_instance_error_group_detail_api_v1_errors_instance__error_id__get"];
         put?: never;
@@ -18887,6 +18887,11 @@ export interface components {
             cooldown_seconds?: number | null;
         };
         /**
+         * ErrorScope
+         * @enum {string}
+         */
+        ErrorScope: "organisation" | "unattributed";
+        /**
          * EvidenceIndex
          * @description The generated per-instance evidence index.
          */
@@ -22891,6 +22896,13 @@ export interface components {
              * @description Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.
              */
             timeout_seconds?: number | null;
+            /**
+             * Input Schema Json
+             * @description Inline JSON Schema defining the node's input shape.
+             */
+            input_schema_json?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Output Schema Json
              * @description Inline JSON Schema defining the node's output shape.
@@ -29082,6 +29094,61 @@ export interface components {
             passed: number;
             /** Failed */
             failed: number;
+        };
+        /**
+         * UnattributedErrorEvent
+         * @description One aggregated unattributed error record.
+         */
+        UnattributedErrorEvent: {
+            /** Id */
+            id: string;
+            /** Attribution */
+            attribution: string;
+            /** Route */
+            route: string;
+            /** Method */
+            method?: string | null;
+            /** Status Code */
+            status_code: number;
+            /** Error Class */
+            error_class: string;
+            /** Level */
+            level: string;
+            /** Message */
+            message: string;
+            /** Stacktrace */
+            stacktrace?: string | null;
+            /** Context Json */
+            context_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Source */
+            source?: string | null;
+            /** Environment */
+            environment?: string | null;
+            /** Version */
+            version?: string | null;
+            /** Correlation Id */
+            correlation_id?: string | null;
+            /** Occurrence Count */
+            occurrence_count: number;
+            /** First Seen */
+            first_seen: string;
+            /** Last Seen */
+            last_seen: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** UnattributedErrorListResponse */
+        UnattributedErrorListResponse: {
+            /** Items */
+            items: components["schemas"]["UnattributedErrorEvent"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
         };
         /**
          * UnavailableEvidence
@@ -57354,10 +57421,17 @@ export interface operations {
     list_instance_error_groups_api_v1_errors_instance_get: {
         parameters: {
             query?: {
+                /** @description organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records. */
+                scope?: components["schemas"]["ErrorScope"];
+                /** @description organisation filters group status; unattributed filters numeric HTTP status_code. */
                 status?: string | null;
+                /** @description Exact level filter in both scopes. */
                 level?: string | null;
+                /** @description Exact source filter in both scopes. */
                 source?: string | null;
+                /** @description Exact environment filter in both scopes. */
                 environment?: string | null;
+                /** @description Case-insensitive substring over the error message in both scopes. */
                 search?: string | null;
                 limit?: number;
                 offset?: number;
@@ -57375,7 +57449,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorListResponse"];
+                    "application/json": components["schemas"]["ErrorListResponse"] | components["schemas"]["UnattributedErrorListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -57392,6 +57466,8 @@ export interface operations {
     get_instance_error_group_detail_api_v1_errors_instance__error_id__get: {
         parameters: {
             query?: {
+                /** @description organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records. */
+                scope?: components["schemas"]["ErrorScope"];
                 _fresh?: boolean;
             };
             header?: never;
@@ -57408,7 +57484,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorGroupDetail"];
+                    "application/json": components["schemas"]["ErrorGroupDetail"] | components["schemas"]["UnattributedErrorEvent"];
                 };
             };
             /** @description Validation Error */

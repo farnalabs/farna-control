@@ -170,8 +170,8 @@ def _bind_webhook_org_context(request: Request, org_id: uuid.UUID) -> None:
     (``load_trigger_and_org_global``) — the unauthenticated HMAC path has no
     principal at all — so without this bind every ERROR logged from that point
     on (the HMAC-secret decrypt failure, snapshot/DB errors, the
-    ``db_transient`` 503s of the 2026-09-04 incident) was dropped by
-    ``ErrorTrackingLogHandler`` for want of an org.
+    ``db_transient`` 503s of the 2026-09-04 incident) was unbound and could not
+    be attributed to an organisation.
 
     Both carriers, same contract as ``bind_principal_context`` (FAR-1417):
 
@@ -183,8 +183,8 @@ def _bind_webhook_org_context(request: Request, org_id: uuid.UUID) -> None:
       after an unhandled failure.
 
     Failures BEFORE the bootstrap (bad JSON, system-role fallback, trigger
-    not found) have no organisation to resolve and keep the announced
-    ``no_org_context`` drop — never fabricate one here.
+    not found) have no organisation to resolve and are retained with absent
+    attribution — never fabricate one here.
     """
     org = str(org_id)
     org_id_var.set(org)
