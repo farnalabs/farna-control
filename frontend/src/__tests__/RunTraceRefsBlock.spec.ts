@@ -194,6 +194,8 @@ describe('RunTraceRefsBlock (FAR-3765)', () => {
     await wrapper.get('[data-testid="run-detail-trace-ref-copy-tag"]').trigger('click')
     expect(writeText).toHaveBeenCalledWith('farna:run_id=exact-tag')
     expect(status.text()).toContain('farna:run_id=exact-tag')
+    expect(status.classes()).toContain('text-success-text')
+    expect(status.classes()).not.toContain('text-destructive-text')
   })
 
   it('reports a clipboard failure instead of silently doing nothing', async () => {
@@ -202,7 +204,10 @@ describe('RunTraceRefsBlock (FAR-3765)', () => {
 
     const wrapper = mountBlock([traceRef()])
     await wrapper.get('[data-testid="run-detail-trace-ref-copy-tag"]').trigger('click')
-    expect(wrapper.get('[data-testid="run-detail-trace-ref-copy-status"]').text()).toContain('Could not copy the tag.')
+    const status = wrapper.get('[data-testid="run-detail-trace-ref-copy-status"]')
+    expect(status.text()).toContain('Could not copy the tag.')
+    expect(status.classes()).toContain('text-destructive-text')
+    expect(status.classes()).not.toContain('text-success-text')
   })
 
   it('renders only the matching node refs inline for the execution table', () => {
