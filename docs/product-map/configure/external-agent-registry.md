@@ -8,7 +8,7 @@ code:
   - backend/src/farna/db/models/external_agent.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
   - backend/src/farna/db/migrations/versions/0351_baseline_rls.py
-  - backend/src/farna/db/migrations/versions/0417_definition_workspace_scope.py
+  - backend/src/farna/db/migrations/versions/0419_definition_workspace_scope.py
   - backend/src/farna/auth/permissions.py
   - backend/src/farna/api/team_scope.py
 unit-tests:
@@ -53,7 +53,7 @@ registry. It is the inventory half (S1) of FAR-1692; ingestion slices S3/S4
       carries `workspace_id`. The model adds the same CHECK constraints
       as a structural backstop, plus `owner_team_id NOT NULL` whenever
       `visibility = 'team'` (`db/models/external_agent.py`;
-      `0350_baseline_schema.py`; `0417_definition_workspace_scope.py`).
+      `0350_baseline_schema.py`; `0419_definition_workspace_scope.py`).
       <!-- behaviour: external-agent-registry-02 | tests: backend/tests/unit/api/routes/test_far1692_registry_routes.py::test_create_external_agent_rejects_out_of_shape_requests, backend/tests/unit/api/routes/test_far1692_registry_routes.py::test_create_external_agent_applies_documented_defaults -->
 - [x] Access is permission-floored per verb: `external_agent.list` (viewer
       floor) for list and read, `external_agent.create` / `.update` / `.delete`

@@ -279,6 +279,7 @@ class TestSaveAsComposite:
 
     def test_save_as_composite_creates_template(self, client: TestClient) -> None:
         pipeline = _make_pipeline_mock()
+        pipeline.workspace_id = uuid.UUID("00000000-0000-0000-0000-0000000000d9")
         template = _make_template(name="Saved Composite", version="0.1.0")
 
         empty_execute = MagicMock()
@@ -293,7 +294,7 @@ class TestSaveAsComposite:
             patch("farna.api.routes.pipelines.get_pipeline", return_value=pipeline),
             patch("farna.api.routes.pipelines.set_rls_org"),
             patch("farna.api.routes.pipelines.set_rls_user_context"),
-            patch("farna.api.routes.pipelines.create_composite_template", return_value=template),
+            patch("farna.api.routes.pipelines.create_composite_template", return_value=template) as create,
         ):
             assert _mock_session is not None
             _mock_session.execute = AsyncMock(return_value=empty_execute)
@@ -306,6 +307,8 @@ class TestSaveAsComposite:
                 },
             )
         assert resp.status_code == 201
+        assert create.await_args is not None
+        assert create.await_args.kwargs["workspace_id"] == pipeline.workspace_id
         data = resp.json()
         assert data["name"] == "Saved Composite"
         assert data["version"] == "0.1.0"

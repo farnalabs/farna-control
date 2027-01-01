@@ -1,4 +1,4 @@
-"""Migration 0417 scopes the definition item slice to workspaces, expand-only (FAR-3679)."""
+"""Migration 0419 scopes the definition item slice to workspaces, expand-only (FAR-3679)."""
 
 from __future__ import annotations
 
@@ -22,13 +22,13 @@ from sqlalchemy.engine import make_url
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0417_definition_workspace_scope.py"
-_PG_URL_ENV = "FARNA_0417_TEST_PG_URL"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0419_definition_workspace_scope.py"
+_PG_URL_ENV = "FARNA_0419_TEST_PG_URL"
 _TABLES = ("external_agents", "mcp_servers", "parameter_schemas", "composite_templates")
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0417_definition_workspace_scope", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0419_definition_workspace_scope", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -38,15 +38,15 @@ def _load_migration() -> ModuleType:
 
 
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0417_definition_workspace_scope"
+    assert assert_single_linear_head(script_directory()) == "0419_definition_workspace_scope"
     assert not classify_file(_MIGRATION_PATH)
 
 
 def test_migration_adds_workspace_and_visibility_columns_and_verifies() -> None:
     source = _MIGRATION_PATH.read_text(encoding="utf-8")
     module = _load_migration()
-    assert module.revision == "0417_definition_workspace_scope"
-    assert module.down_revision == "0416_run_budget_reservations_terminal_prune_index"
+    assert module.revision == "0419_definition_workspace_scope"
+    assert module.down_revision == "0418_guardrail_evasion_measurements"
     assert module._WORKSPACE_TABLES == _TABLES
     assert module._NEW_VISIBILITY_TABLES == ("parameter_schemas", "composite_templates")
     assert "'Default', 'Default workspace', 'org'" in source
@@ -125,11 +125,14 @@ def test_verify_fails_on_missing_workspace_count_change_or_missing_default() -> 
         module._verify(_VerifyBind(after=3), before)
     with pytest.raises(RuntimeError, match="without a Default workspace"):
         module._verify(_VerifyBind(missing_orgs=1), before)
+    with pytest.raises(RuntimeError, match="without a Default workspace"):
+        module._verify(_VerifyBind(missing=1, missing_orgs=1), before)
 
 
 class _PrivBind:
     def __init__(self, *, dialect: str = "postgresql", results: list[list[tuple[Any, ...]]] | None = None) -> None:
         self.dialect = SimpleNamespace(name=dialect)
+        self.engine = object()
         self._results = list(results or [])
 
     def execute(self, statement: Any, params: dict[str, Any] | None = None) -> SimpleNamespace:
@@ -137,31 +140,65 @@ class _PrivBind:
         return SimpleNamespace(all=lambda: rows)
 
 
-def test_assert_migration_privileges_accepts_non_postgres_and_superuser() -> None:
+def test_assert_migration_privileges_skips_non_postgres_and_bind_without_engine() -> None:
     module = _load_migration()
+
+    class _StubBind:
+        dialect = SimpleNamespace(name="postgresql")
+
+        def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
+            raise AssertionError("stub bind should not execute SQL")
+
     module._assert_migration_privileges(_PrivBind(dialect="sqlite"))
-    module._assert_migration_privileges(_PrivBind(results=[[]]))
+    module._assert_migration_privileges(_StubBind())
+
+
+def test_assert_migration_privileges_accepts_superuser_and_fails_closed_without_role_row() -> None:
+    module = _load_migration()
     module._assert_migration_privileges(_PrivBind(results=[[("admin", True)]]))
+    with pytest.raises(RuntimeError, match="no pg_roles row found"):
+        module._assert_migration_privileges(_PrivBind(results=[[]]))
 
 
 def test_assert_migration_privileges_accepts_direct_owner() -> None:
     module = _load_migration()
     table_count = len((*module._WORKSPACE_TABLES, "workspaces"))
-    bind = _PrivBind(results=[[("admin", False)], *([("admin",)] for _ in range(table_count))])
+    bind = _PrivBind(results=[[("admin", False)], *([("admin",)] for _ in range(table_count)), [(True, True)]])
     module._assert_migration_privileges(bind)
     assert not bind._results
 
 
-def test_assert_migration_privileges_rejects_missing_and_other_owners() -> None:
+def test_assert_migration_privileges_rejects_missing_unknown_and_other_owners() -> None:
     module = _load_migration()
     table_count = len((*module._WORKSPACE_TABLES, "workspaces"))
     missing = _PrivBind(results=[[("admin", False)], [], *([("admin",)] for _ in range(table_count - 1))])
-    with pytest.raises(RuntimeError, match=r"does not own public\.external_agents \(owner <missing>\)"):
+    with pytest.raises(RuntimeError, match=r"does not own public\.external_agents \(table missing\)"):
         module._assert_migration_privileges(missing)
+    unknown = _PrivBind(results=[[("admin", False)], [(None,)], *([("admin",)] for _ in range(table_count - 1))])
+    with pytest.raises(RuntimeError, match=r"public\.external_agents \(owner <unknown>\)"):
+        module._assert_migration_privileges(unknown)
     other = _PrivBind(results=[[("admin", False)], [("migrate_role",)], *([("admin",)] for _ in range(table_count - 1))])
     with pytest.raises(RuntimeError, match="owner migrate_role") as exc_info:
         module._assert_migration_privileges(other)
     assert "DATABASE_ADMIN_URL" in str(exc_info.value)
+
+
+def test_assert_migration_privileges_rejects_missing_privileges() -> None:
+    module = _load_migration()
+    table_count = len((*module._WORKSPACE_TABLES, "workspaces"))
+    owners = [[("admin",)] for _ in range(table_count)]
+
+    no_select = _PrivBind(results=[[("admin", False)], *owners, [(False, True)]])
+    with pytest.raises(RuntimeError, match=r"SELECT on public\.organisations"):
+        module._assert_migration_privileges(no_select)
+
+    no_references = _PrivBind(results=[[("admin", False)], *owners, [(True, False)]])
+    with pytest.raises(RuntimeError, match=r"REFERENCES on public\.teams"):
+        module._assert_migration_privileges(no_references)
+
+    no_privilege_rows = _PrivBind(results=[[("admin", False)], *owners, []])
+    with pytest.raises(RuntimeError, match="has_table_privilege returned no row"):
+        module._assert_migration_privileges(no_privilege_rows)
 
 
 def _sync_url(raw: str) -> str:
@@ -193,6 +230,7 @@ def _stub_upgrade_collaborators(monkeypatch: pytest.MonkeyPatch, module: ModuleT
     monkeypatch.setattr(module, "_table_counts", lambda bind: dict.fromkeys(module._WORKSPACE_TABLES, 0))
     monkeypatch.setattr(module, "_add_visibility_columns", lambda: None)
     monkeypatch.setattr(module, "_add_workspace_columns", lambda bind: None)
+    monkeypatch.setattr(module, "_add_workspace_checks", lambda: None)
     monkeypatch.setattr(module, "_verify", _verify)
     return calls, state
 
@@ -258,7 +296,7 @@ def pg_url() -> Iterator[str]:
 def engine(pg_url: str) -> Iterator[sa.Engine]:
     base_url = make_url(pg_url)
     admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
-    database = f"m0417_{uuid.uuid4().hex[:12]}"
+    database = f"m0419_{uuid.uuid4().hex[:12]}"
     with admin.connect() as conn:
         conn.exec_driver_sql(f'CREATE DATABASE "{database}"')
     test_engine = sa.create_engine(base_url.set(database=database))
@@ -271,7 +309,7 @@ def engine(pg_url: str) -> Iterator[sa.Engine]:
         admin.dispose()
 
 
-_PRE_0417_DDL = """
+_PRE_0419_DDL = """
 CREATE TABLE public.organisations (
     id uuid PRIMARY KEY
 );
@@ -341,8 +379,8 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
         "composite_templates": [(uuid.uuid4(), org_b)],
     }
     with engine.begin() as conn:
-        conn.exec_driver_sql(_PRE_0417_DDL)
-        migrate_owner = f"m0417_owner_{uuid.uuid4().hex[:10]}"
+        conn.exec_driver_sql(_PRE_0419_DDL)
+        migrate_owner = f"m0419_owner_{uuid.uuid4().hex[:10]}"
         conn.exec_driver_sql(f'CREATE ROLE "{migrate_owner}" NOSUPERUSER NOLOGIN BYPASSRLS')
         for table in module._FORCE_RLS_TABLES:
             conn.exec_driver_sql(f'ALTER TABLE public.{table} OWNER TO "{migrate_owner}"')
@@ -403,8 +441,8 @@ def test_upgrade_works_under_non_bypass_owner_role(pg_url: str) -> None:
     module = _load_migration()
     base_url = make_url(pg_url)
     admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
-    database = f"m0417_owner_{uuid.uuid4().hex[:12]}"
-    role = f"m0417_owner_{uuid.uuid4().hex[:10]}"
+    database = f"m0419_owner_{uuid.uuid4().hex[:12]}"
+    role = f"m0419_owner_{uuid.uuid4().hex[:10]}"
     test_engine: sa.Engine | None = None
     with admin.connect() as conn:
         conn.exec_driver_sql(f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER NOBYPASSRLS')
@@ -416,7 +454,7 @@ def test_upgrade_works_under_non_bypass_owner_role(pg_url: str) -> None:
         with test_engine.begin() as conn:
             conn.exec_driver_sql(f'GRANT USAGE, CREATE ON SCHEMA public TO "{role}"')
             conn.exec_driver_sql(f'SET LOCAL ROLE "{role}"')
-            conn.exec_driver_sql(_PRE_0417_DDL)
+            conn.exec_driver_sql(_PRE_0419_DDL)
             conn.exec_driver_sql(
                 """
                 ALTER TABLE public.workspaces ENABLE ROW LEVEL SECURITY;
@@ -467,9 +505,9 @@ def test_upgrade_rejects_non_superuser_owner_split_with_clear_precondition(pg_ur
     module = _load_migration()
     base_url = make_url(pg_url)
     admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
-    database = f"m0417_split_{uuid.uuid4().hex[:12]}"
-    owner_role = f"m0417_app_{uuid.uuid4().hex[:10]}"
-    split_role = f"m0417_migrate_{uuid.uuid4().hex[:10]}"
+    database = f"m0419_split_{uuid.uuid4().hex[:12]}"
+    owner_role = f"m0419_app_{uuid.uuid4().hex[:10]}"
+    split_role = f"m0419_migrate_{uuid.uuid4().hex[:10]}"
     owner_engine: sa.Engine | None = None
     with admin.connect() as conn:
         conn.exec_driver_sql(f"CREATE ROLE \"{owner_role}\" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'pw'")
@@ -478,7 +516,7 @@ def test_upgrade_rejects_non_superuser_owner_split_with_clear_precondition(pg_ur
     try:
         setup_engine = sa.create_engine(base_url.set(database=database))
         with setup_engine.begin() as conn:
-            conn.exec_driver_sql(_PRE_0417_DDL)
+            conn.exec_driver_sql(_PRE_0419_DDL)
             conn.exec_driver_sql(f'GRANT USAGE ON SCHEMA public TO "{owner_role}"')
             for table in ("parameter_schemas", "composite_templates"):
                 conn.exec_driver_sql(f'ALTER TABLE public.{table} OWNER TO "{owner_role}"')

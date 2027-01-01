@@ -24,15 +24,16 @@ have FORCE ROW LEVEL SECURITY. The upgrade temporarily switches FORCE off on
 those three tables and restores it before returning; an aborted transaction
 rolls the switch back with the rest of the migration.
 
-The migration connection must be a PostgreSQL superuser. Helm runs
+The migration connection should normally be a PostgreSQL superuser. Helm runs
 ``bootstrap_role`` first, and migrations transfer ``workspaces``,
 ``external_agents`` and ``mcp_servers`` ownership to ``farna_control_migrate``;
 a non-superuser role that does not own those tables (or a split owner) cannot
 disable FORCE RLS or alter them and would see zero rows under the tenant
 policy. ``_assert_migration_privileges`` fails fast with a clear error naming
-the role, the unowned tables and the superuser requirement before any DDL runs.
-A non-superuser role that owns every affected table is still accepted and uses
-the FORCE-off path.
+the role, the missing or unowned tables and the superuser requirement before
+any DDL runs. A non-superuser role that owns every affected table, can SELECT
+``public.organisations`` and holds REFERENCES on ``public.teams`` is still
+accepted and uses the FORCE-off path.
 
 Verification
 ------------
@@ -45,8 +46,8 @@ Downgrade
 Drops the added constraints, indexes and columns. **DATA LOSS**: workspace
 assignments written or backfilled here are discarded.
 
-Revision ID: 0417_definition_workspace_scope
-Revises: 0416_run_budget_reservations_terminal_prune_index
+Revision ID: 0419_definition_workspace_scope
+Revises: 0418_guardrail_evasion_measurements
 Create Date: 2026-12-31
 """
 
@@ -58,8 +59,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0417_definition_workspace_scope"
-down_revision: str | None = "0416_run_budget_reservations_terminal_prune_index"
+revision: str = "0419_definition_workspace_scope"
+down_revision: str | None = "0418_guardrail_evasion_measurements"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -116,13 +117,13 @@ RETURNING t.id
 
 def _validate_identifier(value: str) -> str:
     if not _IDENTIFIER_RE.match(value):
-        raise ValueError(f"0417: unsafe SQL identifier {value!r}")
+        raise ValueError(f"0419: unsafe SQL identifier {value!r}")
     return value
 
 
 def _backfill_table(bind: sa.Connection, table: str) -> int:
     if table not in _WORKSPACE_TABLES:
-        raise ValueError(f"0417: unknown backfill table {table!r}")
+        raise ValueError(f"0419: unknown backfill table {table!r}")
     table = _validate_identifier(table)
     statement = sa.text(_BACKFILL_BATCH_SQL.format(table=table))
     total = 0
@@ -181,6 +182,11 @@ def _add_workspace_columns(bind: sa.Connection) -> None:
         sql = f"ALTER TABLE public.{table} VALIDATE CONSTRAINT {table}_workspace_id_fkey"
         # migration-gate: additive-sql
         op.execute(sql)
+
+
+def _add_workspace_checks() -> None:
+    for raw_table in _WORKSPACE_TABLES:
+        table = _validate_identifier(raw_table)
         op.create_check_constraint(
             f"ck_{table}_workspace_id_required",
             table,
@@ -193,16 +199,6 @@ def _add_workspace_columns(bind: sa.Connection) -> None:
 
 
 def _verify(bind: sa.Connection, before: dict[str, int]) -> None:
-    for raw_table in _WORKSPACE_TABLES:
-        table = _validate_identifier(raw_table)
-        missing_sql = f"SELECT count(*) FROM public.{table} WHERE workspace_id IS NULL"  # noqa: S608  # nosec B608 - identifiers validated by _validate_identifier
-        missing = int(bind.execute(sa.text(missing_sql)).scalar_one())  # migration-gate: data-only
-        if missing:
-            raise RuntimeError(f"0417_definition_workspace_scope: {missing} {table} row(s) left without a workspace")
-        count_sql = f"SELECT count(*) FROM public.{table}"  # noqa: S608  # nosec B608 - identifiers validated by _validate_identifier
-        after = int(bind.execute(sa.text(count_sql)).scalar_one())  # migration-gate: data-only
-        if after != before[table]:
-            raise RuntimeError(f"0417_definition_workspace_scope: {table} row count changed from {before[table]} to {after}")
     orgs_without_default = sa.text(
         """
         SELECT count(*)
@@ -217,15 +213,30 @@ def _verify(bind: sa.Connection, before: dict[str, int]) -> None:
     )
     missing_orgs = int(bind.execute(orgs_without_default).scalar_one())  # migration-gate: data-only
     if missing_orgs:
-        raise RuntimeError(f"0417_definition_workspace_scope: {missing_orgs} organisation(s) left without a Default workspace")
+        raise RuntimeError(f"0419_definition_workspace_scope: {missing_orgs} organisation(s) left without a Default workspace")
+    for raw_table in _WORKSPACE_TABLES:
+        table = _validate_identifier(raw_table)
+        missing_sql = f"SELECT count(*) FROM public.{table} WHERE workspace_id IS NULL"  # noqa: S608  # nosec B608 - identifiers validated by _validate_identifier
+        missing = int(bind.execute(sa.text(missing_sql)).scalar_one())  # migration-gate: data-only
+        if missing:
+            raise RuntimeError(f"0419_definition_workspace_scope: {missing} {table} row(s) left without a workspace")
+        count_sql = f"SELECT count(*) FROM public.{table}"  # noqa: S608  # nosec B608 - identifiers validated by _validate_identifier
+        after = int(bind.execute(sa.text(count_sql)).scalar_one())  # migration-gate: data-only
+        if after != before[table]:
+            raise RuntimeError(f"0419_definition_workspace_scope: {table} row count changed from {before[table]} to {after}")
 
 
 def _assert_migration_privileges(bind: sa.Connection) -> None:
     if bind.dialect.name != "postgresql":
         return
+    # The migration-gate classifier executes ``upgrade`` with a stub bind that
+    # has no SQLAlchemy engine; real migrations always reach this on a
+    # Connection, so the privilege checks only run against a real database.
+    if getattr(bind, "engine", None) is None:
+        return
     role_rows = bind.execute(sa.text("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user")).all()  # migration-gate: data-only
     if not role_rows:
-        return
+        raise RuntimeError("0419_definition_workspace_scope could not determine migration role privileges: no pg_roles row found for current_user")
     current_role = str(role_rows[0][0])
     if bool(role_rows[0][1]):
         return
@@ -236,16 +247,30 @@ def _assert_migration_privileges(bind: sa.Connection) -> None:
             sa.text("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = to_regclass(:tbl)"),
             {"tbl": f"public.{table}"},
         ).all()  # migration-gate: data-only
-        owner = str(owner_rows[0][0]) if owner_rows and owner_rows[0][0] is not None else "<missing>"
+        if not owner_rows:
+            unowned.append(f"public.{table} (table missing)")
+            continue
+        owner_raw = owner_rows[0][0]
+        owner = str(owner_raw) if owner_raw is not None else "<unknown>"
         if owner != current_role:
             unowned.append(f"public.{table} (owner {owner})")
     if unowned:
         raise RuntimeError(
-            "0417_definition_workspace_scope requires the migration connection to be a superuser: "
+            "0419_definition_workspace_scope requires the migration connection to be a superuser: "
             f"role {current_role!r} does not own {', '.join(unowned)}. "
             "Helm migrations transfer table ownership to farna_control_migrate, so DATABASE_ADMIN_URL must connect as a superuser "
             "(CREATEROLE + CREATEDB alone is insufficient; see deploy/helm/farna-control/README.md)."
         )
+    privilege_rows = bind.execute(sa.text("SELECT has_table_privilege(current_user, 'public.organisations', 'SELECT'), has_table_privilege(current_user, 'public.teams', 'REFERENCES')")).all()  # migration-gate: data-only
+    if not privilege_rows:
+        raise RuntimeError("0419_definition_workspace_scope could not determine migration role privileges: has_table_privilege returned no row for current_user")
+    missing_privileges: list[str] = []
+    if not bool(privilege_rows[0][0]):
+        missing_privileges.append("SELECT on public.organisations")
+    if not bool(privilege_rows[0][1]):
+        missing_privileges.append("REFERENCES on public.teams")
+    if missing_privileges:
+        raise RuntimeError(f"0419_definition_workspace_scope requires the migration connection to hold {' and '.join(missing_privileges)} (missing for role {current_role!r}). Grant those privileges to the migration role or connect as a PostgreSQL superuser.")
 
 
 def _set_force_rls(force: bool) -> None:
@@ -269,6 +294,7 @@ def upgrade() -> None:
         _add_visibility_columns()
         _add_workspace_columns(bind)
         _verify(bind, before)
+        _add_workspace_checks()
     except BaseException:
         failed = True
         raise
