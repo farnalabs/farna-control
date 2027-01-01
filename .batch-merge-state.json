@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "91513d4429d27ac46864c8b6d1a42d017b358d30",
-  "batch_head_sha": "71d408b082817fbab3e52670bbc2a93ef3ba68fa",
+  "batch_head_sha": "508719a80546a117c7434c9fd9020a183a8a9c42",
   "batch_id": "1798767815-7f70a21b",
   "branch": "batch/1798767815-7f70a21b",
   "checkpointed_at": "2027-01-01T01:43:49Z",
@@ -220,7 +220,38 @@
       "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: core/guardrails/tool_event_ingest.py"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:lock_inventory",
+      "group_total": 1,
+      "partial": false,
+      "sha": "508719a80546a117c7434c9fd9020a183a8a9c42"
+    }
+  ],
+  "repair_commit": "508719a80546a117c7434c9fd9020a183a8a9c42",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "lock_inventory"
+        ],
+        "key": "preflight:lock_inventory",
+        "kind": "preflight",
+        "paths": [
+          "core/guardrails/tool_event_ingest.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:lock_inventory"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2027-01-01T01:48:38Z",
+  "updated_at": "2027-01-01T01:52:41Z",
   "version": 1
 }
