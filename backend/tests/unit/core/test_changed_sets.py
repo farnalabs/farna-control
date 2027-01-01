@@ -395,6 +395,14 @@ def test_record_changed_set_evidence_can_scope_by_node_id() -> None:
         assert row.key.endswith("_node_node-7")
 
 
+def test_record_changed_set_evidence_without_scope_uses_unscoped_keys() -> None:
+    session = _RecordingSession()
+    resolved = resolve_changed_set(observed=ChangedSet.observed(["a.py"]))
+    rows = record_changed_set_evidence(session, organisation_id=uuid4(), run_id=uuid4(), resolved=resolved)
+    assert rows
+    assert {row.key for row in rows} == set(changed_set_evidence_values(resolved))
+
+
 def test_derived_producer_is_authorised_for_changed_set_keys() -> None:
     assert_write_authorisation("derived", "changed_set_evaluated")
 
