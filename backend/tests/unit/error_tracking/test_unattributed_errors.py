@@ -1091,10 +1091,12 @@ class TestBoundedCapacity:
                 failure_event="test.failure",
                 outer_failure_event="test.outer",
                 capacity_event="test.capacity",
-                route="/api/v1/auth/login",
-                status_code=500,
-                error_class="RuntimeError",
-                message="login failed",
+                payload=logging_mod.UnattributedErrorPayload(
+                    route="/api/v1/auth/login",
+                    status_code=500,
+                    error_class="RuntimeError",
+                    message="login failed",
+                ),
             )
 
         assert record.await_count == 1
@@ -1123,10 +1125,12 @@ class TestBoundedCapacity:
                 failure_event="test.failure",
                 outer_failure_event="test.outer",
                 capacity_event="test.capacity",
-                route=f"/storm/{chr(97 + index // 26)}{chr(97 + index % 26)}",
-                status_code=500,
-                error_class="RuntimeError",
-                message="storm",
+                payload=logging_mod.UnattributedErrorPayload(
+                    route=f"/storm/{chr(97 + index // 26)}{chr(97 + index % 26)}",
+                    status_code=500,
+                    error_class="RuntimeError",
+                    message="storm",
+                ),
             )
         async with sqlite_db.factory() as session, session.begin():
             aggregate_count = await session.scalar(select(func.count(UnattributedErrorAggregate.id)))

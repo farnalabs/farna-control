@@ -1373,10 +1373,12 @@ async def test_unattributed_failed_write_is_not_marked_suppressed(
             failure_event="test.failure",
             outer_failure_event="test.outer",
             capacity_event="test.capacity",
-            route="/api/v1/auth/login",
-            status_code=500,
-            error_class="RuntimeError",
-            message="login failed",
+            payload=logging_mod.UnattributedErrorPayload(
+                route="/api/v1/auth/login",
+                status_code=500,
+                error_class="RuntimeError",
+                message="login failed",
+            ),
         )
     assert factory.call_count == 2
     assert outcomes == ["discarded", "discarded"]
@@ -1401,10 +1403,12 @@ async def test_unattributed_fallback_guard_logs_once_and_skips_database(monkeypa
                 failure_event="test.failure",
                 outer_failure_event="test.outer",
                 capacity_event="test.capacity",
-                route=f"/api/v1/auth/step{index}",
-                status_code=500,
-                error_class="RuntimeError",
-                message="login failed",
+                payload=logging_mod.UnattributedErrorPayload(
+                    route=f"/api/v1/auth/step{index}",
+                    status_code=500,
+                    error_class="RuntimeError",
+                    message="login failed",
+                ),
             )
     factory.assert_not_called()
     assert outcomes == ["discarded", "discarded"]

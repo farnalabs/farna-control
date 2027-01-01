@@ -15,6 +15,7 @@ from starlette.responses import Response
 from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.core.logging_config import (
     RequestContext,
+    UnattributedErrorPayload,
     correlation_id_var,
     discard_request_unattributed,
     flush_request_unattributed,
@@ -159,17 +160,19 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
                 failure_event="middleware.unattributed_persist_failed",
                 outer_failure_event="middleware.error_ingest_failed",
                 capacity_event="middleware.unattributed_capacity_exhausted",
-                route=route,
-                status_code=500,
-                error_class=error_class,
-                message=sanitize_error_text(f"Unhandled exception: {method} {route}"),
-                method=method,
-                stacktrace=stacktrace,
-                context_json=context_json,
-                level="error",
-                source="backend",
-                environment=environment,
-                version=version,
+                payload=UnattributedErrorPayload(
+                    route=route,
+                    status_code=500,
+                    error_class=error_class,
+                    message=sanitize_error_text(f"Unhandled exception: {method} {route}"),
+                    method=method,
+                    stacktrace=stacktrace,
+                    context_json=context_json,
+                    level="error",
+                    source="backend",
+                    environment=environment,
+                    version=version,
+                ),
             )
             return
 

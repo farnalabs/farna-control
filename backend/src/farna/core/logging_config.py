@@ -78,6 +78,21 @@ class RequestContext:
 request_context_var: ContextVar[RequestContext | None] = ContextVar("request_context", default=None)
 
 
+@dataclass(slots=True)
+class UnattributedErrorPayload:
+    route: str
+    status_code: int
+    error_class: str
+    message: str
+    method: str | None = None
+    stacktrace: str | None = None
+    context_json: dict[str, Any] | None = None
+    level: str = "error"
+    source: str = "backend"
+    environment: str | None = None
+    version: str | None = None
+
+
 def _error_class_from_record(record: logging.LogRecord) -> str:
     exc_info = record.exc_info
     if exc_info and exc_info[0] is not None:
@@ -146,23 +161,13 @@ async def persist_unattributed_error(
     failure_event: str,
     outer_failure_event: str,
     capacity_event: str,
-    route: str,
-    status_code: int,
-    error_class: str,
-    message: str,
-    method: str | None = None,
-    stacktrace: str | None = None,
-    context_json: dict[str, Any] | None = None,
-    level: str = "error",
-    source: str = "backend",
-    environment: str | None = None,
-    version: str | None = None,
+    payload: UnattributedErrorPayload,
 ) -> bool:
     global _unattributed_system_role_warned
     from farna.api.dependencies import get_or_create_system_session_factory, system_engine_is_fallback
     from farna.db.crud.error_tracking import record_unattributed_error, unattributed_dedupe_key
 
-    dedupe_key = unattributed_dedupe_key(route, status_code, error_class)
+    dedupe_key = unattributed_dedupe_key(payload.route, payload.status_code, payload.error_class)
     if _unattributed_key_is_suppressed(dedupe_key):
         record_unattributed_outcome("suppressed", logger=logger, event=metric_event)
         return False
@@ -184,17 +189,17 @@ async def persist_unattributed_error(
         async with factory() as session, session.begin():
             aggregate = await record_unattributed_error(
                 session,
-                route=route,
-                status_code=status_code,
-                error_class=error_class,
-                message=message,
-                method=method,
-                stacktrace=stacktrace,
-                context_json=context_json,
-                level=level,
-                source=source,
-                environment=environment,
-                version=version,
+                route=payload.route,
+                status_code=payload.status_code,
+                error_class=payload.error_class,
+                message=payload.message,
+                method=payload.method,
+                stacktrace=payload.stacktrace,
+                context_json=payload.context_json,
+                level=payload.level,
+                source=payload.source,
+                environment=payload.environment,
+                version=payload.version,
             )
     except Exception as exc:
         record_unattributed_outcome("discarded", logger=logger, event=metric_event)
@@ -475,11 +480,10 @@ class ErrorTrackingLogHandler(logging.Handler):
         except Exception as exc:
             if org_id_var.get() is None:
                 record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
-                _log.error(
+                _log.exception(
                     "ErrorTrackingLogHandler.unattributed_persist_failed reason=%s: %s",
                     type(exc).__name__,
                     exc,
-                    exc_info=True,
                     extra={"error_tracking_skip": True},
                 )
             _log.exception("ErrorTrackingLogHandler.ingest_failed", extra={"error_tracking_skip": True})
@@ -506,17 +510,19 @@ class ErrorTrackingLogHandler(logging.Handler):
             failure_event="ErrorTrackingLogHandler.unattributed_persist_failed",
             outer_failure_event="ErrorTrackingLogHandler.ingest_failed",
             capacity_event="ErrorTrackingLogHandler.unattributed_capacity_exhausted",
-            route=route,
-            status_code=status_code,
-            error_class=error_class,
-            message=message,
-            method=method,
-            stacktrace=stacktrace,
-            context_json=context_json,
-            level=event_data["level"],
-            source="backend",
-            environment=event_data.get("environment"),
-            version=event_data.get("version"),
+            payload=UnattributedErrorPayload(
+                route=route,
+                status_code=status_code,
+                error_class=error_class,
+                message=message,
+                method=method,
+                stacktrace=stacktrace,
+                context_json=context_json,
+                level=event_data["level"],
+                source="backend",
+                environment=event_data.get("environment"),
+                version=event_data.get("version"),
+            ),
         )
 
 
