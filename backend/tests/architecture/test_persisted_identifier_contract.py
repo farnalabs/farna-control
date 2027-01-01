@@ -80,7 +80,8 @@ def test_builtin_trust_header_source_is_frozen() -> None:
     # (slugs "improve-codebase" / "bug-hunter"), FAR-2939; 13 adds the
     # Deliver a Ticket onboarding collection (slug
     # "onboarding-deliver-ticket"), FAR-3564; 14 adds the Find and Fix
-    # onboarding collection (FAR-3562).
-    assert len(headers) == 14
+    # onboarding collection (FAR-3562); 15 adds the starter-factory
+    # collection (FAR-3777).
+    assert len(headers) == 15
     for header in headers:
         assert header == {"source": _KEPT_TRUST_SOURCE, "verified": True}
