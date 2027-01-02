@@ -53,7 +53,7 @@ A breaking change is announced before it is made, and the old surface keeps work
 - `Sunset: <ISO-date>` names the date after which the path stops serving; and
 - `Link: <migration-url>; rel="deprecation"` links to the migration guide.
 
-The mechanism is `DeprecationHeaderMiddleware` (`backend/src/farna/api/middleware/deprecation_headers.py`). A path is registered as deprecated by calling `DeprecationHeaderMiddleware.deprecate(path, sunset=..., migration_url=...)` at startup in `backend/src/farna/api/main.py`. The live example is `/api/v1/system-admin/config`, deprecated with `Sunset: 2027-01-01` and the migration guide `/docs/operations/migrations/v1-config-to-admin`.
+The mechanism is `DeprecationHeaderMiddleware` (`backend/src/farna/api/middleware/deprecation_headers.py`). A path is registered as deprecated by calling `DeprecationHeaderMiddleware.deprecate(path, sunset=..., migration_url=...)` at startup in `backend/src/farna/api/main.py`. No path is currently registered as deprecated.
 
 **Grace period.** For 30 days after the sunset date the path answers `410 Gone` (still carrying `Deprecation: true` and `Sunset`) instead of its old response, giving a consumer that missed the headers a final, explicit signal; after those 30 days the route is removed. A breaking security fix may use a shorter window than 90 days, at the maintainer's discretion.
 
