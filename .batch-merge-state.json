@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "5790b4452f21cf28597bdb8ea30bc580891eb43a",
-  "batch_head_sha": "5790b4452f21cf28597bdb8ea30bc580891eb43a",
+  "batch_head_sha": "bc05b99ccadbeb9680abc7aa04a031e3d0a880f4",
   "batch_id": "1798882289-522c21ef",
   "branch": "batch/1798882289-522c21ef",
-  "checkpointed_at": "2027-01-02T09:31:43Z",
+  "checkpointed_at": "2027-01-02T09:31:47Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2027-01-02T09:31:47Z",
+      "head_sha": "bc05b99ccadbeb9680abc7aa04a031e3d0a880f4",
+      "included_count": 1,
+      "pending_count": 4,
+      "pr_number": 5046
+    }
+  ],
   "created_at": "2027-01-02T09:31:29Z",
   "dispatched_at": null,
   "excluded": [
@@ -107,12 +115,7 @@
       "title": "feat(FAR-2043): eval cascade, derived confidence, estimated cost and error-aware aggregates"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 5,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3769-ratchet",
       "head_sha": "443e8298b0c011fd75f3d39b12467b16e9229d78",
@@ -126,7 +129,13 @@
       ],
       "number": 5046,
       "title": "feat(FAR-3769): add approved justified-addition path for read-credential ratchet"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 5,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "renovate/javascript-dependencies",
       "head_sha": "6cfac9cbff8e505f9bd9c82dca9d7448a720ee10",
@@ -176,6 +185,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-02T09:31:43Z",
+  "updated_at": "2027-01-02T09:31:47Z",
   "version": 1
 }
