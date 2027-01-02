@@ -31,7 +31,7 @@ overrides:
   # FAR-646: @redocly/openapi-core pins js-yaml 4.3.1 exactly (its adapter reads
   # the `types` export that js-yaml 5.x removed). Remove this scoped pin once
   # openapi-typescript upgrades to @redocly/openapi-core 2.x (js-yaml ^5.2.2).
-  "@redocly/openapi-core>js-yaml": "4.3.3"
+  "@redocly/openapi-core>js-yaml": "4.4.1"
   "postcss>nanoid": "^6.0.0"
   rollup: "5.2.1"
   "@tanstack/query-core": "5.109.0"
@@ -608,3 +608,4 @@ minimumReleaseAgeExclude:
   - '@tanstack/vue-query@5.109.0'
   - '@lucide/vue@1.97.0'
   - '@lucide/vue@1.98.0'
+  - 'js-yaml@4.4.1'

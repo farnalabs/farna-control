@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from farna.api.dependencies import get_db_session
 from farna.api.main import app
 from farna.api.middleware.auth_ordering import API_PATH_PREFIX, is_pre_auth_route
+from farna.api.middleware.deprecation_headers import DeprecationHeaderMiddleware
 from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal, create_access_token
@@ -121,6 +122,19 @@ def test_unauthenticated_valid_input_is_refused_with_401(route: str) -> None:
     response = TestClient(app).get(f"{route}?page=1&page_size=20")
 
     assert response.status_code == 401, response.text
+
+
+def test_unauthenticated_past_sunset_deprecated_route_is_refused_with_401() -> None:
+    """A past-sunset deprecation must not answer 410 before authentication."""
+    previous = dict(DeprecationHeaderMiddleware._registry)
+    DeprecationHeaderMiddleware.deprecate("/api/v1/pipelines", sunset="2020-01-01")
+    try:
+        response = TestClient(app).get("/api/v1/pipelines")
+    finally:
+        DeprecationHeaderMiddleware._registry = previous
+
+    assert response.status_code == 401, response.text
+    assert response.json()["type"] == _problem_type(ProblemType.UNAUTHORIZED)
 
 
 def test_unauthenticated_undecodable_bearer_is_refused_with_401() -> None:

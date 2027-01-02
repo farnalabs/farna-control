@@ -1962,3 +1962,232 @@ def test_build_report_exposes_new_checks_in_json(tmp_path, capsys):
     ratchet = next(entry for entry in output["checks"] if entry["name"] == "ratchet-baselines")
     assert ratchet["status"] == "deferred"
     assert ratchet.get("reason")
+
+
+def _pr_base_checker():
+    checker = mod._load_script(_REAL_REPO, mod.PR_BASE_CHECKER, "pr_ready_pr_base_guard")
+    assert checker is not None
+    return checker
+
+
+def test_pr_base_main_is_allowed_without_loading_the_checker(tmp_path, monkeypatch):
+    def fail_loader(*_args, **_kwargs):
+        raise AssertionError("the main base must not query GitHub")
+
+    monkeypatch.setattr(mod, "_load_script", fail_loader)
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "main", None, None, report)
+
+    assert not report.blockers
+    assert _check_status(report, mod.CHECK_PR_BASE) == "pass"
+
+
+def test_pr_base_stacked_on_an_open_pr_head_is_allowed(tmp_path, monkeypatch):
+    checker = _pr_base_checker()
+    seen: dict[str, str] = {}
+
+    def fake_list(repo: str, base: str) -> list:
+        seen["repo"] = repo
+        seen["base"] = base
+        return [checker.OpenPullRequest(number=5000, head_ref=base, base_ref="main")]
+
+    monkeypatch.setattr(checker, "list_open_pull_requests", fake_list)
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "deliver/far-2-base", None, "farnalabs/farna-control", report)
+
+    assert not report.blockers
+    assert seen == {"repo": "farnalabs/farna-control", "base": "deliver/far-2-base"}
+    assert _check_status(report, mod.CHECK_PR_BASE) == "pass"
+    detail = next(entry["detail"] for entry in report.checks if entry["name"] == mod.CHECK_PR_BASE)
+    assert "#5000" in detail
+
+
+def test_pr_base_synthetic_branch_is_a_blocker(tmp_path, monkeypatch):
+    checker = _pr_base_checker()
+    monkeypatch.setattr(checker, "list_open_pull_requests", lambda repo, base: [])
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "dist/far-3529-base", "deliver/far-2-child", "farnalabs/farna-control", report)
+
+    assert report.blockers
+    assert _checks(report) == [mod.CHECK_PR_BASE]
+    assert _check_status(report, mod.CHECK_PR_BASE) == "blocker"
+    message = str(report.blockers[0]["message"])
+    assert "dist/far-3529-base" in message
+    assert "main" in message
+    assert "stack" in message
+    assert "<number>" not in message
+
+
+def test_pr_base_lookup_failure_is_a_blocker(tmp_path, monkeypatch):
+    checker = _pr_base_checker()
+
+    def broken(repo: str, base: str) -> list:
+        raise checker.PrBaseGuardError("`gh pr list` failed (exit 1): HTTP 403")
+
+    monkeypatch.setattr(checker, "list_open_pull_requests", broken)
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "dist/far-3529-base", "", "farnalabs/farna-control", report)
+
+    assert report.blockers
+    assert _check_status(report, mod.CHECK_PR_BASE) == "blocker"
+    message = str(report.blockers[0]["message"])
+    assert "HTTP 403" in message
+    assert "could not verify" in message
+
+
+def test_pr_base_equal_to_head_is_a_blocker(tmp_path, monkeypatch):
+    checker = _pr_base_checker()
+    monkeypatch.setattr(checker, "list_open_pull_requests", lambda repo, base: [checker.OpenPullRequest(number=11, head_ref=base)])
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "feat/same-branch", "feat/same-branch", "farnalabs/farna-control", report)
+
+    assert report.blockers
+    assert "own head branch" in str(report.blockers[0]["message"])
+
+
+def test_pr_base_non_main_without_a_resolvable_repository_is_a_blocker(tmp_path, monkeypatch):
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "dist/far-3529-base", "", None, report)
+
+    assert report.blockers
+    assert "--pr-repository" in str(report.blockers[0]["message"])
+
+
+def test_pr_base_invalid_repository_is_a_blocker(tmp_path):
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "dist/far-3529-base", "", "not a repo", report)
+
+    assert report.blockers
+    assert "invalid --pr-repository" in str(report.blockers[0]["message"])
+
+
+def test_pr_base_invalid_branch_is_a_blocker(tmp_path):
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "--evil", None, None, report)
+
+    assert report.blockers
+    assert "not a safe git revision" in str(report.blockers[0]["message"])
+
+
+def test_pr_base_missing_checker_script_is_a_blocker(tmp_path, monkeypatch):
+    monkeypatch.setattr(mod, "_load_script", lambda *_args: None)
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "dist/far-3529-base", "", "farnalabs/farna-control", report)
+
+    assert report.blockers
+    assert mod.PR_BASE_CHECKER in str(report.blockers[0]["message"])
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://github.com/farnalabs/farna-control.git",
+        "https://github.com/farnalabs/farna-control",
+        "git@github.com:farnalabs/farna-control.git",
+        "ssh://git@github.com/farnalabs/farna-control.git",
+    ],
+)
+def test_pr_base_repository_resolves_from_origin_remote(tmp_path, monkeypatch, remote):
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "origin", remote)
+
+    assert mod._resolve_github_repository(tmp_path, None) == "farnalabs/farna-control"
+
+
+def test_pr_base_repository_lookup_uses_the_origin_remote_for_the_open_pr_query(tmp_path, monkeypatch):
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "origin", "https://github.com/farnalabs/farna-control.git")
+    checker = _pr_base_checker()
+    seen: list[str] = []
+
+    def fake_list(repo: str, base: str) -> list:
+        seen.append(repo)
+        return []
+
+    monkeypatch.setattr(checker, "list_open_pull_requests", fake_list)
+    report = _report(tmp_path)
+
+    mod.check_pr_base_branch(tmp_path, "dist/far-3529-base", "", None, report)
+
+    assert seen == ["farnalabs/farna-control"]
+    assert report.blockers
+
+
+def test_cli_pr_base_defaults_to_main_and_passes_without_network(tmp_path, monkeypatch, capsys):
+    _init_repo(tmp_path)
+
+    def fail_loader(*_args, **_kwargs):
+        raise AssertionError("the main base must not load the checker")
+
+    monkeypatch.setattr(mod, "_load_script", fail_loader)
+
+    code = mod.main(["--repo", str(tmp_path), "--base", "HEAD", "--json"])
+    output = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    assert any(entry["name"] == mod.CHECK_PR_BASE and entry["status"] == "pass" for entry in output["checks"])
+
+
+def test_cli_pr_base_synthetic_base_blocks_before_a_pr_is_opened(tmp_path, monkeypatch, capsys):
+    _init_repo(tmp_path)
+    _write(tmp_path, "docs/changed.md", "changed\n")
+    checker = _pr_base_checker()
+    monkeypatch.setattr(checker, "list_open_pull_requests", lambda repo, base: [])
+
+    code = mod.main(
+        [
+            "--repo",
+            str(tmp_path),
+            "--base",
+            "HEAD",
+            "--pr-base",
+            "dist/far-3529-base",
+            "--pr-repository",
+            "farnalabs/farna-control",
+            "--allow-dirty",
+            "--json",
+        ]
+    )
+    output = json.loads(capsys.readouterr().out)
+
+    assert code == 1
+    assert any(entry["check"] == mod.CHECK_PR_BASE for entry in output["blockers"])
+    assert any(entry["name"] == mod.CHECK_PR_BASE and entry["status"] == "blocker" for entry in output["checks"])
+
+
+def test_cli_pr_base_stacked_base_is_ready(tmp_path, monkeypatch, capsys):
+    _init_repo(tmp_path)
+    _write(tmp_path, "docs/changed.md", "changed\n")
+    checker = _pr_base_checker()
+    monkeypatch.setattr(checker, "list_open_pull_requests", lambda repo, base: [checker.OpenPullRequest(number=5000, head_ref=base, base_ref="main")])
+
+    code = mod.main(
+        [
+            "--repo",
+            str(tmp_path),
+            "--base",
+            "HEAD",
+            "--pr-base",
+            "deliver/far-2-base",
+            "--pr-repository",
+            "farnalabs/farna-control",
+            "--allow-dirty",
+            "--json",
+        ]
+    )
+    output = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    assert any(entry["name"] == mod.CHECK_PR_BASE and entry["status"] == "pass" for entry in output["checks"])

@@ -97,8 +97,18 @@ class DeprecationHeaderMiddleware(BaseHTTPMiddleware):
 
         return await call_next(request)
 
-    def _matching_rule(self, path: str) -> _DeprecationRule | None:
-        for prefix, rule in self._registry.items():
+    @classmethod
+    def would_return_gone(cls, path: str) -> bool:
+        """Whether a request to *path* would receive a past-sunset 410 Gone."""
+        rule = cls._matching_rule(path)
+        if rule is None:
+            return False
+        sunset = rule.get("sunset")
+        return bool(sunset and cls._is_past_sunset(sunset))
+
+    @classmethod
+    def _matching_rule(cls, path: str) -> _DeprecationRule | None:
+        for prefix, rule in cls._registry.items():
             if path.startswith(prefix):
                 return rule
         return None

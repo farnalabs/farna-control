@@ -1022,6 +1022,46 @@ every read-only tool is gated by the single coarse `resource.read_only` key,
 not the fine-grained REST read keys (`pipeline.list`, `pipeline.graph.read`,
 ...), so MCP reads are all-or-nothing per grant-set; REST enforces the fine keys.
 
+**Read-credential allowlist and justified additions (FAR-2727 / FAR-3769).**
+Read routes should normally accept an `mk_` org API key; widening the route is
+the default fix. A read that is deliberately not `mk_`-capable must be declared
+in `backend/tests/unit/api/read_credential_jwt_only_allowlist.txt` as
+`<kind>\t<method>\t<path>\t<reason>[\t<owner>]`, and the file header freezes the
+four-way route counts (`read routes total = jwt_only + shared_secret +
+any_credential + public/exempt`, with `jwt_only` and `shared_secret` pinned to
+the parsed entries). The FAR-2699 ratchet guard
+(`scripts/run_check_ratchet_baseline.py`) treats an added route, or a kind
+change on an existing route, as a loosening against the base revision. A
+genuinely new human-only / non-`mk_` admin read has one narrow path: add a
+five-field `jwt_only` entry with a non-empty reason and named owner, update
+`jwt_only` and `read routes total` together so the frozen header stays
+consistent, and obtain the human-applied per-PR GitHub label
+`read-credential-addition-approved`. CI reads that label from the trusted
+`pull_request` event payload and binds the approval to that event's PR number
+(`pull_request.number`; a payload without a positive PR number fails closed,
+and only `pull_request`/`pull_request_target` events are approval-bearing). The
+merge train cannot see a single PR's label, so it accepts approval only
+through the `approved_read_credential_addition` caller input (default empty):
+a JSON array of `{"pr": <PR number>, "routes": ["<METHOD> <path>", ...]}`
+objects binding each explicitly approved `(method, path)` entry to its owning
+PR. The guard approves only those exact added entries; a branch-wide boolean
+or bare label is rejected as malformed, and a malformed event/marker fails
+closed. The approval is per-PR and outside the diff. Removing the label
+reverts to shrink-only and the same addition fails; a label on another PR does
+not approve this diff, and on the merge train one labelled PR cannot authorise
+another PR's added route because every approved route names its owning PR. A
+kind change on an existing route and a new `shared_secret` route outside
+`/scim/v2/` always fail, even with the label (the sanctioned SCIM
+shared-secret addition is unchanged). An approved addition is printed as an
+`ALLOWED ADDED jwt_only ... via PR approval label ... for PR #<number>; owner
+...` evidence line on the PR event path, or `... via
+RATCHET_READ_CREDENTIAL_ADDITION_APPROVED approval marker for PR #<number>;
+owner ...` on the merge-validation path. Precedent: FAR-3752 folded a new pre-auth
+error read into an already-listed route because no sanctioned addition path
+existed then; that was a workaround, not the fix — it hid a new read under an
+existing entry instead of declaring the route on its own with a reason, owner
+and human PR approval.
+
 
 ### Row-Level Security
 

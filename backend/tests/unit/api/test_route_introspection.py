@@ -468,6 +468,74 @@ def test_read_credential_allowlist_is_disjoint_from_read_exempt() -> None:
     assert not overlap, "Read routes that are both on the public READ_EXEMPT list and the read-credential allowlist:\n" + "\n".join(f"{m} {p}" for m, p in overlap)
 
 
+def test_load_read_credential_allowlist_accepts_a_five_field_owner_entry(tmp_path) -> None:
+    """FAR-3769: a justified ADDED jwt_only entry may carry a fifth owner field."""
+    path = tmp_path / "allowlist.txt"
+    path.write_text(
+        "# header\njwt_only\tGET\t/api/v1/error\thuman-only admin read\tsecurity-team\n",
+        encoding="utf-8",
+    )
+
+    declared = load_read_credential_allowlist(path)
+
+    assert declared == {("GET", "/api/v1/error"): (CREDENTIAL_JWT_ONLY, "human-only admin read")}
+
+
+def test_load_read_credential_allowlist_accepts_legacy_four_field_entry(tmp_path) -> None:
+    """Existing 4-field entries keep parsing with the owner absent."""
+    path = tmp_path / "allowlist.txt"
+    path.write_text("# header\njwt_only\tGET\t/api/v1/a\treason a\n", encoding="utf-8")
+
+    declared = load_read_credential_allowlist(path)
+
+    assert declared == {("GET", "/api/v1/a"): (CREDENTIAL_JWT_ONLY, "reason a")}
+
+
+@pytest.mark.parametrize(
+    ("line", "match"),
+    [
+        ("jwt_only\tGET\t/api/v1/error\treason\t\n", "non-empty owner"),
+        ("jwt_only\tGET\t/api/v1/error\treason\towner\textra\n", "expected 4 or 5 tab-separated fields"),
+        ("jwt_only\tGET\t/api/v1/error\n", "expected 4 or 5 tab-separated fields"),
+        ("bogus\tGET\t/api/v1/error\treason\n", "unknown credential kind"),
+        ("jwt_only\tGET\t/api/v1/error\t\n", "needs a reason"),
+        ("jwt_only\t\t/api/v1/error\treason\n", "non-empty method and path"),
+    ],
+)
+def test_load_read_credential_allowlist_rejects_malformed_lines(tmp_path, line, match) -> None:
+    path = tmp_path / "allowlist.txt"
+    path.write_text("# header\n" + line, encoding="utf-8")
+
+    with pytest.raises(AssertionError, match=match):
+        load_read_credential_allowlist(path)
+
+
+def test_load_read_credential_allowlist_rejects_a_duplicate_route(tmp_path) -> None:
+    path = tmp_path / "allowlist.txt"
+    path.write_text(
+        "# header\njwt_only\tGET\t/api/v1/error\tfirst reason\njwt_only\tGET\t/api/v1/error\tsecond reason\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AssertionError, match="duplicate allowlist entry"):
+        load_read_credential_allowlist(path)
+
+
+def test_read_credential_guidance_documents_the_justified_addition_path() -> None:
+    """The failure guidance states the 5-field/owner/label path and FAR-3752 precedent."""
+    guidance = read_credential_guidance()
+    normalized = " ".join(guidance.split())
+
+    assert "read-credential-addition-approved" in normalized
+    assert "genuinely new human-only / non-mk_ admin read" in normalized
+    assert "named owner" in normalized
+    assert "approved_read_credential_addition" in normalized
+    assert "A kind change on an existing route" in normalized
+    assert "shared_secret" in normalized
+    assert "FAR-3752" in normalized
+    assert "workaround" in normalized
+
+
 def _scratch_app(*, accepts_api_key: bool) -> FastAPI:
     """A minimal app with one scratch read route of the chosen credential kind."""
     from farna.api.dependencies import require_permission, require_permission_any_credential

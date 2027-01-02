@@ -9,10 +9,9 @@
       :subtitle="$t('views.AdminErrorsView.monitor_and_manage_errors_across_your_organisation')"
     />
 
-    <!-- Instance scope (FAR-1547): system admins can switch the dashboard to
-         the SYSTEM_ORG_ID sentinel partition (public frontend ingest errors).
-         Organisation-less backend errors live separately as unattributed
-         records. Hidden entirely for tenant users — they can never read it. -->
+    <!-- System admins can switch between the organisation view, instance-level
+         frontend errors, and retained errors that have no organisation. Hidden
+         entirely for tenant users — they can never read these partitions. -->
     <fieldset
       v-if="isSystemAdmin"
       class="m-0 mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-0 p-0"
@@ -31,17 +30,17 @@
         @update:model-value="onScopeChange"
       />
       <p
-        v-if="isInstanceScope"
+        v-if="isInstanceScope || isUnattributedScope"
         class="basis-full text-sm text-muted-foreground sm:basis-auto"
         aria-live="polite"
         data-testid="admin-errors-scope-hint"
       >
-        {{ $t('views.AdminErrorsView.scope_instance_hint') }}
+        {{ isUnattributedScope ? $t('views.AdminErrorsView.scope_unattributed_hint') : $t('views.AdminErrorsView.scope_instance_hint') }}
       </p>
     </fieldset>
 
     <Notice
-      v-if="!isInstanceScope && starvationItems.length > 0"
+      v-if="!isInstanceScope && !isUnattributedScope && starvationItems.length > 0"
       variant="warning"
       :icon="false"
       class="mb-4"
@@ -67,6 +66,18 @@
       </div>
     </Notice>
 
+    <BaseCard
+      v-if="isUnattributedScope"
+      variant="muted"
+      padding="sm"
+      class="mb-4 text-sm"
+      data-testid="admin-errors-unattributed-label"
+      aria-live="polite"
+    >
+      <p class="font-medium">{{ $t('views.AdminErrorsView.unattributed_heading') }}</p>
+      <p class="mt-1 text-muted-foreground">{{ $t('views.AdminErrorsView.unattributed_description') }}</p>
+    </BaseCard>
+
     <FilterBar
       :search="{ placeholder: $t('views.AdminErrorsView.search_error_messages') }"
       :search-value="filterSearch"
@@ -90,16 +101,29 @@
       <DataTable :columns="columns" :rows="[]" :loading="true" :loading-rows="5" :row-clickable="false" />
     </div>
 
+    <EmptyState
+      v-else-if="unattributedUnavailable"
+      :title="$t('views.AdminErrorsView.unattributed_unconfigured_title')"
+      :description="$t('views.AdminErrorsView.unattributed_unconfigured_description')"
+      data-testid="admin-errors-unattributed-unconfigured"
+    />
+
     <ErrorAlert v-else-if="error" :message="error" :on-retry="loadGroups" />
 
     <EmptyState
-      v-else-if="groups.length === 0"
+      v-else-if="isUnattributedScope && groups.length === 0"
+      :title="$t('views.AdminErrorsView.no_unattributed_error_groups_found')"
+      :description="$t('views.AdminErrorsView.no_unattributed_error_groups_description')"
+    />
+
+    <EmptyState
+      v-else-if="!isUnattributedScope && groups.length === 0"
       :title="isInstanceScope ? $t('views.AdminErrorsView.no_instance_error_groups_found') : $t('views.AdminErrorsView.no_error_groups_found')"
       :description="isInstanceScope ? $t('views.AdminErrorsView.no_instance_error_groups_description') : $t('views.AdminErrorsView.no_error_groups_description')"
     />
 
     <template v-else>
-      <div>
+      <div v-if="!isUnattributedScope">
         <DataTable
           :columns="columns"
           :rows="groups"
@@ -171,6 +195,42 @@
         </DataTable>
       </div>
 
+      <!-- Unattributed records: errors retained without any organisation, so
+           they are never shown inside an organisation's error list. -->
+      <div v-else>
+        <DataTable
+          :columns="unattributedColumns"
+          :rows="groups"
+          row-testid="admin-errors-unattributed-row"
+          @row-click="row => navigateToDetail(errorGroupRowId(row))"
+        >
+          <template #cell-status_code="{ value }">
+            <span class="font-mono">{{ value }}</span>
+          </template>
+          <template #cell-level="{ value }">
+            <Badge :variant="levelBadgeVariant(value as string)">{{ value }}</Badge>
+          </template>
+          <template #cell-last_seen="{ value }">
+            <span class="whitespace-nowrap text-muted-foreground">{{ formatErrorDate(value as string) }}</span>
+          </template>
+          <template #cell-first_seen="{ value }">
+            <span class="whitespace-nowrap text-muted-foreground">{{ formatErrorDate(value as string) }}</span>
+          </template>
+          <template #cell-route="{ row }">
+            <div class="flex flex-col gap-1">
+              <span class="font-mono text-xs break-all">{{ unattributedRoute(row) }}</span>
+              <span class="text-xs text-muted-foreground break-words">{{ unattributedSample(row) }}</span>
+            </div>
+          </template>
+          <template #cell-occurrence_count="{ value }">
+            <span class="font-mono">{{ value }}</span>
+          </template>
+          <template #cell-correlation_id="{ value }">
+            <span class="font-mono text-xs">{{ value || '—' }}</span>
+          </template>
+        </DataTable>
+      </div>
+
       <div class="flex items-center justify-between">
         <span class="text-sm text-muted-foreground" data-testid="admin-errors-group-count">
           {{ $t('views.AdminErrorsView.group_count', { count: total }, total) }}
@@ -213,10 +273,13 @@ import {
   fetchErrorGroups,
   fetchInstanceErrorGroups,
   fetchSchedulerStarvation,
+  isUnconfiguredSystemDatabaseError,
   type ErrorGroupSummary,
   type ErrorListResponse,
   type FetchErrorGroupsParams,
   type SchedulerStarvationResponse,
+  type UnattributedErrorEvent,
+  type UnattributedErrorListResponse,
 } from '../lib/api/errors'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { useDataFetch } from '../composables/useDataFetch'
@@ -234,6 +297,7 @@ import {
 import { formatApiError } from "../lib/api/formatError"
 import { DataTable, type Column } from '../components/ui/data-table'
 import Badge from '../components/ui/Badge.vue'
+import BaseCard from '../components/ui/BaseCard.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import Disclosure from '../components/ui/Disclosure.vue'
 import SegmentedControl, { type SegmentedOption } from '../components/ui/SegmentedControl.vue'
@@ -256,6 +320,20 @@ const columns = computed<Column[]>(() => [
   { key: 'support', label: t('views.AdminErrorsView.support_reference') },
 ])
 
+// Unattributed records are aggregated by the backend around route + status +
+// error class, so the table shows the group's read-only facts: route, numeric
+// HTTP status, first/last seen timestamps, correlation id, occurrence count
+// and the bounded message sample.
+const unattributedColumns = computed<Column[]>(() => [
+  { key: 'route', label: t('views.AdminErrorsView.route') },
+  { key: 'status_code', label: t('views.AdminErrorsView.http_status') },
+  { key: 'last_seen', label: t('views.AdminErrorsView.last_seen') },
+  { key: 'first_seen', label: t('views.AdminErrorsView.first_seen') },
+  { key: 'level', label: t('views.AdminErrorsView.level') },
+  { key: 'occurrence_count', label: t('views.AdminErrorsView.count'), numeric: true },
+  { key: 'correlation_id', label: t('views.AdminErrorsView.correlation_id') },
+])
+
 type FilterDefinition = { key: string; label: string; options: Array<{ value: string; label: string }> }
 
 function buildFilter(key: string, labelKey: string, options: Array<[string, string]>): FilterDefinition {
@@ -266,18 +344,48 @@ function buildFilter(key: string, labelKey: string, options: Array<[string, stri
   }
 }
 
+// The unattributed scope filters by numeric HTTP status code (the backend
+// rejects a non-integer status there with 422), so the status filter offers
+// status codes rather than group statuses in that scope.
+const unattributedStatusFilterOptions: Array<[string, string]> = [
+  ['400', 'views.AdminErrorsView.http_status_400'],
+  ['401', 'views.AdminErrorsView.http_status_401'],
+  ['403', 'views.AdminErrorsView.http_status_403'],
+  ['404', 'views.AdminErrorsView.http_status_404'],
+  ['500', 'views.AdminErrorsView.http_status_500'],
+  ['503', 'views.AdminErrorsView.http_status_503'],
+]
+
+// The instance scope reads the SYSTEM_ORG_ID sentinel partition and the
+// unattributed scope reads records the backend retains with no organisation at
+// all (pre-auth failures); both are system-admin only. The query param is the
+// single source of truth so the scope survives the trip to the detail view and
+// back; a forged ?scope= from a non-system-admin resolves to the tenant scope
+// here AND is refused 403 by the backend, so a tenant can never see these rows.
+const scope = computed<'organisation' | 'instance' | 'unattributed'>(() => {
+  if (isSystemAdmin.value && route.query.scope === 'instance') return 'instance'
+  if (isSystemAdmin.value && route.query.scope === 'unattributed') return 'unattributed'
+  return 'organisation'
+})
+const isInstanceScope = computed(() => scope.value === 'instance')
+const isUnattributedScope = computed(() => scope.value === 'unattributed')
+
 const filterDefs = computed<FilterDefinition[]>(() => [
   buildFilter('level', 'views.AdminErrorsView.level', [
     ['error', 'views.AdminErrorsView.level_error'],
     ['warning', 'views.AdminErrorsView.level_warning'],
     ['critical', 'views.AdminErrorsView.level_critical'],
   ]),
-  buildFilter('status', 'views.AdminErrorsView.status', [
-    ['new', 'views.AdminErrorsView.status_new'],
-    ['acknowledged', 'views.AdminErrorsView.status_acknowledged'],
-    ['resolved', 'views.AdminErrorsView.status_resolved'],
-    ['archived', 'views.AdminErrorsView.status_archived'],
-  ]),
+  buildFilter('status', isUnattributedScope.value ? 'views.AdminErrorsView.http_status' : 'views.AdminErrorsView.status',
+    isUnattributedScope.value
+      ? unattributedStatusFilterOptions
+      : [
+          ['new', 'views.AdminErrorsView.status_new'],
+          ['acknowledged', 'views.AdminErrorsView.status_acknowledged'],
+          ['resolved', 'views.AdminErrorsView.status_resolved'],
+          ['archived', 'views.AdminErrorsView.status_archived'],
+        ],
+  ),
   buildFilter('source', 'views.AdminErrorsView.source', [
     ['backend', 'views.AdminErrorsView.source_backend'],
     ['frontend', 'views.AdminErrorsView.source_frontend'],
@@ -286,31 +394,22 @@ const filterDefs = computed<FilterDefinition[]>(() => [
   ]),
 ])
 
-// FAR-1547: the instance scope reads the SYSTEM_ORG_ID sentinel partition
-// (system admin only). The query param is the single source of truth so the
-// scope survives the trip to the detail view and back; a forged ?scope=instance
-// from a non-system-admin resolves to the tenant scope here AND is refused 403
-// by the backend, so a tenant can never see (or be shown) instance rows.
-const scope = computed<'organisation' | 'instance'>(() =>
-  isSystemAdmin.value && route.query.scope === 'instance' ? 'instance' : 'organisation',
-)
-const isInstanceScope = computed(() => scope.value === 'instance')
-
-function setScope(next: 'organisation' | 'instance') {
+function setScope(next: 'organisation' | 'instance' | 'unattributed') {
   if (next === scope.value) return
   router.push({
     path: '/admin/errors',
-    query: next === 'instance' ? { scope: 'instance' } : {},
+    query: next === 'organisation' ? {} : { scope: next },
   })
 }
 
-const scopeOptions = computed<SegmentedOption<'organisation' | 'instance'>[]>(() => [
+const scopeOptions = computed<SegmentedOption<'organisation' | 'instance' | 'unattributed'>[]>(() => [
   { value: 'organisation', label: t('views.AdminErrorsView.scope_organisation'), testid: 'admin-errors-scope-organisation' },
   { value: 'instance', label: t('views.AdminErrorsView.scope_instance'), testid: 'admin-errors-scope-instance' },
+  { value: 'unattributed', label: t('views.AdminErrorsView.scope_unattributed'), testid: 'admin-errors-scope-unattributed' },
 ])
 
 function onScopeChange(value: string): void {
-  if (value === 'organisation' || value === 'instance') setScope(value)
+  if (value === 'organisation' || value === 'instance' || value === 'unattributed') setScope(value)
 }
 
 const limit = ref(20)
@@ -339,18 +438,32 @@ watch([filterLevel, filterStatus, filterSource], () => {
 // FAR-1547: organisation scope reads the tenant partition (existing helper);
 // instance scope reads the system-admin-only sentinel partition. Both share
 // the same filters, pagination and rendering.
-async function fetchGroups(): Promise<ErrorListResponse> {
+async function fetchGroups(): Promise<ErrorListResponse | UnattributedErrorListResponse> {
   const params = buildParams()
+  if (isUnattributedScope.value) return fetchInstanceErrorGroups({ ...params, scope: 'unattributed' })
   if (!isInstanceScope.value) return fetchErrorGroups(params)
-  return fetchInstanceErrorGroups(params)
+  return fetchInstanceErrorGroups({ ...params, scope: 'organisation' })
 }
 
-const { data: groupsData, loading, error, load: loadGroups } = useDataFetch<{ items: ErrorGroupSummary[]; total: number }>(
-  () => fetchGroups().then(
-    d => ({ data: d }),
-    e => ({ error: { detail: `${t('views.AdminErrorsView.failed_to_load_error_groups')} ${formatApiError(e)}` } }),
-  ),
-  { initialValue: { items: [] as ErrorGroupSummary[], total: 0 } },
+// A 503 from the unconfigured system database role is a normal install state,
+// not a failure to retry: surface it as an explained, actionable empty state
+// naming the missing configuration instead of the generic error alert.
+const unattributedUnavailable = ref(false)
+
+const { data: groupsData, loading, error, load: loadGroups } = useDataFetch<{ items: ErrorGroupSummary[] | UnattributedErrorEvent[]; total: number }>(
+  () => {
+    unattributedUnavailable.value = false
+    return fetchGroups().then(
+      d => ({ data: d }),
+      e => {
+        if (isUnattributedScope.value && isUnconfiguredSystemDatabaseError(e)) {
+          unattributedUnavailable.value = true
+        }
+        return { error: { detail: `${t('views.AdminErrorsView.failed_to_load_error_groups')} ${formatApiError(e)}` } }
+      },
+    )
+  },
+  { initialValue: { items: [], total: 0 } },
 )
 
 const groups = computed(() => groupsData.value?.items ?? [])
@@ -368,7 +481,7 @@ const { data: starvationData, load: loadStarvation } = useDataFetch<SchedulerSta
   // Instance scope reads the sentinel partition, which has no pipelines of its
   // own: the starvation query is tenant-scoped, so skip it rather than polling
   // the caller's org from the instance view.
-  () => (isInstanceScope.value
+  () => (isInstanceScope.value || isUnattributedScope.value
     ? Promise.resolve({ data: { items: [], total: 0, threshold_minutes: 10 } })
     : fetchSchedulerStarvation().then(
         d => ({ data: d }),
@@ -411,6 +524,9 @@ const copiedGroupId = ref('')
 watch(scope, () => {
   currentPage.value = 1
   offset.value = 0
+  // Group statuses and HTTP status codes share the `status` filter slot but
+  // mean different things, so a scope switch clears the status filter.
+  filterStatus.value = ''
   expandedMessageIds.value = new Set()
   copiedGroupId.value = ''
   void loadGroups()
@@ -484,11 +600,19 @@ function prevPage() {
   void loadGroups()
 }
 
+function unattributedRoute(row: Record<string, unknown>): string {
+  const method = row.method as string | null | undefined
+  const route = row.route as string
+  return method ? `${method} ${route}` : route
+}
+
+function unattributedSample(row: Record<string, unknown>): string {
+  return row.message as string
+}
+
 function navigateToDetail(id: string) {
-  if (isInstanceScope.value) {
-    // Carry the scope so the detail view reads (and renders read-only) the
-    // same sentinel partition the row came from.
-    router.push({ path: `/admin/errors/${id}`, query: { scope: 'instance' } })
+  if (isInstanceScope.value || isUnattributedScope.value) {
+    router.push({ path: `/admin/errors/${id}`, query: { scope: scope.value } })
     return
   }
   router.push(`/admin/errors/${id}`)
