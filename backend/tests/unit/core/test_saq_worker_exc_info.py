@@ -19,6 +19,7 @@ async def test_execute_run_job_kwargs_stamp_failure() -> None:
     job.update = AsyncMock(side_effect=RuntimeError("boom"))
     with (
         patch.object(sw, "_get_async_engine", return_value=MagicMock()),
+        patch("farna.core.deploy_drain_gate.defer_sandbox_run_by_deploy_drain", new=AsyncMock(return_value=False)),
         patch.object(pe, "claim_run_async", new=AsyncMock(return_value="tok")),
         patch.object(pe, "load_and_setup", new=AsyncMock(side_effect=RuntimeError("boom"))),
         patch.object(pe, "fail_run_terminal", new=AsyncMock()),

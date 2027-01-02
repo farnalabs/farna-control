@@ -299,6 +299,7 @@ async def _run_execute_run(job: Any) -> Any:
 
     with (
         patch.object(sw, "_get_async_engine", return_value=MagicMock()),
+        patch("farna.core.deploy_drain_gate.defer_sandbox_run_by_deploy_drain", new_callable=AsyncMock, return_value=False),
         patch("farna.core.pipeline_execution.claim_run_async", new_callable=AsyncMock, return_value="tok-claim"),
         patch("farna.core.pipeline_execution.load_and_setup", new_callable=AsyncMock) as load,
         patch("farna.core.pipeline_execution.mark_complete", new_callable=AsyncMock),

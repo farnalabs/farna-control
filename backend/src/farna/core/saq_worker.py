@@ -606,6 +606,21 @@ async def execute_run(ctx: dict[str, Any], *, run_id: str, org_id: str, claim_to
     oid = uuid.UUID(org_id)
     job = ctx.get("job")
 
+    # FAR-3841: claim-time deploy-drain gate. The drain used to stop only
+    # ADMISSION; a sandbox-graph run already queued (or re-enqueued) could
+    # still be claimed and START during the active drain, racing the deploy
+    # workflow's active-run wait gate. While the drain is active this parks a
+    # pending sandbox run (admission_deferred_at stamped, dispatch fields
+    # cleared) instead of claiming it; the existing drain-release mechanics
+    # (dispatch_run hold + dispatcher_reconcile + the FAR-3149 nudge) re-drive
+    # it once the drain clears. Already-running runs finish untouched and the
+    # FAR-1627 shutdown handback is unchanged. DB read errors PROPAGATE.
+    from farna.core.deploy_drain_gate import defer_sandbox_run_by_deploy_drain
+
+    if await defer_sandbox_run_by_deploy_drain(aeng, run_id=run_id, org_id=org_id):
+        _log.warning("SAQ execute_run: run %s deferred by the active deploy drain (not claimed)", rid)
+        return {"status": "deferred_deploy_drain"}
+
     # FAR-893: phase tracker shared between the claim path, the executor, and
     # the zombie watchdog.  The watchdog reads it when the grace period fires
     # to report WHERE the executor is stuck.
