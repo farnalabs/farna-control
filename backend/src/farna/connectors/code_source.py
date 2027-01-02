@@ -757,33 +757,44 @@ class CodeSourceAdapter:
             case _:
                 return await self._write("create_pull_request", "pull", {**filters, "title": title, "source_branch": safe_source, "target_branch": safe_target, "description": description})
 
+    async def _post_github_review(self, filters: dict[str, Any], safe_number: str, decision_key: str, body: str) -> dict[str, Any]:
+        events = {"approve": "APPROVE", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
+        event = events.get(decision_key)
+        if event is None:
+            raise CodeSourceValidationError("github review decision must be one of approve, request_changes, comment")
+        return await self._write("post_pull_request_review", "pr_review", {**filters, "pull_number": safe_number, "event": event, "body": body})
+
+    async def _post_gitlab_review(self, filters: dict[str, Any], safe_number: str, decision_key: str, body: str) -> dict[str, Any]:
+        if decision_key == "comment":
+            return await self._write("post_pull_request_review", "mr_comment", {**filters, "iid": safe_number, "body": body})
+        if decision_key not in {"approve", "request_changes"}:
+            raise CodeSourceValidationError("gitlab review decision must be one of approve, request_changes, comment")
+        return await self._write("post_pull_request_review", "mr_review", {**filters, "iid": safe_number, "decision": decision_key, "body": body})
+
+    async def _post_gitea_review(self, filters: dict[str, Any], safe_number: str, decision_key: str, body: str) -> dict[str, Any]:
+        events = {"approve": "APPROVED", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
+        event = events.get(decision_key)
+        if event is None:
+            raise CodeSourceValidationError(f"{self.provider.value} review decision must be one of approve, request_changes, comment")
+        return await self._write("post_pull_request_review", "review", {**filters, "pull_number": safe_number, "index": safe_number, "event": event, "body": body})
+
     async def post_pull_request_review(self, number: str, decision: str, *, body: str = "", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         safe_number = _validated_number(number)
         decision_key = decision.strip().lower() if isinstance(decision, str) else ""
         filters = self._repository_filters(repository, owner)
-        if self.provider is CodeSourceProvider.GITHUB:
-            events = {"approve": "APPROVE", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
-            event = events.get(decision_key)
-            if event is None:
-                raise CodeSourceValidationError("github review decision must be one of approve, request_changes, comment")
-            return await self._write("post_pull_request_review", "pr_review", {**filters, "pull_number": safe_number, "event": event, "body": body})
-        if self.provider is CodeSourceProvider.GITLAB:
-            if decision_key == "comment":
-                return await self._write("post_pull_request_review", "mr_comment", {**filters, "iid": safe_number, "body": body})
-            if decision_key not in {"approve", "request_changes"}:
-                raise CodeSourceValidationError("gitlab review decision must be one of approve, request_changes, comment")
-            return await self._write("post_pull_request_review", "mr_review", {**filters, "iid": safe_number, "decision": decision_key, "body": body})
-        if self.provider is CodeSourceProvider.GITEA or self.provider is CodeSourceProvider.FORGEJO:
-            events = {"approve": "APPROVED", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
-            event = events.get(decision_key)
-            if event is None:
-                raise CodeSourceValidationError(f"{self.provider.value} review decision must be one of approve, request_changes, comment")
-            return await self._write("post_pull_request_review", "review", {**filters, "pull_number": safe_number, "index": safe_number, "event": event, "body": body})
-        if self.provider is CodeSourceProvider.BITBUCKET:
-            if decision_key not in {"approve", "request_changes", "comment"}:
-                raise CodeSourceValidationError("bitbucket review decision must be one of approve, request_changes, comment")
-            return await self._write("post_pull_request_review", "pull_review", {**filters, "pull_number": safe_number, "decision": decision_key, "body": body})
-        raise UnsupportedCodeSourceCapabilityError(self.provider, CodeSourceCapability.POST_PULL_REQUEST_REVIEW)
+        match self.provider:
+            case CodeSourceProvider.GITHUB:
+                return await self._post_github_review(filters, safe_number, decision_key, body)
+            case CodeSourceProvider.GITLAB:
+                return await self._post_gitlab_review(filters, safe_number, decision_key, body)
+            case CodeSourceProvider.GITEA | CodeSourceProvider.FORGEJO:
+                return await self._post_gitea_review(filters, safe_number, decision_key, body)
+            case CodeSourceProvider.BITBUCKET:
+                if decision_key not in {"approve", "request_changes", "comment"}:
+                    raise CodeSourceValidationError("bitbucket review decision must be one of approve, request_changes, comment")
+                return await self._write("post_pull_request_review", "pull_review", {**filters, "pull_number": safe_number, "decision": decision_key, "body": body})
+            case _:
+                raise UnsupportedCodeSourceCapabilityError(self.provider, CodeSourceCapability.POST_PULL_REQUEST_REVIEW)
 
     async def tracker_read(self, *, repository: str | None = None, owner: str | None = None, limit: int = 50, cursor: str | None = None) -> CodeSourceList:
         self._require("tracker_read")

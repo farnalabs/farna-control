@@ -332,46 +332,62 @@ class BitbucketConnector(ConnectorBase):
             next_cursor=_next_cursor(body),
         )
 
+    async def _post_review_comment(
+        self,
+        client: httpx.AsyncClient,
+        workspace: str,
+        repo: str,
+        number: str,
+        body: Any,
+    ) -> Any:
+        r = await client.post(
+            f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
+            json={"content": {"raw": body}},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def _write_review_decision(
+        self,
+        client: httpx.AsyncClient,
+        workspace: str,
+        repo: str,
+        number: str,
+        decision: Any,
+        payload: ConnectorPayload,
+    ) -> dict[str, Any]:
+        action = "approve" if decision == "approve" else "request-changes"
+        r = await client.post(f"/repositories/{workspace}/{repo}/pullrequests/{number}/{action}")
+        r.raise_for_status()
+        action_body = r.json()
+        review_result: dict[str, Any] = action_body if isinstance(action_body, dict) else {"result": action_body}
+        review_body = str(payload.data.get("body") or "")
+        if review_body.strip():
+            try:
+                parsed_comment = await self._post_review_comment(client, workspace, repo, number, review_body)
+                if not isinstance(parsed_comment, dict):
+                    raise ValueError("Bitbucket comment response is not an object")
+            except (httpx.HTTPError, ValueError) as exc:
+                posted_id = str(review_result.get("id") or "") or None
+                raise ConnectorPartialWriteError(
+                    f"Bitbucket review decision succeeded but the review body comment failed: {exc}",
+                    posted_id=posted_id,
+                ) from exc
+            comment: dict[str, Any] = parsed_comment
+            review_result["comment"] = comment
+            if comment.get("id") is not None:
+                review_result["id"] = comment["id"]
+        return review_result
+
     async def _write_pull_review(self, client: httpx.AsyncClient, payload: ConnectorPayload) -> dict[str, Any]:
         workspace = quote(validate_code_source_segment(payload.data["workspace"], "workspace"), safe="")
         repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
         number = validate_code_source_number(payload.data["pull_number"])
         decision = payload.data.get("decision")
         if decision in {"approve", "request_changes"}:
-            action = "approve" if decision == "approve" else "request-changes"
-            r = await client.post(f"/repositories/{workspace}/{repo}/pullrequests/{number}/{action}")
-            r.raise_for_status()
-            action_body = r.json()
-            review_result: dict[str, Any] = action_body if isinstance(action_body, dict) else {"result": action_body}
-            review_body = str(payload.data.get("body") or "")
-            if review_body.strip():
-                try:
-                    comment_r = await client.post(
-                        f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
-                        json={"content": {"raw": review_body}},
-                    )
-                    comment_r.raise_for_status()
-                    parsed_comment = comment_r.json()
-                    if not isinstance(parsed_comment, dict):
-                        raise ValueError("Bitbucket comment response is not an object")
-                except (httpx.HTTPError, ValueError) as exc:
-                    posted_id = str(review_result.get("id") or "") or None
-                    raise ConnectorPartialWriteError(
-                        f"Bitbucket review decision succeeded but the review body comment failed: {exc}",
-                        posted_id=posted_id,
-                    ) from exc
-                comment: dict[str, Any] = parsed_comment
-                review_result["comment"] = comment
-                if comment.get("id") is not None:
-                    review_result["id"] = comment["id"]
-            return review_result
+            return await self._write_review_decision(client, workspace, repo, number, decision, payload)
         if decision == "comment":
-            r = await client.post(
-                f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
-                json={"content": {"raw": payload.data.get("body", "")}},
-            )
-            r.raise_for_status()
-            comment_body = r.json()
+            comment_body = await self._post_review_comment(client, workspace, repo, number, payload.data.get("body", ""))
             return comment_body if isinstance(comment_body, dict) else {"result": comment_body}
         raise ValueError("Bitbucket review decision must be one of approve, request_changes, comment")
 
