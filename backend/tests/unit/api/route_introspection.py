@@ -70,6 +70,10 @@ CREDENTIAL_NONE = "none"
 READ_CREDENTIAL_ALLOWLIST_FILENAME = "read_credential_jwt_only_allowlist.txt"
 _READ_CREDENTIAL_ALLOWLIST_PATH = Path(__file__).with_name(READ_CREDENTIAL_ALLOWLIST_FILENAME)
 
+#: Per-PR human approval label for a justified ADDED ``jwt_only`` entry
+#: (FAR-3769); applied to the PR, never stored in the allowlist file.
+READ_CREDENTIAL_APPROVAL_LABEL = "read-credential-addition-approved"
+
 _READ_CREDENTIAL_GUIDANCE = f"""\
 Read routes should normally accept an `mk_` org API key so CI/CD and external agents
 can read the API with the credential they are configured with. Do ONE of:
@@ -79,16 +83,42 @@ can read the API with the credential they are configured with. Do ONE of:
      variant. This is the default fix.
   2. If the route is DELIBERATELY not mk_-capable (an audit-chain read, an
      evidence pack, API-key management, a team / HITL / admin surface, or
-     user-scoped identity such as `me/*`), add a justified entry to
-     `{READ_CREDENTIAL_ALLOWLIST_FILENAME}`.
+     user-scoped identity such as `me/*`) and is genuinely NEW, add a justified
+     entry to `{READ_CREDENTIAL_ALLOWLIST_FILENAME}`.
 
-`{READ_CREDENTIAL_ALLOWLIST_FILENAME}` is a SHRINK-ONLY RATCHET. It freezes the
-reads that are JWT-only today so an accidental one cannot appear unnoticed, and so a
-deliberate one is reviewed. Never add an entry to get a NEW read green — widening the
-route is the default. Removing entries is always welcome. (The FAR-2699
-shrink-only-baseline guard compares this file against the base revision: adding an
-entry for an existing route, or changing an entry's kind, fails CI. A new
-``shared_secret`` SCIM read under ``/scim/v2/`` is the sanctioned addition.)"""
+`{READ_CREDENTIAL_ALLOWLIST_FILENAME}` is a SHRINK-ONLY RATCHET: it freezes the
+reads that are JWT-only today so an accidental one cannot appear unnoticed, and so
+a deliberate one is reviewed. Removing entries is always welcome.
+
+Format per entry (tab-separated): `<kind>\\t<method>\\t<path>\\t<reason>[\\t<owner>]`.
+Legacy entries are 4 fields (owner absent). A justified addition to a genuinely
+new human-only / non-mk_ admin read is the two-step path:
+
+  a) ADD a 5-field `jwt_only` entry carrying a non-empty reason AND a named
+     owner, and update the frozen header counts consistently (`jwt_only` and
+     `read routes total` together — a stale or inconsistent header fails closed);
+  b) obtain the human-applied per-PR GitHub label
+     `{READ_CREDENTIAL_APPROVAL_LABEL}` on THIS PR. CI reads the approval from
+     the trusted pull_request event payload, bound to the event's PR number; the
+     merge train accepts it only via the `approved_read_credential_addition`
+     caller input (default empty), a JSON array of {{"pr", "routes"}} objects
+     binding each approved `<METHOD> <path>` route to its owning PR (never a
+     branch-wide boolean).
+
+The approval is per-PR and external to the diff: a diff cannot approve itself,
+and a label on a different PR does not approve this one. On the merge train one
+labelled PR cannot authorise another PR's added route, because each approved
+route names its owning PR. Removing the label reverts to shrink-only, so the
+same added entry fails again. A kind change on
+an existing route and a new `shared_secret` route outside `/scim/v2/` NEVER use
+this path and fail even with the label (the SCIM shared-secret route addition
+remains sanctioned separately).
+
+Precedent: FAR-3752 had to fold a new pre-auth error read into an already-listed
+route because no sanctioned addition path existed then. That was a workaround,
+not the fix: it hid a new read under an existing entry instead of declaring the
+route on its own with its own reason, owner and PR approval — and the allowlist
+then misdescribed which credential surface the new route actually added."""
 
 
 def get_all_apiroutes(app: object) -> list:
@@ -308,19 +338,27 @@ def load_read_credential_allowlist(path: Path | None = None) -> dict[tuple[str, 
 
     Format (tab-separated, ``#`` comments and blank lines ignored)::
 
-        <kind>\t<method>\t<path>\t<reason>
+        <kind>\t<method>\t<path>\t<reason>[\t<owner>]
 
-    ``kind`` is ``jwt_only`` or ``shared_secret``. Returns
-    ``{(method, path): (kind, reason)}``. A malformed line raises rather than
-    being skipped — a silently ignored entry would leave a route undeclared.
+    ``kind`` is ``jwt_only`` or ``shared_secret``; the fifth ``owner`` field is
+    optional only for legacy four-field entries (a five-field entry with an
+    empty owner is malformed). Returns ``{(method, path): (kind, reason)}`` —
+    the owner is validated here and consumed by the ratchet guard, not exposed
+    in this callers' return shape. Fewer than four or more than five fields, an
+    unknown kind, an empty reason, an empty method/path, a duplicate route or a
+    malformed five-field line raises rather than being skipped — a silently
+    ignored entry would leave a route undeclared.
 
     Same convention as ``tests/architecture/brand_consistency_baseline.txt``:
     a tracked baseline file with a documented header, one entry per line, frozen
     at the moment the ratchet landed. The FAR-2699 shrink-only-baseline guard
     (``scripts/run_check_ratchet_baseline.py``) compares it against the base
-    revision: an entry ADDED for an existing route fails CI, while a new
-    ``shared_secret`` SCIM read under ``/scim/v2/`` is sanctioned (SCIM is a
-    machine-only channel whose only credential is the shared secret).
+    revision: an entry ADDED for an existing route fails CI, unless it is a
+    justified five-field ``jwt_only`` addition approved for that PR and route
+    via the per-PR ``read-credential-addition-approved`` label or the
+    per-PR/per-route merge-train marker (FAR-3769), while a new
+    ``shared_secret`` SCIM read under ``/scim/v2/`` is sanctioned separately
+    (SCIM is a machine-only channel whose only credential is the shared secret).
     """
     source = path or _READ_CREDENTIAL_ALLOWLIST_PATH
     declared: dict[tuple[str, str], tuple[str, str]] = {}
@@ -328,10 +366,19 @@ def load_read_credential_allowlist(path: Path | None = None) -> dict[tuple[str, 
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        fields = raw.split("\t")
-        if len(fields) != 4:
-            raise AssertionError(f"{source.name}:{lineno}: expected 4 tab-separated fields, got {len(fields)}: {raw!r}")
-        kind, _method, _route_path, _reason = (field.strip() for field in fields)
+        fields = [field.strip() for field in raw.split("\t")]
+        if len(fields) not in (4, 5):
+            raise AssertionError(f"{source.name}:{lineno}: expected 4 or 5 tab-separated fields, got {len(fields)}: {raw!r}")
+        kind, _method, _route_path, _reason = fields[:4]
+        owner = fields[4] if len(fields) == 5 else ""
+        if len(fields) == 5 and not owner:
+            raise AssertionError(f"{source.name}:{lineno}: 5-field entry needs a non-empty owner: {raw!r}")
+        if kind not in {CREDENTIAL_JWT_ONLY, CREDENTIAL_SHARED_SECRET}:
+            raise AssertionError(f"{source.name}:{lineno}: unknown credential kind {kind!r}: {raw!r}")
+        if not _method or not _route_path:
+            raise AssertionError(f"{source.name}:{lineno}: entry needs a non-empty method and path: {raw!r}")
+        if not _reason:
+            raise AssertionError(f"{source.name}:{lineno}: entry needs a reason: {raw!r}")
         key = (_method, _route_path)
         if key in declared:
             raise AssertionError(f"{source.name}:{lineno}: duplicate allowlist entry for {key[0]} {key[1]}")
