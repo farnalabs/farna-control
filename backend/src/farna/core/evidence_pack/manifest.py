@@ -76,6 +76,7 @@ def build_manifest(
     audit_chain: dict[str, Any],
     truncation: Mapping[str, Any] | None = None,
     redaction: Mapping[str, Any] | None = None,
+    exclusion_manifest: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the manifest payload that gets signed.
 
@@ -95,6 +96,10 @@ def build_manifest(
     signing and that its chain was recomputed over the redacted events. It is
     added only when supplied, so an unredacted pack keeps its
     historical manifest shape byte-for-byte.
+
+    ``exclusion_manifest`` is the signed inventory of redacted and excluded
+    fields for a redacted-derived pack. It is added only when supplied, so
+    unredacted packs keep their historical manifest shape byte-for-byte.
     """
     manifest: dict[str, Any] = {
         "pack_version": EVIDENCE_PACK_VERSION,
@@ -112,4 +117,6 @@ def build_manifest(
         manifest["truncation"] = dict(truncation)
     if redaction is not None:
         manifest["redaction"] = dict(redaction)
+    if exclusion_manifest is not None:
+        manifest["exclusion_manifest"] = dict(exclusion_manifest)
     return manifest

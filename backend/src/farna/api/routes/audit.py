@@ -54,7 +54,9 @@ from farna.core.evidence_pack import (
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.redaction import (
+    PACK_EXCLUDED_FIELDS,
     PACK_REDACTION_CLASSES,
+    build_exclusion_manifest,
     build_redaction_descriptor,
     redact_event_payloads,
     redact_run_record,
@@ -86,6 +88,17 @@ _DESC_ACTOR_USER_ID = "Filter by actor user ID"
 _DESC_START_DATE = "Filter by start date (ISO 8601)"
 _DESC_END_DATE = "Filter by end date (ISO 8601)"
 _DESC_PRINCIPAL_KIND = "Filter by acting principal kind (human/service)"
+_AUDIT_EVIDENCE_ENTITLEMENT = "audit_evidence"
+_LIST_AUDIT_EVENTS_ENDPOINT = "audit.list_audit_events_endpoint"
+_VERIFY_CHAIN_ENDPOINT = "audit.verify_chain_endpoint"
+_ALIAS_USER_ID = "user_id"
+_ALIAS_ENTITY_TYPE = "entity_type"
+
+
+def _invalid_user_id_detail(actor_user_id: str) -> str:
+    return f"Invalid user_id format: {actor_user_id!r}. Must be a valid UUID."
+
+
 _PRINCIPAL_KIND_PATTERN = "^(human|service)$"
 
 
@@ -112,17 +125,17 @@ class EvidenceVerificationKeyResponse(BaseModel):
     key_id: str
 
 
-@router.get("", dependencies=[require_entitlement("audit_evidence")])
-@handle_db_errors("audit.list_audit_events_endpoint")
+@router.get("", dependencies=[require_entitlement(_AUDIT_EVIDENCE_ENTITLEMENT)])
+@handle_db_errors(_LIST_AUDIT_EVENTS_ENDPOINT)
 async def list_audit_events_endpoint(
     cursor: str | None = Query(None, max_length=256, description="Cursor: JSON {c:created_at, i:id}"),
     limit: int = Query(50, ge=1, le=200, description="Number of events per page"),
     event_type: str | None = Query(None, max_length=64, description="Filter by event type (action_type)"),
-    actor_user_id: str | None = Query(None, max_length=64, alias="user_id", description=_DESC_ACTOR_USER_ID),
+    actor_user_id: str | None = Query(None, max_length=64, alias=_ALIAS_USER_ID, description=_DESC_ACTOR_USER_ID),
     resource_type: str | None = Query(
         None,
         max_length=64,
-        alias="entity_type",
+        alias=_ALIAS_ENTITY_TYPE,
         description="Filter by resource type (entity_type)",
     ),
     from_date: datetime | None = Query(None, alias="from_date", description=_DESC_START_DATE),
@@ -143,7 +156,7 @@ async def list_audit_events_endpoint(
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Invalid user_id format: {actor_user_id!r}. Must be a valid UUID.",
+                detail=_invalid_user_id_detail(actor_user_id),
             ) from None
     try:
         async with session.begin():
@@ -161,13 +174,13 @@ async def list_audit_events_endpoint(
                 principal_kind=principal_kind,
             )
     except ProgrammingError:
-        _log.exception("audit.list_audit_events_endpoint")
+        _log.exception(_LIST_AUDIT_EVENTS_ENDPOINT)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE,
         ) from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "audit.list_audit_events_endpoint")
+        raise_session_contract_error(exc, _LIST_AUDIT_EVENTS_ENDPOINT)
         _log.exception("list_audit_events: database error")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -187,7 +200,7 @@ async def list_audit_events_endpoint(
 # FAR-1472 exemption (read-only POST): reads a batch of audit events by id and
 # writes nothing, so chaining an audit event per lookup would only add noise to
 # the append-only chain. Deliberately left in audit_coverage_baseline.txt.
-@router.post("/batch-detail", dependencies=[require_entitlement("audit_evidence")])
+@router.post("/batch-detail", dependencies=[require_entitlement(_AUDIT_EVIDENCE_ENTITLEMENT)])
 async def batch_detail_endpoint(
     req: BatchDetailRequest,
     session: AsyncSession = Depends(get_db_session),
@@ -227,7 +240,7 @@ async def batch_detail_endpoint(
 
 
 @router.get("/verify")
-@handle_db_errors("audit.verify_chain_endpoint")
+@handle_db_errors(_VERIFY_CHAIN_ENDPOINT)
 async def verify_chain_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_AUDIT_MANAGE),
@@ -251,13 +264,13 @@ async def verify_chain_endpoint(
             )
             result = {**result, "continuity": continuity}
     except ProgrammingError:
-        _log.exception("audit.verify_chain_endpoint")
+        _log.exception(_VERIFY_CHAIN_ENDPOINT)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE,
         ) from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "audit.verify_chain_endpoint")
+        raise_session_contract_error(exc, _VERIFY_CHAIN_ENDPOINT)
         _log.exception("verify_chain: database error")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -274,13 +287,13 @@ async def verify_chain_endpoint(
     return result
 
 
-@router.get("/export", dependencies=[require_entitlement("audit_evidence")])
+@router.get("/export", dependencies=[require_entitlement(_AUDIT_EVIDENCE_ENTITLEMENT)])
 async def export_chain_endpoint(
     page: int = Query(1, ge=1),
     page_size: int = Query(100, ge=1, le=1000),
     event_type: str | None = Query(None, max_length=64, description="Filter by event type"),
-    actor_user_id: str | None = Query(None, max_length=64, alias="user_id", description=_DESC_ACTOR_USER_ID),
-    resource_type: str | None = Query(None, max_length=64, alias="entity_type", description="Filter by resource type"),
+    actor_user_id: str | None = Query(None, max_length=64, alias=_ALIAS_USER_ID, description=_DESC_ACTOR_USER_ID),
+    resource_type: str | None = Query(None, max_length=64, alias=_ALIAS_ENTITY_TYPE, description="Filter by resource type"),
     from_date: datetime | None = Query(None, description=_DESC_START_DATE),
     to_date: datetime | None = Query(None, description=_DESC_END_DATE),
     principal_kind: str | None = Query(None, pattern=_PRINCIPAL_KIND_PATTERN, description=_DESC_PRINCIPAL_KIND),
@@ -296,7 +309,7 @@ async def export_chain_endpoint(
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Invalid user_id format: {actor_user_id!r}. Must be a valid UUID.",
+                detail=_invalid_user_id_detail(actor_user_id),
             ) from None
     try:
         async with session.begin():
@@ -373,12 +386,12 @@ async def _scan_body(
         yield chunk
 
 
-@router.get("/scan", dependencies=[require_entitlement("audit_evidence")])
+@router.get("/scan", dependencies=[require_entitlement(_AUDIT_EVIDENCE_ENTITLEMENT)])
 async def scan_chain_endpoint(
     format: str = Query("json", pattern="^(json|csv)$"),
     event_type: str | None = Query(None, max_length=64, description="Filter by event type"),
-    actor_user_id: str | None = Query(None, max_length=64, alias="user_id", description=_DESC_ACTOR_USER_ID),
-    resource_type: str | None = Query(None, max_length=64, alias="entity_type", description="Filter by resource type"),
+    actor_user_id: str | None = Query(None, max_length=64, alias=_ALIAS_USER_ID, description=_DESC_ACTOR_USER_ID),
+    resource_type: str | None = Query(None, max_length=64, alias=_ALIAS_ENTITY_TYPE, description="Filter by resource type"),
     from_date: datetime | None = Query(None, description=_DESC_START_DATE),
     to_date: datetime | None = Query(None, description=_DESC_END_DATE),
     principal_kind: str | None = Query(None, pattern=_PRINCIPAL_KIND_PATTERN, description=_DESC_PRINCIPAL_KIND),
@@ -403,7 +416,7 @@ async def scan_chain_endpoint(
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Invalid user_id format: {actor_user_id!r}. Must be a valid UUID.",
+                detail=_invalid_user_id_detail(actor_user_id),
             ) from None
     stream = stream_export_chain(
         factory=_audit_session_factory(settings),
@@ -580,7 +593,7 @@ async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UU
 # The pack is scoped to exactly one run's events. ``run_id`` is therefore
 # required: without it the route would export the whole org chain, which is the
 # multi-run estate the entitlement still gates.
-_EVIDENCE_PACK_REDACT_DESCRIPTION = "Redact the evidence redaction key vocabulary (sensitive_output and internal_metadata classes) plus actor_display_name, error_detail, delivered_pr_urls and exporter_identity, before signing; the pack still verifies offline and its manifest records the redaction."
+_EVIDENCE_PACK_REDACT_DESCRIPTION = "Redact the evidence key vocabulary (sensitive_output/internal_metadata) plus actor_display_name, error_detail, delivered_pr_urls and exporter_identity before signing; the pack is signed over redacted artefacts with a signed exclusion manifest."
 
 
 @router.get("/evidence-pack", response_model=EvidencePackResponse)
@@ -601,10 +614,13 @@ async def evidence_pack_endpoint(
 
     ``redact=true`` is an explicit opt-in: the event payloads and the
     run record are redacted BEFORE signing, the chain is recomputed over the
-    redacted events, and the signed manifest carries a ``redaction`` descriptor.
-    The pack still verifies VALID offline; it proves the integrity of the
-    redacted set, not linkage to the unredacted source. The default
-    (``redact=false``) is the complete pack, unchanged.
+    redacted events, and the signed manifest carries a ``redaction`` descriptor
+    plus a signed ``exclusion_manifest`` enumerating the redacted fields and the
+    run-record fields the exporter omits. The pack is therefore signed over
+    redacted-derived artefacts only and still verifies VALID offline; it proves
+    the integrity of the redacted set and its chain, not linkage to the
+    unredacted source. The default (``redact=false``) is the complete pack,
+    unchanged.
     """
     run_uuid = _parse_run_id(run_id)
     try:
@@ -619,6 +635,11 @@ async def evidence_pack_endpoint(
             events, redacted_event_count, event_fields = redact_event_payloads(raw_events, frozenset(PACK_REDACTION_CLASSES))
             redacted_fields = event_fields | record_fields | {"exporter_identity"}
             descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, redacted_event_count)
+            exclusion_manifest = build_exclusion_manifest(
+                redacted_fields=redacted_fields,
+                excluded_fields=set(PACK_EXCLUDED_FIELDS),
+                redacted_event_count=redacted_event_count,
+            )
             pack = build_evidence_pack(
                 organisation_id=str(principal.organisation_id),
                 events=events,
@@ -628,6 +649,7 @@ async def evidence_pack_endpoint(
                 truncated=truncation is not None,
                 truncation=truncation,
                 redaction=descriptor,
+                exclusion_manifest=exclusion_manifest,
                 scope="run",
             )
         else:

@@ -28,8 +28,10 @@ from farna.core.evidence_pack import (
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.redaction import (
+    PACK_EXCLUDED_FIELDS,
     PACK_REDACTION_CLASSES,
     PACK_STRUCTURAL_REDACTED_KEYS,
+    build_exclusion_manifest,
     build_redaction_descriptor,
     redact_event_payloads,
     redact_run_record,
@@ -119,6 +121,27 @@ class TestRedactEventPayloads:
         assert changed == 0
         assert not fields
 
+    def test_redacts_field_provenance_values_at_any_depth(self) -> None:
+        events = [
+            _event(
+                {
+                    "status": "ok",
+                    "field_provenance": [{"field": "config", "value": _SECRET}],
+                    "nested": {"field_provenance": [{"field": "run_classification.delivered_pr_urls", "value": [_PR_URL]}]},
+                }
+            )
+        ]
+        snapshot = copy.deepcopy(events)
+
+        redacted, changed, fields = redact_event_payloads(events, frozenset(PACK_REDACTION_CLASSES))
+
+        payload = redacted[0]["payload_json"]
+        assert payload["field_provenance"][0]["value"] == REDACTED_SENTINEL
+        assert payload["nested"]["field_provenance"][0]["value"] == REDACTED_SENTINEL
+        assert changed == 1
+        assert fields == {"config", "delivered_pr_urls"}
+        assert events == snapshot
+
     def test_redacts_a_list_payload(self) -> None:
         """A non-dict payload is walked, not skipped — a list must not fail open."""
         event = _event({}, event_id="evt-1")
@@ -175,6 +198,22 @@ class TestRedactRunRecord:
         redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
 
         assert record == snapshot
+
+
+def test_build_exclusion_manifest_enumerates_redacted_and_excluded_fields() -> None:
+    manifest = build_exclusion_manifest(
+        redacted_fields={"raw_output", "actor_display_name"},
+        excluded_fields={"input_payload"},
+        redacted_event_count=2,
+    )
+
+    assert manifest == {
+        "version": "1",
+        "redacted_fields": ["actor_display_name", "raw_output"],
+        "excluded_fields": ["input_payload"],
+        "redacted_event_count": 2,
+        "note": "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest.",
+    }
 
 
 def test_build_redaction_descriptor_has_the_exact_shape() -> None:
@@ -271,7 +310,13 @@ def _redacted_pack(private_pem: str) -> dict[str, Any]:
         "run_classification": {"value": "delivered", "delivered_pr_urls": [_PR_URL]},
     }
     redacted_record, record_fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
-    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, event_fields | record_fields | {"exporter_identity"}, changed)
+    redacted_fields = event_fields | record_fields | {"exporter_identity"}
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+    )
     return build_evidence_pack(
         organisation_id=_ORG,
         events=redacted_events,
@@ -281,6 +326,7 @@ def _redacted_pack(private_pem: str) -> dict[str, Any]:
         created_at=_CREATED_AT,
         private_key_pem=private_pem,
         redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
         scope="run",
     )
 
@@ -300,6 +346,8 @@ class TestRedactedPackEndToEnd:
         manifest = pack["manifest"]
         assert manifest["redaction"]["applied"] is True
         assert manifest["redaction"]["chain_recomputed_over_redacted"] is True
+        assert manifest["exclusion_manifest"]["redacted_fields"] == manifest["redaction"]["redacted_fields"]
+        assert manifest["exclusion_manifest"]["excluded_fields"] == list(PACK_EXCLUDED_FIELDS)
         assert manifest["exporter_identity"] == REDACTED_SENTINEL
 
         decoded = _decoded_files(pack)
@@ -312,7 +360,10 @@ class TestRedactedPackEndToEnd:
         result = verify_evidence_pack(pack, public_key_pem=public_pem)
         assert result.valid is True, result.errors
         assert result.redaction is not None
+        assert result.exclusion_manifest is not None
+        assert result.exclusion_manifest["excluded_fields"] == list(PACK_EXCLUDED_FIELDS)
         assert result.to_dict()["redaction"] is not None
+        assert result.to_dict()["exclusion_manifest"] is not None
 
     def test_redacted_pack_keeps_event_identity_fields(self) -> None:
         private_pem, _public_pem = generate_keypair()
@@ -368,6 +419,7 @@ class TestRedactedPackEndToEnd:
         assert result.valid is True, result.errors
         assert result.redaction is None
         assert "redaction" not in result.to_dict()
+        assert "exclusion_manifest" not in result.to_dict()
 
     def test_a_tampered_manifest_hides_the_descriptor(self) -> None:
         """A descriptor is surfaced only when the signature still verifies."""
@@ -400,6 +452,8 @@ class TestCliRedactedPack:
         assert result.exit_code == 0, result.output
         assert result.output.splitlines()[0] == "VALID"
         assert "redaction:" in result.output
+        assert "exclusions:" in result.output
+        assert "completeness is limited to the signed exclusion manifest" in result.output
         assert "chain re-derived over redacted events" in result.output
 
     def test_cli_json_includes_the_redaction_object(self, tmp_path: Path) -> None:

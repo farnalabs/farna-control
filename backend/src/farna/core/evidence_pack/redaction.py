@@ -40,16 +40,20 @@ from __future__ import annotations
 from typing import Any, cast
 
 from farna.binding_snapshot_identity import seal_binding_snapshot_payload
+from farna.core.evidence_pack.excluded_fields import PACK_EXCLUDED_FIELDS
 from farna.core.evidence_redaction import (
     REDACTED_SENTINEL,
     REDACTION_CLASS_FIELDS,
     apply_redaction_with_extra_keys,
 )
+from farna.core.redaction_vocabulary import PACK_STRUCTURAL_REDACTED_KEYS
 from farna.credential_redaction import scrub_credentials
 
 __all__ = [
+    "PACK_EXCLUDED_FIELDS",
     "PACK_REDACTION_CLASSES",
     "PACK_STRUCTURAL_REDACTED_KEYS",
+    "build_exclusion_manifest",
     "build_redaction_descriptor",
     "redact_event_payloads",
     "redact_run_record",
@@ -60,12 +64,6 @@ __all__ = [
 #: deterministically: this is an explicit export transformation chosen by the
 #: admin, not a role-derived decision.
 PACK_REDACTION_CLASSES: tuple[str, ...] = ("internal_metadata", "sensitive_output")
-
-#: Keys redacted under ``redact=true`` that are NOT in any redaction class: the
-#: event ``actor_display_name`` and the run-record ``error_detail`` /
-#: ``delivered_pr_urls``. They travel through the same any-depth walk as the
-#: class keys, so a nested occurrence is replaced too.
-PACK_STRUCTURAL_REDACTED_KEYS: frozenset[str] = frozenset({"actor_display_name", "error_detail", "delivered_pr_urls"})
 
 
 def _resolved_keys(classes: frozenset[str]) -> frozenset[str]:
@@ -116,8 +114,12 @@ def redact_event_payloads(events: list[dict[str, Any]], classes: frozenset[str])
       other event values are scalars/``None``, so a shallow ``dict(event)`` copy
       is sufficient to guarantee the input is not mutated — the only mutable
       value, ``payload_json``, is replaced wholesale by the walk's own copy.
-    * ``changed_event_count`` — events whose payload VALUE actually changed.
-    * ``redacted_fields`` — the union of field names replaced across payloads.
+    * ``changed_event_count`` — events whose payload carries at least one
+      redacted field (including a field already holding a masked sentinel), so
+      the offline verifier can reconcile the signed count against the redacted
+      artefacts.
+    * ``redacted_fields`` — the union of field names replaced across payloads
+      (including values duplicated inside a ``field_provenance`` array).
 
     The input events are never mutated. ``payload_json`` is walked for ANY shape
     — a list or scalar payload is redacted (or returned unchanged) rather than
@@ -131,27 +133,17 @@ def redact_event_payloads(events: list[dict[str, Any]], classes: frozenset[str])
         cloned = dict(event)
         payload = cloned.get("payload_json")
         redacted_payload = apply_redaction_with_extra_keys(payload, classes, PACK_STRUCTURAL_REDACTED_KEYS)
-        if redacted_payload != payload:
+        redacted_payload, provenance_fields = _redact_field_provenance_values(redacted_payload, resolved)
+        event_fields = _collect_replaced_keys(payload, resolved) | provenance_fields
+        if event_fields:
             changed += 1
-        fields |= _collect_replaced_keys(payload, resolved)
+        fields |= event_fields
         cloned["payload_json"] = redacted_payload
         redacted_events.append(cloned)
     return redacted_events, changed, fields
 
 
-def _redact_field_provenance_values(redacted: dict[str, Any], redacted_keys: frozenset[str]) -> set[str]:
-    """Replace duplicated values inside ``field_provenance`` without collapsing classes.
-
-    A provenance record names its source field (for example
-    ``run_classification.delivered_pr_urls``). When that field's key is in the
-    redaction set, the record keeps ``field``, ``provenance_class``, ``method``,
-    ``author`` and ``reason`` intact but its ``value`` is replaced with the
-    sentinel so the signed artefact cannot leak the redacted value through its
-    provenance copy. Returns the field keys whose values were replaced.
-    """
-    entries = redacted.get("field_provenance")
-    if not isinstance(entries, list):
-        return set()
+def _redact_provenance_entries(entries: list[Any], redacted_keys: frozenset[str]) -> tuple[list[Any], set[str]]:
     touched: set[str] = set()
     rebuilt: list[Any] = []
     for entry in entries:
@@ -165,8 +157,42 @@ def _redact_field_provenance_values(redacted: dict[str, Any], redacted_keys: fro
             clone["value"] = REDACTED_SENTINEL
             touched.add(key)
         rebuilt.append(clone)
-    redacted["field_provenance"] = rebuilt
-    return touched
+    return rebuilt, touched
+
+
+def _redact_field_provenance_values(node: Any, redacted_keys: frozenset[str]) -> tuple[Any, set[str]]:
+    """Replace duplicated values inside any ``field_provenance`` list, at any depth.
+
+    A provenance record names its source field (for example
+    ``run_classification.delivered_pr_urls``). When that field's key is in the
+    redaction set, the record keeps ``field``, ``provenance_class``, ``method``,
+    ``author`` and ``reason`` intact but its ``value`` is replaced with the
+    sentinel so the signed artefact cannot leak the redacted value through its
+    provenance copy - whether the table rides the run record or an event payload.
+    Returns the rebuilt value and the field keys whose values were replaced.
+    """
+    if isinstance(node, dict):
+        rebuilt: dict[str, Any] = {}
+        touched: set[str] = set()
+        for key, item in node.items():
+            if key == "field_provenance" and isinstance(item, list):
+                entries, entry_touched = _redact_provenance_entries(item, redacted_keys)
+                rebuilt[key] = entries
+                touched |= entry_touched
+                continue
+            new_item, item_touched = _redact_field_provenance_values(item, redacted_keys)
+            rebuilt[key] = new_item
+            touched |= item_touched
+        return rebuilt, touched
+    if isinstance(node, list):
+        items: list[Any] = []
+        touched_items: set[str] = set()
+        for item in node:
+            new_item, item_touched = _redact_field_provenance_values(item, redacted_keys)
+            items.append(new_item)
+            touched_items |= item_touched
+        return items, touched_items
+    return node, set()
 
 
 def redact_run_record(record: dict[str, Any], classes: frozenset[str]) -> tuple[dict[str, Any], set[str]]:
@@ -181,8 +207,8 @@ def redact_run_record(record: dict[str, Any], classes: frozenset[str]) -> tuple[
     """
     resolved = _resolved_keys(classes)
     redacted = apply_redaction_with_extra_keys(record, classes, PACK_STRUCTURAL_REDACTED_KEYS)
-    fields = _collect_replaced_keys(record, resolved)
-    fields |= _redact_field_provenance_values(redacted, resolved)
+    redacted, provenance_fields = _redact_field_provenance_values(redacted, resolved)
+    fields = _collect_replaced_keys(record, resolved) | provenance_fields
     _reseal_binding_snapshot(redacted)
     return redacted, fields
 
@@ -221,4 +247,27 @@ def build_redaction_descriptor(rule_set: frozenset[str] | tuple[str, ...], redac
         "redacted_fields": sorted(redacted_fields),
         "redacted_event_count": int(redacted_event_count),
         "chain_recomputed_over_redacted": True,
+    }
+
+
+def build_exclusion_manifest(
+    *,
+    redacted_fields: set[str],
+    excluded_fields: set[str] | frozenset[str] = frozenset(),
+    redacted_event_count: int,
+) -> dict[str, Any]:
+    """Build the signed inventory of fields omitted or replaced in a pack.
+
+    This is deliberately a lower-bound statement: it enumerates the fields the
+    exporter actually redacted (sentinel-replaced) and the run-record fields the
+    exporter deliberately omits, without claiming that the source contained no
+    other fields. Keeping the two classes separate lets an offline reader
+    distinguish replacement by ``[REDACTED]`` from intentional omission.
+    """
+    return {
+        "version": "1",
+        "redacted_fields": sorted(redacted_fields),
+        "excluded_fields": sorted(excluded_fields),
+        "redacted_event_count": int(redacted_event_count),
+        "note": "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest.",
     }

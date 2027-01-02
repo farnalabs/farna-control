@@ -53,6 +53,7 @@ def build_evidence_pack(
     truncated: bool = False,
     truncation: Mapping[str, Any] | None = None,
     redaction: Mapping[str, Any] | None = None,
+    exclusion_manifest: Mapping[str, Any] | None = None,
     scope: str = "org",
 ) -> dict[str, Any]:
     """Build and sign an evidence pack over *events*.
@@ -107,6 +108,7 @@ def build_evidence_pack(
         audit_chain=audit_chain,
         truncation=truncation,
         redaction=redaction,
+        exclusion_manifest=exclusion_manifest,
     )
     signature = sign_manifest(manifest, resolved_key)
     return {

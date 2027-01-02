@@ -41,52 +41,25 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.redaction_vocabulary import REDACTION_CLASS_FIELDS
 from farna.db.models.evidence_redaction_rule import (
     EVIDENCE_REDACTION_CATCH_ALL_PATTERN,
     EvidenceRedactionRule,
 )
 
+__all__ = [
+    "REDACTED_SENTINEL",
+    "REDACTION_CLASS_FIELDS",
+    "apply_redaction",
+    "apply_redaction_with_extra_keys",
+    "load_redaction_rules",
+    "resolve_redaction_classes_from",
+]
+
 logger = logging.getLogger(__name__)
 
 #: Sentinel replacing the value of a redacted key (never the whole row).
 REDACTED_SENTINEL = "[REDACTED]"
-
-#: The redaction CLASSES (§2.3) and the evidence ``value`` JSON keys each covers.
-#:
-#: The names are the vocabulary stored in ``evidence_redaction_rules.redacted_fields``
-#: (and in the §2.4 catch-all seed) — the mapping to JSON keys lives HERE, in one
-#: place, so a rule never needs to enumerate raw field names.
-REDACTION_CLASS_FIELDS: dict[str, frozenset[str]] = {
-    # Raw LLM judge output, model response text, raw regex match groups, and the
-    # prompt/tool payloads a run fed the model (all model-facing content).
-    "sensitive_output": frozenset(
-        {
-            "raw_output",
-            "raw",
-            "model_response",
-            "response_text",
-            "reasoning",
-            "judge_output",
-            "match_groups",
-            "matched_text",
-            "output_text",
-            "chain_of_thought",
-            "prompt",
-            "tool_args",
-        }
-    ),
-    # Check configuration details, pipeline-internal node identifiers, snapshot internals.
-    "internal_metadata": frozenset(
-        {
-            "config",
-            "check_config",
-            "node_id",
-            "snapshot_id",
-            "snapshot",
-            "pipeline_internals",
-        }
-    ),
-}
 
 #: Roles trusted to see unredacted evidence when no rule targets them. Every
 #: other role — ``runner``, ``viewer``, and any future role — fails CLOSED (both

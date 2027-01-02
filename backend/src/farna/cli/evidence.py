@@ -116,6 +116,9 @@ def _format_result(result: OfflineVerificationResult) -> str:
         f"  audit chain: {status[result.chain_ok]}",
         f"  manifest:    {status[result.manifest_ok]}",
     ]
+    if result.exclusion_manifest:
+        note = result.exclusion_manifest.get("note")
+        lines.append(f"  exclusions:   signed manifest present; {note}")
     if result.redaction:
         # A hostile or tampered descriptor can carry any value here; a formatter
         # must never traceback on it. Join the rule set only when it is a
