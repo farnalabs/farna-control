@@ -111,6 +111,13 @@ class TestAdminListConfig:
         assert not resp.json()
 
     @pytest.mark.anyio
+    async def test_endpoint_is_not_registered_as_deprecated(self, client_sys_admin, mock_session):
+        resp = await client_sys_admin.get("/api/v1/system-admin/config")
+        assert resp.status_code == 200
+        assert "Deprecation" not in resp.headers
+        assert "Sunset" not in resp.headers
+
+    @pytest.mark.anyio
     async def test_regular_admin_gets_403(self, client_regular_admin):
         resp = await client_regular_admin.get("/api/v1/system-admin/config")
         assert resp.status_code == 403
