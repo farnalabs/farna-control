@@ -292,7 +292,7 @@ def test_check_freshness_rejects_a_naive_reference_clock() -> None:
 def test_check_freshness_accepts_an_aware_reference_clock_in_another_timezone() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
     aware = datetime(2027, 1, 1, 8, 58, 34, tzinfo=timezone(timedelta(hours=2)))
-    assert gate.check_freshness(ack, now=aware) is None
+    _assert_freshness_accepted(ack, now=aware)
 
 
 @pytest.mark.parametrize(
