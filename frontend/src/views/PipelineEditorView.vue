@@ -2866,6 +2866,7 @@ const {
 })
 
 const {
+  pipelineHasOwner,
   maxDurationInput,
   updateMaxDuration,
   circuitBreakerInput,
@@ -2897,22 +2898,6 @@ const {
   pipeline,
   canUpdatePipeline,
   saveGraphError,
-})
-
-// FAR-1257: does ANYONE own this pipeline? A human-only gate with no required
-// team on an unowned pipeline has no assignable reviewer — it can only age out
-// at the review window. Advisory only; never used to block a save.
-const pipelineHasOwner = computed(() => {
-  const p = pipeline.value as {
-    owner_team_id?: string | null
-    business_owner_id?: string | null
-    reliability_owner_id?: string | null
-  } | null
-  if (!p) return false
-  if (p.owner_team_id) return true
-  if (p.business_owner_id) return true
-  if (p.reliability_owner_id) return true
-  return false
 })
 
 const ownerlessGateAdvisory = computed(() => {

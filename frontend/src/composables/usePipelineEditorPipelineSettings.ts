@@ -30,6 +30,22 @@ export function usePipelineEditorPipelineSettings({
   const resettingCircuitBreaker = ref(false)
   const canResetCircuitBreaker = computed(() => orgRole.value === 'admin')
 
+  // FAR-1257: does ANYONE own this pipeline? A human-only gate with no required
+  // team on an unowned pipeline has no assignable reviewer — it can only age out
+  // at the review window. Advisory only; never used to block a save.
+  const pipelineHasOwner = computed(() => {
+    const p = pipeline.value as {
+      owner_team_id?: string | null
+      business_owner_id?: string | null
+      reliability_owner_id?: string | null
+    } | null
+    if (!p) return false
+    if (p.owner_team_id) return true
+    if (p.business_owner_id) return true
+    if (p.reliability_owner_id) return true
+    return false
+  })
+
   const HITL_WINDOW_MIN_SECONDS = 60
   const HITL_WINDOW_MAX_SECONDS = 604800
   const hitlReviewWindowInput = ref<string | number>('')
@@ -366,6 +382,7 @@ export function usePipelineEditorPipelineSettings({
   }
 
   return {
+    pipelineHasOwner,
     maxDurationInput,
     updateMaxDuration,
     circuitBreakerInput,

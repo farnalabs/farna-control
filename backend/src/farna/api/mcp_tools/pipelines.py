@@ -179,6 +179,25 @@ def _queue_priority_error(queue_priority: int) -> dict[str, Any] | None:
     return None
 
 
+def _parse_folder_id(folder_id: str | None) -> tuple[uuid.UUID | None, dict[str, Any] | None]:
+    if folder_id is None:
+        return None, None
+    try:
+        return uuid.UUID(folder_id), None
+    except ValueError:
+        return None, {"error": "invalid_folder_id", "detail": f"Invalid folder_id UUID: {folder_id}"}
+
+
+def _window_seconds_error(field: str, value: int | None, minimum: int, maximum: int, *, include_field: bool = True) -> dict[str, Any] | None:
+    if value is None or minimum <= value <= maximum:
+        return None
+    error: dict[str, Any] = {"error": "validation_failed"}
+    if include_field:
+        error["field"] = field
+    error["detail"] = f"{field} must be between {minimum} and {maximum} seconds, got {value}"
+    return error
+
+
 def _resolve_lost_run_policy(lost_run_policy: str, lost_run_requeue_limit: int) -> tuple[str, int] | dict[str, Any]:
     from farna.lost_run_policy import normalize_lost_run_policy, normalize_lost_run_requeue_limit
 
@@ -226,26 +245,18 @@ def _validate_create_pipeline_args(
     - the autonomy ceiling must be a valid level at or above the default
       (FAR-1163, same rule as the REST create route).
     """
-    parsed_folder_id: uuid.UUID | None = None
-    if folder_id is not None:
-        try:
-            parsed_folder_id = uuid.UUID(folder_id)
-        except ValueError:
-            return {"error": "invalid_folder_id", "detail": f"Invalid folder_id UUID: {folder_id}"}
+    parsed_folder_id, folder_id_error = _parse_folder_id(folder_id)
+    if folder_id_error is not None:
+        return folder_id_error
     parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
     if workspace_err is not None:
         return workspace_err
-    if hitl_review_window_seconds is not None and not (60 <= hitl_review_window_seconds <= 604800):
-        return {
-            "error": "validation_failed",
-            "detail": (f"hitl_review_window_seconds must be between 60 and 604800 seconds, got {hitl_review_window_seconds}"),
-        }
-    if queue_timeout_seconds is not None and not (1 <= queue_timeout_seconds <= 604800):
-        return {
-            "error": "validation_failed",
-            "field": "queue_timeout_seconds",
-            "detail": (f"queue_timeout_seconds must be between 1 and 604800 seconds, got {queue_timeout_seconds}"),
-        }
+    hitl_window_error = _window_seconds_error("hitl_review_window_seconds", hitl_review_window_seconds, 60, 604800, include_field=False)
+    if hitl_window_error is not None:
+        return hitl_window_error
+    queue_timeout_error = _window_seconds_error("queue_timeout_seconds", queue_timeout_seconds, 1, 604800)
+    if queue_timeout_error is not None:
+        return queue_timeout_error
     lost_run = _resolve_lost_run_policy(lost_run_policy, lost_run_requeue_limit)
     if isinstance(lost_run, dict):
         return lost_run

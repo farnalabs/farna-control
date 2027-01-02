@@ -96,6 +96,8 @@ def test_mcp_create_validation_rejects_invalid_queue_priority(bad_priority: Any)
         folder_id=None,
         hitl_review_window_seconds=None,
         queue_timeout_seconds=None,
+        lost_run_policy="fail",
+        lost_run_requeue_limit=1,
         queue_priority=bad_priority,
         circuit_breaker_threshold=None,
         business_owner_id=None,
