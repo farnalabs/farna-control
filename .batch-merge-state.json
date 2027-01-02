@@ -121,6 +121,77 @@
       "title": "chore(deps): update javascript dependencies"
     }
   ],
+  "failed_at": "2027-01-02T08:00:22Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 164957185483,
+      "name": "Validation: backend lint"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164957185667,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164957185820,
+      "name": "Validation: bdd (full suite)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164957369333,
+      "name": "Validation: backend unit (shard 6/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164957369353,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164964984761,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 164957185483,
+        "name": "Validation: backend lint"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164957185667,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164957185820,
+        "name": "Validation: bdd (full suite)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164957369333,
+        "name": "Validation: backend unit (shard 6/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164957369353,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164964984761,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 53266532752
+  },
   "included": [
     {
       "head_ref": "fix/far-3845-validation-callback-v2",
@@ -140,10 +211,11 @@
     "batch_size": 1,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 53266532752,
-  "updated_at": "2027-01-02T07:31:37Z",
+  "updated_at": "2027-01-02T08:00:22Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5093,
   "version": 1
 }
