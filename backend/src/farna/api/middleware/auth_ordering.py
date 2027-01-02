@@ -90,6 +90,7 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from farna.api.constants import API_PATH_PREFIX
+from farna.api.middleware.deprecation_headers import DeprecationHeaderMiddleware
 from farna.api.middleware.query_guard import query_guard_would_reject
 from farna.api.middleware.query_param_strictness import (
     _compile_path_template,
@@ -209,15 +210,18 @@ def is_pre_auth_route(method: str, path: str) -> bool:
 
 
 def pre_routing_shape_guard_would_reject(scope: Scope) -> bool:
-    """Whether a pre-routing request-shape guard would answer this request itself.
+    """Whether a pre-routing middleware would answer this request itself.
 
-    The single place that names the guards the authentication order protects.
-    Both predicates are imported from the guard modules, so the auth guard and
-    the shape guard cannot disagree about what a guard rejects.
+    The single place that names the pre-routing answers the authentication
+    order protects: the request-shape guards and a past-sunset deprecation
+    410. The guard predicates are imported from their modules so the auth
+    guard and the refusing middleware cannot disagree about what would fire.
     """
     if query_guard_would_reject(scope):
         return True
-    return bool(undeclared_query_parameters(scope, scope.get("app")))
+    if undeclared_query_parameters(scope, scope.get("app")):
+        return True
+    return DeprecationHeaderMiddleware.would_return_gone(str(scope.get("path", "")))
 
 
 def _problem_response(scope: Scope, detail: str) -> Any:

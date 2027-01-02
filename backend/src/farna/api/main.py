@@ -1594,14 +1594,20 @@ app.add_middleware(RejectNullByteQueryMiddleware)
 # AuthenticationOrderMiddleware below (so an unauthenticated caller is answered
 # 401 first - FAR-2952's contract).
 app.add_middleware(StrictQueryParameterMiddleware)
+# Deprecation answers a past-sunset 410 Gone before routing, so it belongs
+# INSIDE AuthenticationOrderMiddleware (registered below): an unauthenticated
+# caller must receive 401, never 410, on a guarded API route. It sits OUTSIDE
+# the query guards so their authenticated 422 answers still carry the
+# deprecation headers.
+app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 # FAR-2952: authentication must answer before request validation on the API
 # surface. This middleware is registered BEFORE CorrelationIdMiddleware so it
 # ends up OUTSIDE the NUL-byte query guard (rejecting `?cursor=%00` with 401
 # instead of 422 for an unauthenticated caller) and INSIDE the correlation id
 # (so its 401 carries the same request_id / X-Request-ID as every other error).
 # Starlette wraps in reverse registration order, so the order here reads
-# innermost-first: NUL guard, strict query parameters, authentication, then
-# correlation id.
+# innermost-first: NUL guard, strict query parameters, deprecation,
+# authentication, then correlation id.
 app.add_middleware(AuthenticationOrderMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]
@@ -1628,7 +1634,6 @@ app.add_middleware(ScimTokenOverrideMiddleware)  # type: ignore[arg-type]
 # rate-limit 429 carry the request correlation id.
 app.add_middleware(ScimRefusalAuditMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
-app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 app.add_middleware(SecurityHeadersMiddleware)  # type: ignore[arg-type]
 app.add_middleware(CatchAllMiddleware)
 app.add_middleware(ShutdownMiddleware, manager=_shutdown_manager)
