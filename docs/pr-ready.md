@@ -2,12 +2,14 @@
 
 `scripts/pr_ready.py` checks what can be decided before a PR exists. The default
 mode is static: it reads git and the working tree only. It runs no tests, no
-pytest, no xdist workers and no subprocess-based scanner, makes no network
-calls and triggers no git hooks. The changed-test style scan runs a bounded
-subset of the repository scanner's pure-AST lenses in-process against the
-changed files only. The default text output and `--json` both include an
-explicit `checks` list with clear status names and a `reason` field when a
-check is deferred or skipped.
+pytest, no xdist workers and no subprocess-based scanner, and it triggers no git
+hooks. With the default `--pr-base main` it makes no network calls; a non-main
+`--pr-base` verifies the base branch against GitHub's open pull requests through
+`scripts/run_check_pr_base.py` using the `gh` CLI. The changed-test style scan
+runs a bounded subset of the repository scanner's pure-AST lenses in-process
+against the changed files only. The default text output and `--json` both
+include an explicit `checks` list with clear status names and a `reason` field
+when a check is deferred or skipped.
 
 The static preflight runs these cheap checks whenever their inputs changed:
 migration chain/head/cycle integrity using `scripts/run_check_migration_heads.py`
@@ -39,14 +41,26 @@ python scripts/pr_ready.py --pr-body /tmp/pr-body.md
 # Advisory test recommendations from recorded associations
 python scripts/pr_ready.py --history /tmp/test-history.json
 
+# Check a non-main PR base against open pull request heads
+python scripts/pr_ready.py --pr-base deliver/far-2-base --pr-head deliver/far-3-child --pr-repository farnalabs/farna-control
+
 # Explicit, bounded, serial run of whole selected test files
 python scripts/pr_ready.py --verify --max-files 40 --time-budget-seconds 600
 ```
 
 Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
 `--allow-dirty` (downgrade the dirty-worktree blocker to advice),
-`--max-files N`, `--time-budget-seconds SECONDS` (all files) and
-`--per-file-timeout SECONDS` (each pytest test).
+`--max-files N`, `--time-budget-seconds SECONDS` (all files),
+`--per-file-timeout SECONDS` (each pytest test), and the PR base-branch flags
+`--pr-base BRANCH` (default `main`), `--pr-head BRANCH` (default: the current
+git branch) and `--pr-repository OWNER/NAME` (default: `$GITHUB_REPOSITORY`,
+then a github.com `origin` remote).
+
+Agents must pass the PR's real base branch with `--pr-base` (and `--pr-head` or
+`--pr-repository` when they differ from the defaults). A PR must target `main`
+or the head branch of an open PR (a stacked PR). Never open or retarget a PR at
+a synthetic integration branch with no backing open PR. The same rule is
+enforced for PRs created with any tool by `.github/workflows/pr-base-guard.yml`.
 
 ## What is checked
 
@@ -55,6 +69,16 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
 - **scope**: uncommitted work is a blocker unless `--allow-dirty`; a scope that
   cannot be resolved is reported as `unknown` and exits 2. It never guesses and
   never falls back to the full suite.
+- **pr-base**: the PR's base branch (`--pr-base`, default `main`) must be
+  `main` or the head branch of an open pull request. `main` passes with no
+  network call. Any other base is checked by `scripts/run_check_pr_base.py`
+  against open pull requests in `--pr-repository` (`$GITHUB_REPOSITORY`, or a
+  github.com `origin` remote): a synthetic integration branch with no backing
+  open PR, a stale branch whose PR already merged, a base equal to the PR's own
+  head branch, an unresolvable repository, a missing guard script and a failed
+  GitHub lookup are all blockers (the check fails closed and never reports a
+  pass without verifying the base). The blocker names the fix: retarget the PR
+  at `main` or stack it on the head branch of an open PR.
 - **proof**: when product source (`backend/src/**`, `frontend/src/**`) changes,
   `--pr-body` is required. Its contents are copied to a tempfile before the real
   `scripts/run_check_prove_the_fix.py` runs, so a path with spaces or under macOS
