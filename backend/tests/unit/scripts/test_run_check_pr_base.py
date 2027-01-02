@@ -67,6 +67,16 @@ def test_synthetic_integration_base_with_no_open_pr_is_rejected() -> None:
     assert "stack" in verdict.message
 
 
+def test_rejection_without_a_pr_number_has_no_placeholder_command() -> None:
+    """A pre-PR check has no PR number yet, so it must not print a fake one."""
+    verdict = mod.evaluate_base("dist/far-3529-base", [], head="deliver/far-2-child", repo="farnalabs/farna-control")
+
+    assert not verdict.allowed
+    assert "<number>" not in verdict.message
+    assert "target 'main'" in verdict.message
+    assert "stack" in verdict.message
+
+
 def test_stale_branch_of_a_merged_pr_with_no_open_pr_is_rejected() -> None:
     verdict = mod.evaluate_base("deliver/far-3764-trace-harness", [], head="deliver/far-2-child", pr_number=5038, repo="farnalabs/farna-control")
 

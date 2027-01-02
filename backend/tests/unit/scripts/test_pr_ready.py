@@ -2018,6 +2018,7 @@ def test_pr_base_synthetic_branch_is_a_blocker(tmp_path, monkeypatch):
     assert "dist/far-3529-base" in message
     assert "main" in message
     assert "stack" in message
+    assert "<number>" not in message
 
 
 def test_pr_base_lookup_failure_is_a_blocker(tmp_path, monkeypatch):

@@ -182,13 +182,11 @@ def _stacked_candidates(base: str, open_prs: Iterable[OpenPullRequest], pr_numbe
 
 def _rejected_message(base: str, repo: str, pr_number: int | None) -> str:
     target_repo = repo or "<owner>/<repo>"
-    number = str(pr_number) if pr_number is not None else "<number>"
-    return (
-        f"PR base branch {base!r} is not '{MAIN_BRANCH}' and is not the head branch of any open pull request. "
-        f"A PR must target '{MAIN_BRANCH}' or the head branch of an open PR (a stacked PR): retarget it at '{MAIN_BRANCH}' with "
-        f"`gh api -X PATCH repos/{target_repo}/pulls/{number} -F base={MAIN_BRANCH}` (or edit the base branch in the PR), "
-        f"or stack it on the head branch of an open PR. Never target a synthetic integration branch."
-    )
+    if pr_number is not None:
+        action = f"retarget it at '{MAIN_BRANCH}' with `gh api -X PATCH repos/{target_repo}/pulls/{pr_number} -F base={MAIN_BRANCH}` (or edit the base branch in the PR)"
+    else:
+        action = f"target '{MAIN_BRANCH}' when opening the PR (edit the base branch in the PR to retarget an existing one)"
+    return f"PR base branch {base!r} is not '{MAIN_BRANCH}' and is not the head branch of any open pull request. A PR must target '{MAIN_BRANCH}' or the head branch of an open PR (a stacked PR): {action}, or stack it on the head branch of an open PR. Never target a synthetic integration branch."
 
 
 def evaluate_base(
