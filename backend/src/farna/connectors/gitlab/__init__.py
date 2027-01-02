@@ -7,7 +7,7 @@ import json
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -28,6 +28,7 @@ from farna.connectors._retry_headers import (
 )
 from farna.connectors.base import (
     ConnectorBase,
+    ConnectorPartialWriteError,
     ConnectorPayload,
     ConnectorQuery,
     ConnectorResult,
@@ -496,6 +497,10 @@ class GitLabConnector(ConnectorBase):
       "merge_requests"    — list merge requests (filters: state, labels, milestone, source_branch, target_branch)
       "merge_request"     — get single MR by IID
       "mr_changes"        — get the diff/changed files of a merge request (records[0]["changes"])
+      "pr_diff"           — get the unified diff of a merge request
+      "pr_files"          — list the changed files of a merge request
+      "pull_reviews"      — list notes on a merge request
+      "checks"            — list commit statuses for a commit SHA
       "branch"            — get single branch
       "branches"          — list branches
       "tags"              — list tags
@@ -1053,6 +1058,59 @@ class GitLabConnector(ConnectorBase):
             f"/projects/{encoded}/merge_requests/{mr_iid}/changes",
         )
         return _single_result(r)
+
+    async def _query_mr_diff(self, q: ConnectorQuery) -> ConnectorResult:
+        project = self._require_filter(q.filters, "project", q.resource)
+        mr_iid = validate_code_source_number(self._require_filter(q.filters, "iid", q.resource))
+        encoded = _project_path(project)
+        r = await self._call_api("GET", f"/projects/{encoded}/merge_requests/{mr_iid}/changes")
+        body = _safe_json(r)
+        changes = body.get("changes", []) if isinstance(body, dict) else []
+        parts = [f"diff --git a/{change.get('old_path') or change.get('new_path')} b/{change.get('new_path') or change.get('old_path')}\n{change.get('diff', '')}" for change in changes if isinstance(change, dict)]
+        return ConnectorResult(records=[{"diff": "\n".join(parts)}], total=1)
+
+    async def _query_mr_files(self, q: ConnectorQuery) -> ConnectorResult:
+        project = self._require_filter(q.filters, "project", q.resource)
+        mr_iid = validate_code_source_number(self._require_filter(q.filters, "iid", q.resource))
+        encoded = _project_path(project)
+        r = await self._call_api("GET", f"/projects/{encoded}/merge_requests/{mr_iid}/changes")
+        body = _safe_json(r)
+        changes = body.get("changes", []) if isinstance(body, dict) else []
+        records = [
+            {
+                "path": change.get("new_path") or change.get("old_path"),
+                "old_path": change.get("old_path"),
+                "status": "added" if change.get("new_file") else "deleted" if change.get("deleted_file") else "renamed" if change.get("renamed_file") else "modified",
+                "patch": change.get("diff", ""),
+            }
+            for change in changes
+            if isinstance(change, dict)
+        ]
+        return ConnectorResult(records=records[: q.limit], total=len(records))
+
+    async def _query_mr_reviews(self, q: ConnectorQuery) -> ConnectorResult:
+        project = self._require_filter(q.filters, "project", q.resource)
+        mr_iid = validate_code_source_number(self._require_filter(q.filters, "iid", q.resource))
+        encoded = _project_path(project)
+        r = await self._call_api(
+            "GET",
+            f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
+            params=self._list_params(q),
+        )
+        notes = _safe_json(r)
+        return self._result(notes, r)
+
+    async def _query_checks(self, q: ConnectorQuery) -> ConnectorResult:
+        project = self._require_filter(q.filters, "project", q.resource)
+        encoded = _project_path(project)
+        ref = validate_code_source_ref(self._require_filter(q.filters, "sha", q.resource))
+        r = await self._call_api(
+            "GET",
+            f"/projects/{encoded}/repository/commits/{quote(ref, safe='')}/statuses",
+            params=self._list_params(q),
+        )
+        statuses = _safe_json(r)
+        return self._result(statuses, r)
 
     async def _query_issues(self, q: ConnectorQuery) -> ConnectorResult:
         """List project issues (filters: state, labels, milestone, search, sort, order_by, assignee_id)."""
@@ -1620,25 +1678,19 @@ class GitLabConnector(ConnectorBase):
                 # GitLab's approve endpoint carries no body, so the rendered
                 # summary/findings would be invisible on the MR. Post them as a
                 # note; the record then genuinely stores a body that was posted.
-                note_r = await self._call_api(
-                    "POST",
-                    f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
-                    json={"body": body},
-                )
-                result["note"] = _safe_json_object(note_r)
+                posted_id = str(result.get("id") or "") or None
+                result["note"] = await self._post_mr_review_note(encoded, mr_iid, body, posted_id=posted_id, label="approval")
             return result
 
         if not str(body).strip():
             raise ValueError(
                 f"GitLab resource {payload.resource!r}: 'request_changes' requires a non-empty 'body' (the reason)",
             )
-        unapproved = await self._unapprove_mr(encoded, mr_iid)
-        r = await self._call_api(
-            "POST",
-            f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
-            json={"body": body},
-        )
-        note = _safe_json_object(r)
+        unapproved, unapproved_id = await self._unapprove_mr(encoded, mr_iid)
+        if unapproved:
+            note = await self._post_mr_review_note(encoded, mr_iid, body, posted_id=unapproved_id, label="approval withdrawal")
+        else:
+            note = await self._post_mr_note_without_prior_side_effect(encoded, mr_iid, body)
         # The note IS the posted review artefact. A note response without an id
         # must not fail AFTER the side effect (a retry would duplicate the note),
         # so fall back to a deterministic id derived from the target.
@@ -1647,26 +1699,65 @@ class GitLabConnector(ConnectorBase):
             note_id = f"mr-{mr_iid}-request-changes"
         return {"decision": "request_changes", "id": note_id, "note": note, "unapproved": unapproved}
 
-    async def _unapprove_mr(self, encoded: str, mr_iid: Any) -> bool:
+    async def _post_mr_review_note(self, encoded: str, mr_iid: Any, body: Any, *, posted_id: str | None, label: str) -> dict[str, Any]:
+        try:
+            r = await self._call_api(
+                "POST",
+                f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
+                json={"body": body},
+            )
+        except ValueError as exc:
+            raise ConnectorPartialWriteError(
+                f"GitLab {label} succeeded but the review body note failed: {exc}",
+                posted_id=posted_id,
+            ) from exc
+        try:
+            return _safe_json_object(r)
+        except ValueError as exc:
+            raise ConnectorPartialWriteError(
+                f"GitLab {label} succeeded but the review body note response was unreadable: {exc}",
+                posted_id=posted_id,
+            ) from exc
+
+    async def _post_mr_note_without_prior_side_effect(self, encoded: str, mr_iid: Any, body: Any) -> dict[str, Any]:
+        r = await self._call_api(
+            "POST",
+            f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
+            json={"body": body},
+        )
+        try:
+            return _safe_json_object(r)
+        except ValueError as exc:
+            raise ConnectorPartialWriteError(
+                f"GitLab review body note was accepted but its response was unreadable: {exc}",
+                posted_id=None,
+            ) from exc
+
+    async def _unapprove_mr(self, encoded: str, mr_iid: Any) -> tuple[bool, str | None]:
         """Withdraw an existing approval on a merge request.
 
         Best-effort: GitLab answers 404 when the request has no approval of the
         caller's to withdraw, which is not a refusal to post a decision, so it is
-        reported as ``False`` rather than raised. Every OTHER ``ValueError``
-        (401/403 auth, network, exhausted retries) is a real failure and
-        propagates — silently treating it as "nothing to unapprove" would post
-        the note while the stale approval stands.
+        reported as ``(False, None)`` rather than raised. Every OTHER
+        ``ValueError`` (401/403 auth, network, exhausted retries) is a real
+        failure and propagates — silently treating it as "nothing to unapprove"
+        would post the note while the stale approval stands.
         """
         try:
-            await self._call_api(
+            r = await self._call_api(
                 "POST",
                 f"/projects/{encoded}/merge_requests/{mr_iid}/unapprove",
             )
         except ValueError as exc:
             if "HTTP 404" in str(exc):
-                return False
+                return False, None
             raise
-        return True
+        try:
+            body = _safe_json_object(r)
+        except ValueError:
+            body = {}
+        raw_id = body.get("id") if isinstance(body, Mapping) else None
+        return True, str(raw_id) if raw_id is not None else None
 
     async def _write_mr_approval_request(self, payload: ConnectorPayload) -> dict[str, Any]:
         """Request approval from specific users via an approval rule."""
@@ -1875,6 +1966,10 @@ _QUERY_HANDLERS: dict[str, Callable[[GitLabConnector, ConnectorQuery], Awaitable
     "merge_requests": GitLabConnector._query_merge_requests,
     "merge_request": GitLabConnector._query_merge_request,
     "mr_changes": GitLabConnector._query_mr_changes,
+    "pr_diff": GitLabConnector._query_mr_diff,
+    "pr_files": GitLabConnector._query_mr_files,
+    "pull_reviews": GitLabConnector._query_mr_reviews,
+    "checks": GitLabConnector._query_checks,
     "issues": GitLabConnector._query_issues,
     "issue": GitLabConnector._query_issue,
     "labels": GitLabConnector._query_labels,

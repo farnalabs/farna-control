@@ -2,7 +2,7 @@
 
 import base64
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -242,6 +242,10 @@ class GiteaConnector(ConnectorBase):
       "repos"   — list repositories accessible to the token
       "file"    — read a file; filters: {"repo": "owner/repo", "path": "...", "ref": "main"}
       "pulls"   — list pull requests; filters: {"repo": "owner/repo", "state": "open"}
+      "pr_diff" — get raw diff of a pull request
+      "pr_files" — list changed files of a pull request
+      "pull_reviews" — list reviews on a pull request
+      "checks"  — list commit statuses for a commit ref
       "issues"  — list issues; filters: {"repo": "owner/repo", "state": "open"}
       "branch_protection" — read a branch's protection and report whether the Farna required
                  check context matches a required status-check context pattern; filters:
@@ -367,26 +371,8 @@ class GiteaConnector(ConnectorBase):
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         async with self._client() as client:
             match q.resource:
-                case "repos":
-                    return await self._query_repos(client, q)
-                case "repo":
-                    return await self._query_repo(client, q)
-                case "ref" | "branch":
-                    return await self._query_ref(client, q)
-                case "branches":
-                    return await self._query_branches(client, q)
-                case "tree":
-                    return await self._query_tree(client, q)
-                case "pull":
-                    return await self._query_pull(client, q)
-                case "file":
-                    return await self._query_file(client, q)
-                case "pulls":
-                    return await self._query_pulls(client, q)
-                case "issues":
-                    return await self._query_issues(client, q)
-                case "branch_protection":
-                    return await self._query_branch_protection(client, q)
+                case resource if resource in _QUERY_HANDLERS:
+                    return await _QUERY_HANDLERS[resource](self, client, q)
                 case _:
                     raise ValueError(f"Unsupported {self._forge_label} resource: {q.resource!r}")
 
@@ -582,6 +568,27 @@ class GiteaConnector(ConnectorBase):
             satisfiable_contexts=[context] if matched else [],
         )
 
+    async def _query_pr_diff(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+        r = await client.get(f"/repos/{self._encoded_repo(q.filters)}/pulls/{number}.diff")
+        r.raise_for_status()
+        return ConnectorResult(records=[{"diff": r.text}], total=1)
+
+    async def _query_pr_files(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+        path = f"/repos/{self._encoded_repo(q.filters)}/pulls/{number}/files"
+        return await self._paged_result(client, path, q, _page_from_cursor(q.cursor))
+
+    async def _query_pr_reviews(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+        path = f"/repos/{self._encoded_repo(q.filters)}/pulls/{number}/reviews"
+        return await self._paged_result(client, path, q, _page_from_cursor(q.cursor))
+
+    async def _query_checks(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        ref = validate_code_source_ref(q.filters.get("sha") or q.filters.get("ref") or "")
+        path = f"/repos/{self._encoded_repo(q.filters)}/commits/{quote(ref, safe='')}/statuses"
+        return await self._paged_result(client, path, q, _page_from_cursor(q.cursor))
+
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         async with self._client() as client:
             match payload.resource:
@@ -725,3 +732,22 @@ class GiteaConnector(ConnectorBase):
         if enforcement is not None:
             result["enforcement"] = enforcement
         return result
+
+
+_QUERY_HANDLERS: dict[str, Callable[[GiteaConnector, httpx.AsyncClient, ConnectorQuery], Awaitable[ConnectorResult]]] = {
+    "repos": GiteaConnector._query_repos,
+    "repo": GiteaConnector._query_repo,
+    "ref": GiteaConnector._query_ref,
+    "branch": GiteaConnector._query_ref,
+    "branches": GiteaConnector._query_branches,
+    "tree": GiteaConnector._query_tree,
+    "pull": GiteaConnector._query_pull,
+    "file": GiteaConnector._query_file,
+    "pulls": GiteaConnector._query_pulls,
+    "pr_diff": GiteaConnector._query_pr_diff,
+    "pr_files": GiteaConnector._query_pr_files,
+    "pull_reviews": GiteaConnector._query_pr_reviews,
+    "checks": GiteaConnector._query_checks,
+    "issues": GiteaConnector._query_issues,
+    "branch_protection": GiteaConnector._query_branch_protection,
+}

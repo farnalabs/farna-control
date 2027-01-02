@@ -217,6 +217,12 @@ def _is_find_fix_policy(policy: Any) -> bool:
     return policy is not None and policy.job is JobKind.FIND_AND_FIX
 
 
+def _is_review_policy(policy: Any) -> bool:
+    from farna.core.onboarding_jobs.contracts import JobKind
+
+    return policy is not None and policy.job is JobKind.REVIEW_A_PR
+
+
 async def _complete_onboarding_node(node_completed: Any, *, started: bool, node_id: str | None) -> None:
     if not started or node_id is None or not callable(node_completed):
         return
@@ -516,7 +522,6 @@ else:
 
 
 def _resolve_onboarding_policy(snapshot: Any) -> tuple[Any, Any, bool]:
-    from farna.core.onboarding_jobs.contracts import JobKind
     from farna.core.onboarding_jobs.policy import OnboardingJobPolicyError, parse_onboarding_job_policy
 
     try:
@@ -524,8 +529,6 @@ def _resolve_onboarding_policy(snapshot: Any) -> tuple[Any, Any, bool]:
     except OnboardingJobPolicyError as exc:
         return None, exc, True
     if policy is None:
-        return None, None, False
-    if policy.job not in (JobKind.FIND_AND_FIX, JobKind.DELIVER_A_TICKET):
         return None, None, False
     return policy, None, True
 
@@ -541,16 +544,29 @@ def _onboarding_exception_code(exc: BaseException) -> str:
     return str(code or type(exc).__name__)
 
 
-def _resolve_onboarding_placeholder_node(graph_json: Any) -> str:
+def _resolve_onboarding_placeholder_node(graph_json: Any, *, job: Any = None) -> str:
     """Resolve the single placeholder node an onboarding job executes.
 
     The onboarding job runtime replaces the graph's execution, so any other
     node, edge or unexpected node shape would be silently skipped while the
     run is marked complete. Fail closed unless the graph is exactly the one
-    shipped manual placeholder node.
+    shipped manual placeholder node carrying the selected job's input schema
+    (the deliver-a-ticket or review-a-pr placeholder contract).
     """
+    from farna.core.library_service.onboarding_review_pr import REVIEW_INPUT_SCHEMA
+    from farna.core.onboarding_jobs.contracts import JobKind
     from farna.core.onboarding_jobs.deliver_ticket import DELIVER_INPUT_SCHEMA, DeliverValidationError
 
+    try:
+        selected_job = JobKind.DELIVER_A_TICKET if job is None else JobKind(job)
+    except ValueError as exc:
+        raise DeliverValidationError(f"onboarding job {job!r} is not supported by the executor") from exc
+    if selected_job is JobKind.DELIVER_A_TICKET:
+        expected_schema: Any = DELIVER_INPUT_SCHEMA
+    elif selected_job is JobKind.REVIEW_A_PR:
+        expected_schema = REVIEW_INPUT_SCHEMA
+    else:
+        raise DeliverValidationError(f"onboarding job {selected_job.value} has no manual placeholder input schema")
     if not isinstance(graph_json, Mapping):
         raise DeliverValidationError("onboarding job pipeline graph must be an object")
     nodes = graph_json.get("nodes")
@@ -567,7 +583,7 @@ def _resolve_onboarding_placeholder_node(graph_json: Any) -> str:
         raise DeliverValidationError("onboarding job placeholder node must have a non-empty id")
     if node.get("node_type") != "manual":
         raise DeliverValidationError("onboarding job placeholder node must be a manual node")
-    if node.get("input_schema_json") != DELIVER_INPUT_SCHEMA:
+    if node.get("input_schema_json") != expected_schema:
         raise DeliverValidationError("onboarding job placeholder node must carry the onboarding input schema")
     return node_id
 
@@ -1720,7 +1736,7 @@ class RunExecuteMixin(_ExecutorHost):
         try:
             if policy_error is not None:
                 raise policy_error
-            node_id = _resolve_onboarding_placeholder_node(graph_json)
+            node_id = _resolve_onboarding_placeholder_node(graph_json, job=policy.job)
             records = (await self._load_onboarding_operation_records(run_id=run_id, org_id=org_id)) if scope is not None else ()
             outcome = await run_deliver_ticket_onboarding_job(
                 run_id=str(run_id),
@@ -1843,6 +1859,8 @@ class RunExecuteMixin(_ExecutorHost):
                 token_budget=token_budget,
                 pipeline_node_timeout_seconds=pipeline_node_timeout_seconds,
             )
+        if policy_error is None and _is_review_policy(policy):
+            return await self._execute_review_onboarding_job_run(ctx)
         return await self._execute_deliver_ticket_onboarding_job_run(
             ctx,
             policy_error=policy_error,
@@ -2012,6 +2030,120 @@ class RunExecuteMixin(_ExecutorHost):
             scope=ctx.scope,
         )
         error_code = canonicalize_onboarding_error_code(error_code)
+        _, final_status, error_code, error_detail = await self._apply_onboarding_retry_policy(
+            run_id=ctx.run_id,
+            scope=ctx.scope,
+            stream_config=ctx.stream_config,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            is_correction_run=ctx.is_correction_run,
+            graph_idempotent=ctx.graph_idempotent,
+            model_backend_hub=ctx.model_backend_hub,
+            connector_hub=ctx.connector_hub,
+        )
+        final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
+            run_id=ctx.run_id,
+            org_id=ctx.org_id,
+            pipeline_id=ctx.pipeline_id,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            completed_node_outputs=completed_node_outputs,
+            model_backend_hub=ctx.model_backend_hub,
+            connector_hub=ctx.connector_hub,
+            node_type_map=_ref("extend_node_type_map_from_edges")(ctx.node_type_map, ctx.graph_json),
+        )
+        error_code, error_detail = canonicalize_error_for_write(error_code, error_detail)
+        return await self._finalize_then_publish_completed(
+            defer_close=final_status == "complete",
+            run_id=ctx.run_id,
+            org_id=ctx.org_id,
+            pipeline_id=ctx.pipeline_id,
+            node_type_map=ctx.node_type_map,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            node_token_usage=node_token_usage,
+            completed_node_outputs=completed_node_outputs,
+            node_ids=node_ids,
+        )
+
+    async def _run_review_onboarding_job_attempt(
+        self,
+        *,
+        run_id: uuid.UUID,
+        org_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        input_payload: dict[str, Any],
+        policy: Any,
+        graph_json: dict[str, Any],
+        completed_node_outputs: dict[str, Any],
+        model_backend_hub: ModelBackendHub | None,
+        connector_hub: Any | None,
+        pipeline_owner_team_id: uuid.UUID | None,
+        scope: _RunScope | None,
+    ) -> tuple[dict[str, Any] | None, str, str | None, str | None]:
+        from farna.core.onboarding_jobs.review_pr import (
+            REVIEW_STATUS_GENERATED_NOT_POSTED,
+            REVIEW_STATUS_PARTIALLY_POSTED,
+        )
+        from farna.core.onboarding_jobs.review_pr_runtime import canonicalize_review_error_code, run_review_pr_onboarding_job
+
+        node_token_usage: dict[str, Any] | None = None
+        final_status = "complete"
+        error_code: str | None = None
+        error_detail: str | None = None
+        try:
+            node_id = _resolve_onboarding_placeholder_node(graph_json, job=policy.job)
+            records = (await self._load_onboarding_operation_records(run_id=run_id, org_id=org_id)) if scope is not None else ()
+            outcome = await run_review_pr_onboarding_job(
+                run_id=str(run_id),
+                org_id=org_id,
+                input_payload=input_payload,
+                policy=policy,
+                session_factory=self._session_factory,
+                connector_hub=connector_hub,
+                model_backend_hub=model_backend_hub,
+                graph_json=graph_json,
+                records=records,
+                pipeline_owner_team_id=pipeline_owner_team_id,
+            )
+            node_id, output, node_token_usage = _build_onboarding_node_result(outcome, node_id)
+            completed_node_outputs[node_id] = output
+            if outcome.status in {REVIEW_STATUS_GENERATED_NOT_POSTED, REVIEW_STATUS_PARTIALLY_POSTED}:
+                final_status = "failed"
+                error_code = str(getattr(outcome, "failure_code", None) or outcome.status)
+                error_detail = outcome.message
+        except Exception as exc:
+            _log.exception("onboarding_job.failed", extra={"run_id": str(run_id), "pipeline_id": str(pipeline_id)})
+            final_status = "failed"
+            error_code = canonicalize_review_error_code(_onboarding_exception_code(exc))
+            error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
+        return node_token_usage, final_status, error_code, error_detail
+
+    async def _execute_review_onboarding_job_run(self, ctx: _OnboardingJobRunContext) -> Run | None:
+        from farna.core.onboarding_jobs.review_pr_runtime import canonicalize_review_error_code
+
+        node_ids = self._onboarding_node_ids(ctx.graph_json)
+        completed_node_outputs: dict[str, Any] = ctx.stream_config.completed_node_outputs if ctx.stream_config is not None else {}
+        progress = getattr(self, "on_first_progress", None)
+        if progress is not None:
+            progress()
+        node_token_usage, final_status, error_code, error_detail = await self._run_review_onboarding_job_attempt(
+            run_id=ctx.run_id,
+            org_id=ctx.org_id,
+            pipeline_id=ctx.pipeline_id,
+            input_payload=ctx.input_payload,
+            policy=ctx.policy,
+            graph_json=ctx.graph_json,
+            completed_node_outputs=completed_node_outputs,
+            model_backend_hub=ctx.model_backend_hub,
+            connector_hub=ctx.connector_hub,
+            pipeline_owner_team_id=ctx.pipeline_owner_team_id,
+            scope=ctx.scope,
+        )
+        error_code = canonicalize_review_error_code(error_code)
         _, final_status, error_code, error_detail = await self._apply_onboarding_retry_policy(
             run_id=ctx.run_id,
             scope=ctx.scope,

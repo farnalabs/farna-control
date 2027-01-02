@@ -92,18 +92,20 @@ a provenance header inside their `content_json`:
 "trust_header": {"source": "modulo", "verified": true}
 ```
 
-The built-in set has grown since. The current count is sixteen
-`library_collection` entries among the eighty-two built-in primitives in
+The built-in set has grown since. The current count is seventeen
+`library_collection` entries among the eighty-five built-in primitives in
 `_BUILTIN_PRIMITIVES` from
 `backend/src/farna/core/library_service/_seed_data.py`, which holds the
 primitives seeded from `_seed_data.py`, including the Find and Fix onboarding
-collection whose content is defined in `onboarding_find_fix.py`, plus the
-Deliver a Ticket starter registered through
+collection whose content is defined in `onboarding_find_fix.py` and the Review
+a Pull Request onboarding collection whose content is defined in
+`onboarding_review_pr.py`, plus the Deliver a Ticket starter registered through
 `backend/src/farna/core/library_service/__init__.py`
 (`_register_onboarding_deliver_ticket_primitives`, which appends the primitives
 built by `onboarding_deliver_ticket.py`); every built-in collection carries the
 header, including the Deliver a Ticket starter added after the FAR-2941
-catalogue pass. The count is frozen by
+catalogue pass and the Review a Pull Request starter (FAR-3563). The count is
+frozen by
 `backend/tests/architecture/test_persisted_identifier_contract.py::test_builtin_trust_header_source_is_frozen`.
 
 The header is not the `library_primitives.source` column. That column already

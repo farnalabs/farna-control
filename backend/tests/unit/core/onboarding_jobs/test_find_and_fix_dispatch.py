@@ -1397,7 +1397,7 @@ async def test_executor_ignores_non_find_and_fix_or_malformed_snapshot_config() 
     for snapshot in (
         SimpleNamespace(config_json=None),
         SimpleNamespace(config_json={}),
-        SimpleNamespace(config_json={"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}),
+        SimpleNamespace(config_json={"other": 1}),
     ):
         result = await executor._execute_onboarding_job_run(snapshot=snapshot, **base)
         assert result is None

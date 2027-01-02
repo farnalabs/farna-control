@@ -1,7 +1,7 @@
 """AzureReposConnector — async Azure Repos (Azure DevOps) API connector."""
 
 import base64
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 from urllib.parse import quote
 
@@ -26,6 +26,106 @@ from farna.connectors.base import (
 from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
 
+_API_VERSION = "api-version"
+
+
+def _entry_path(entry: dict[str, Any]) -> str:
+    path = (entry.get("item") or {}).get("path") or ""
+    return str(path).lstrip("/")
+
+
+def _azure_pr_refs(q: ConnectorQuery) -> tuple[str, str, str, str]:
+    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+    number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+    return project, repo, number, f"/{project}/_apis/git/repositories/{repo}/pullrequests/{number}"
+
+
+async def _azure_pr_change_entries(client: httpx.AsyncClient, q: ConnectorQuery) -> list[dict[str, Any]]:
+    _, _, _, base = _azure_pr_refs(q)
+    iterations_r = await client.get(f"{base}/iterations", params={_API_VERSION: "7.0"})
+    iterations_r.raise_for_status()
+    iterations = _safe_records(iterations_r.json(), "value") or [{"id": 1}]
+    iteration_id = iterations[-1].get("id", 1)
+    changes_r = await client.get(f"{base}/iterations/{iteration_id}/changes", params={_API_VERSION: "7.0"})
+    changes_r.raise_for_status()
+    return _safe_records(changes_r.json(), "changeEntries")
+
+
+async def _azure_pr_threads(client: httpx.AsyncClient, q: ConnectorQuery) -> list[dict[str, Any]]:
+    _, _, _, base = _azure_pr_refs(q)
+    r = await client.get(f"{base}/threads", params={_API_VERSION: "7.0"})
+    r.raise_for_status()
+    return _safe_records(r.json(), "value")
+
+
+async def _azure_query_repos(client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+    project = q.filters.get("project", "")
+    r = await client.get(
+        f"/{project}/_apis/git/repositories",
+        params={_API_VERSION: "7.0"},
+    )
+    r.raise_for_status()
+    body = r.json()
+    all_records = _safe_records(body, "value")
+    page_records, next_cursor = bounded_page(all_records, q.cursor, q.limit)
+    return ConnectorResult(
+        records=page_records,
+        total=_safe_paging_total(body, "count"),
+        next_cursor=next_cursor,
+    )
+
+
+async def _azure_query_file(client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+    project = q.filters["project"]
+    repo = q.filters["repo"]
+    path = q.filters["path"]
+    ref = q.filters.get("ref", "main")
+    r = await client.get(
+        f"/{project}/_apis/git/repositories/{repo}/items",
+        params={
+            "path": path,
+            "versionDescriptor.version": ref,
+            _API_VERSION: "7.0",
+        },
+    )
+    r.raise_for_status()
+    return ConnectorResult(records=[{"content": r.text, "path": path, "ref": ref}])
+
+
+async def _azure_query_pr_files(client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+    entries = await _azure_pr_change_entries(client, q)
+    records = [{"path": _entry_path(entry), "status": entry.get("changeType")} for entry in entries]
+    return ConnectorResult(records=records[: q.limit], total=len(records))
+
+
+async def _azure_query_pull_reviews(client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+    threads = await _azure_pr_threads(client, q)
+    return ConnectorResult(records=threads, total=len(threads))
+
+
+async def _azure_query_checks(client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+    ref = validate_code_source_ref(q.filters.get("sha") or q.filters.get("ref") or "")
+    r = await client.get(
+        f"/{project}/_apis/git/repositories/{repo}/commits/{quote(ref, safe='')}/statuses",
+        params={_API_VERSION: "7.0"},
+    )
+    r.raise_for_status()
+    body = r.json()
+    records = _safe_records(body, "value")
+    return ConnectorResult(records=records[: q.limit], total=len(records))
+
+
+_AZURE_QUERY_HANDLERS: dict[str, Callable[[httpx.AsyncClient, ConnectorQuery], Awaitable[ConnectorResult]]] = {
+    "repos": _azure_query_repos,
+    "file": _azure_query_file,
+    "pr_files": _azure_query_pr_files,
+    "pull_reviews": _azure_query_pull_reviews,
+    "checks": _azure_query_checks,
+}
+
 
 class AzureReposConnector(ConnectorBase):
     """Read/write Azure Repos via the Azure DevOps REST API v7.0.
@@ -44,6 +144,9 @@ class AzureReposConnector(ConnectorBase):
                    "state": "active"}
       "commits"  — list commits; filters: {"project": "...", "repo": "...",
                    "branch": "main"}
+      "pr_files" — list changed files of a pull request
+      "pull_reviews" — list pull request threads
+      "checks"   — list commit statuses for a commit SHA
 
     Supported write resources:
       "file"    — create/update a file via a commit; data: {"project": ...,
@@ -111,7 +214,7 @@ class AzureReposConnector(ConnectorBase):
             ) as client:
                 r = await client.get(
                     "https://app.vssps.visualstudio.com/_apis/profile/profiles/me",
-                    params={"api-version": "7.0"},
+                    params={_API_VERSION: "7.0"},
                 )
 
             if r.status_code != 200:
@@ -137,27 +240,14 @@ class AzureReposConnector(ConnectorBase):
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         async with self._client() as client:
             match q.resource:
-                case "repos":
-                    project = q.filters.get("project", "")
-                    r = await client.get(
-                        f"/{project}/_apis/git/repositories",
-                        params={"api-version": "7.0"},
-                    )
-                    r.raise_for_status()
-                    body = r.json()
-                    all_records = _safe_records(body, "value")
-                    page_records, next_cursor = bounded_page(all_records, q.cursor, q.limit)
-                    return ConnectorResult(
-                        records=page_records,
-                        total=_safe_paging_total(body, "count"),
-                        next_cursor=next_cursor,
-                    )
+                case resource if resource in _AZURE_QUERY_HANDLERS:
+                    return await _AZURE_QUERY_HANDLERS[resource](client, q)
                 case "repo":
                     project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
                     repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION: "7.0"},
                     )
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
@@ -167,7 +257,7 @@ class AzureReposConnector(ConnectorBase):
                     ref = validate_code_source_ref(q.filters.get("ref", "main"))
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
-                        params={"filter": f"heads/{ref}", "api-version": "7.0"},
+                        params={"filter": f"heads/{ref}", _API_VERSION: "7.0"},
                     )
                     r.raise_for_status()
                     body = r.json()
@@ -179,7 +269,7 @@ class AzureReposConnector(ConnectorBase):
                     repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
-                        params={"filter": "heads/", "api-version": "7.0"},
+                        params={"filter": "heads/", _API_VERSION: "7.0"},
                     )
                     r.raise_for_status()
                     body = r.json()
@@ -192,7 +282,7 @@ class AzureReposConnector(ConnectorBase):
                     tree_params: dict[str, Any] = {
                         "recursionLevel": "full",
                         "versionDescriptor.version": ref,
-                        "api-version": "7.0",
+                        _API_VERSION: "7.0",
                     }
                     if q.filters.get("path") and q.filters["path"] != ".":
                         tree_params["scopePath"] = q.filters["path"]
@@ -208,32 +298,17 @@ class AzureReposConnector(ConnectorBase):
                     number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/pullrequests/{number}",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION: "7.0"},
                     )
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
-                case "file":
-                    project = q.filters["project"]
-                    repo = q.filters["repo"]
-                    path = q.filters["path"]
-                    ref = q.filters.get("ref", "main")
-                    r = await client.get(
-                        f"/{project}/_apis/git/repositories/{repo}/items",
-                        params={
-                            "path": path,
-                            "versionDescriptor.version": ref,
-                            "api-version": "7.0",
-                        },
-                    )
-                    r.raise_for_status()
-                    return ConnectorResult(records=[{"content": r.text, "path": path, "ref": ref}])
                 case "pulls":
                     project = q.filters["project"]
                     repo = q.filters["repo"]
                     state = q.filters.get("state", "active")
                     params: dict[str, Any] = {
                         "searchCriteria.status": state,
-                        "api-version": "7.0",
+                        _API_VERSION: "7.0",
                     }
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/pullrequests",
@@ -253,7 +328,7 @@ class AzureReposConnector(ConnectorBase):
                     branch = q.filters.get("branch", "main")
                     params = {
                         "searchCriteria.itemVersion.version": branch,
-                        "api-version": "7.0",
+                        _API_VERSION: "7.0",
                     }
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/commits",
@@ -278,7 +353,7 @@ class AzureReposConnector(ConnectorBase):
                     branch_name = validate_code_source_ref(payload.data["branch"])
                     refs_r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
-                        params={"filter": f"heads/{source_ref}", "api-version": "7.0"},
+                        params={"filter": f"heads/{source_ref}", _API_VERSION: "7.0"},
                     )
                     refs_r.raise_for_status()
                     exact_name = f"refs/heads/{source_ref}"
@@ -290,7 +365,7 @@ class AzureReposConnector(ConnectorBase):
                     ref_body = [{"name": target_ref, "oldObjectId": "0" * 40, "newObjectId": source_sha}]
                     r = await client.post(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION: "7.0"},
                         json=ref_body,
                     )
                     r.raise_for_status()
@@ -309,7 +384,7 @@ class AzureReposConnector(ConnectorBase):
                     # Get the current commit ID for the branch
                     refs_r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
-                        params={"filter": f"heads/{branch}", "api-version": "7.0"},
+                        params={"filter": f"heads/{branch}", _API_VERSION: "7.0"},
                     )
                     refs_r.raise_for_status()
                     refs_body = refs_r.json()
@@ -343,7 +418,7 @@ class AzureReposConnector(ConnectorBase):
                     }
                     r = await client.post(
                         f"/{project}/_apis/git/repositories/{repo}/pushes",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION: "7.0"},
                         json=body,
                     )
                     r.raise_for_status()
@@ -361,7 +436,7 @@ class AzureReposConnector(ConnectorBase):
                         body["description"] = payload.data["description"]
                     r = await client.post(
                         f"/{project}/_apis/git/repositories/{repo}/pullrequests",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION: "7.0"},
                         json=body,
                     )
                     r.raise_for_status()
