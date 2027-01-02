@@ -311,7 +311,7 @@ async def collect_review_context(
         path = item.get("path")
         if not isinstance(path, str) or not path:
             continue
-        if str(item.get("status") or "").lower() == "deleted":
+        if str(item.get("status") or "").lower() in {"deleted", "removed", "delete"}:
             continue
         try:
             content = await adapter.read_file(path, ref=ref, repository=repository, owner=owner)
@@ -496,6 +496,11 @@ def _already_posted(
     evidence = _evidence(context, review, key=key, target=target, marker=marker)
     pr_url = str(context.pull_request.get("url") or "")
     safe_review_id = redact_secrets(str(review_id)) if review_id else None
+    safe_record = record
+    if record is not None and record.identifier is not None:
+        safe_identifier = redact_secrets(str(record.identifier))
+        if safe_identifier != record.identifier:
+            safe_record = OperationRecord(key=record.key, operation=record.operation, identifier=safe_identifier)
     review_url = _review_url(pr_url, safe_review_id, context.provider)
     audit_event = build_audit_event(
         AuditEventType.REVIEW_RECORDED,
@@ -510,7 +515,7 @@ def _already_posted(
         operation_key=key,
         review_id=safe_review_id,
         review_url=review_url or None,
-        operation_record=record,
+        operation_record=safe_record,
         audit_event=audit_event,
     )
 

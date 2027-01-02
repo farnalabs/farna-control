@@ -16,7 +16,7 @@ from typing import Any, cast
 from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 
-from farna.connectors.base import ConnectorPermissionError, validate_code_source_number
+from farna.connectors.base import validate_code_source_number
 from farna.connectors.code_source import (
     CodeSource,
     CodeSourceAdapter,
@@ -26,11 +26,21 @@ from farna.connectors.code_source import (
     require_capability,
 )
 from farna.core.connector_hub import ConnectorNotFoundError
-from farna.core.cost_controller.breakdown.params import INPUT_TOKEN_RATE, OUTPUT_TOKEN_RATE
 from farna.core.library_service.onboarding_review_pr import REVIEW_INPUT_SCHEMA, REVIEW_PROMPT
 from farna.core.model_backend_hub import BackendDecryptError, BackendNotFoundError, BackendUnavailableError
 from farna.core.onboarding_jobs.agent_reply import extract_json_object, response_text
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for, validate_credential_scopes
+from farna.core.onboarding_jobs.deliver_ticket_runtime import (
+    _usable_backend,
+    _usage_cost,
+    _usage_tokens,
+    _visible_connector_rows,
+)
+from farna.core.onboarding_jobs.find_and_fix_runtime import (
+    _connector_read_permitted,
+    _first_graph_agent_id,
+    _model_backend_usable,
+)
 from farna.core.onboarding_jobs.idempotency import OperationRecord
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.onboarding_jobs.review_pr import (
@@ -44,7 +54,7 @@ from farna.core.onboarding_jobs.review_pr import (
     execute_review_job,
 )
 from farna.core.onboarding_jobs.untrusted import redact_secrets
-from farna.core.team_visibility import connector_team_mismatch, model_backend_team_mismatch
+from farna.core.team_visibility import model_backend_team_mismatch
 from farna.db.background import background_session
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
@@ -251,17 +261,6 @@ async def _active_connector_rows(*, org_id: uuid.UUID, session_factory: Callable
     return list(rows)
 
 
-def _connector_read_permitted(connector_hub: Any, connector_id: Any) -> bool:
-    acl_getter = getattr(connector_hub, "acl", None)
-    if not callable(acl_getter):
-        return True
-    try:
-        acl_getter(connector_id).check("read")
-    except ConnectorPermissionError:
-        return False
-    return True
-
-
 async def resolve_review_adapter(
     request: ReviewInput,
     *,
@@ -276,7 +275,7 @@ async def resolve_review_adapter(
     rows = await _active_connector_rows(org_id=org_id, session_factory=session_factory, connector_type_id=request.provider.value)
     if not rows:
         raise ReviewJobError(f"no active {request.provider.value} connector is available", error_code="review_connector_unavailable")
-    usable = [row for row in rows if not connector_team_mismatch(getattr(row, "visibility", "org"), getattr(row, "owner_team_id", None), pipeline_owner_team_id)]
+    usable = _visible_connector_rows(rows, pipeline_owner_team_id=pipeline_owner_team_id)
     if not usable:
         raise ReviewJobError(f"no connector usable by this pipeline is available for {request.provider.value}", error_code="review_connector_forbidden")
     if len(usable) > 1:
@@ -289,24 +288,6 @@ async def resolve_review_adapter(
     if not _connector_read_permitted(connector_hub, row.id):
         raise ReviewJobError(f"the selected {request.provider.value} connector does not permit reading pull requests", error_code="review_connector_forbidden")
     return CodeSourceAdapter(connector, request.provider, owner=request.owner, repository=request.repository)
-
-
-def _first_graph_agent_id(graph_json: Mapping[str, Any]) -> uuid.UUID | None:
-    for node in graph_json.get("nodes", []) or []:
-        if not isinstance(node, Mapping):
-            continue
-        raw_agent = node.get("agent_id")
-        if not isinstance(raw_agent, str):
-            continue
-        try:
-            return uuid.UUID(raw_agent)
-        except ValueError:
-            continue
-    return None
-
-
-def _model_backend_usable(backend: Any) -> bool:
-    return getattr(backend, "status", None) == "active" and getattr(backend, "tier", None) != "in_dev" and bool(getattr(backend, "credentials_ciphertext", None))
 
 
 async def _declared_agent_backend_id(
@@ -365,36 +346,12 @@ async def _resolve_backend_id(
         if declared is not None:
             return declared
     rows = await _active_model_backend_rows(org_id=org_id, session_factory=session_factory)
-    usable = [row for row in rows if _model_backend_usable(row) and not model_backend_team_mismatch(getattr(row, "visibility", "org"), getattr(row, "owner_team_id", None), pipeline_owner_team_id)]
+    usable = [row for row in rows if _usable_backend(row, pipeline_owner_team_id)]
     if not usable:
         raise ReviewJobError("no usable model backend is configured for the review-a-pr agent", error_code="review_model_backend_unavailable")
     if len(usable) > 1:
         raise ReviewJobError("multiple usable model backends are configured; select exactly one", error_code="review_model_backend_ambiguous")
     return cast(uuid.UUID, usable[0].id)
-
-
-def _usage_tokens(usage: Any) -> dict[str, int]:
-    if not isinstance(usage, Mapping):
-        return {}
-    values: dict[str, int | None] = {}
-    for key in ("input_tokens", "output_tokens", "total_tokens"):
-        raw = usage.get(key)
-        if isinstance(raw, bool) or not isinstance(raw, int | float) or raw < 0:
-            values[key] = None
-        else:
-            values[key] = int(raw)
-    if values["input_tokens"] is None and values["output_tokens"] is None and values["total_tokens"] is None:
-        return {}
-    input_tokens = values["input_tokens"] or 0
-    output_tokens = values["output_tokens"] or 0
-    total_tokens = values["total_tokens"] if values["total_tokens"] is not None else input_tokens + output_tokens
-    return {"input_tokens": input_tokens, "output_tokens": output_tokens, "total_tokens": total_tokens}
-
-
-def _usage_cost(usage: Mapping[str, int] | None) -> float:
-    if not usage:
-        return 0.0
-    return float(usage.get("input_tokens", 0)) * float(INPUT_TOKEN_RATE) + float(usage.get("output_tokens", 0)) * float(OUTPUT_TOKEN_RATE)
 
 
 class _ReviewModelInvoker:

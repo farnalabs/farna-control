@@ -1056,3 +1056,61 @@ async def test_execute_review_job_redacts_secret_shaped_review_id() -> None:
     assert outcome.review_id is not None
     assert SECRET_TOKEN not in outcome.review_id
     assert SECRET_TOKEN not in repr(outcome.to_dict())
+
+
+async def test_execute_review_job_redacts_secret_shaped_existing_review_id() -> None:
+    adapter = FakeReviewAdapter()
+    key = operation_key(job=JobKind.REVIEW_A_PR, target="owner/repo#7", operation="review.post", run_id="run-1")
+    marker = review_marker(key)
+    adapter.reviews = [{"id": SECRET_TOKEN, "body": f"summary\n\n{marker}"}]
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_ALREADY_POSTED
+    assert outcome.review_id is not None
+    assert SECRET_TOKEN not in outcome.review_id
+    assert outcome.operation_record is not None
+    assert outcome.operation_record.identifier is not None
+    assert SECRET_TOKEN not in outcome.operation_record.identifier
+    assert SECRET_TOKEN not in repr(outcome.to_dict())
+
+
+async def test_execute_review_job_redacts_secret_shaped_recorded_review_id() -> None:
+    adapter = FakeReviewAdapter()
+    key = operation_key(job=JobKind.REVIEW_A_PR, target="owner/repo#7", operation="review.post", run_id="run-1")
+    records = [OperationRecord(key=key, operation="review.post", identifier=SECRET_TOKEN)]
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+        records=records,
+    )
+    assert outcome.status == REVIEW_STATUS_ALREADY_POSTED
+    assert outcome.operation_record is not None
+    assert outcome.operation_record.identifier is not None
+    assert SECRET_TOKEN not in outcome.operation_record.identifier
+    assert SECRET_TOKEN not in repr(outcome.to_dict())
+
+
+async def test_collect_review_context_skips_removed_and_delete_statuses() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.files = [
+        {"path": "removed.py", "status": "removed"},
+        {"path": "deleted.py", "status": "Delete"},
+        {"path": "kept.py", "status": "modified"},
+    ]
+    adapter.file_contents = {"kept.py": "content"}
+    context = await collect_review_context(adapter, "7", repository="repo", owner="owner")
+    read_paths = [call[1] for call in adapter.calls if call[0] == "read_file"]
+    assert read_paths == ["kept.py"]
+    assert [item["path"] for item in context.file_contents] == ["kept.py"]
