@@ -397,8 +397,8 @@ operator-facing contract lives in `docs/operations/backup.md`.
       explicit out-of-band backup acknowledgement instead through the one shared
       gate (`farna.launcher.backup_gate`). A pending migration fails before
       `alembic upgrade heads` unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the
-      backup reference, the target release and a backup taken within the last
-      24 hours (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`);
+      backup reference, the target release and a backup at most 24 hours
+      old (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`);
       an acknowledgement naming a different release or a backup older than 24
       hours is rejected as stale, and a naive, unparseable, placeholder or
       future-dated (beyond a 5-minute clock-skew tolerance) timestamp is
@@ -489,7 +489,7 @@ and asserts the purge is not visible) and at the unit level by
   procedure for both and enforces it through the one shared helper
   (`farna.launcher.backup_gate`): when a migration is pending,
   `FARNA_CONTROL_UPGRADE_BACKUP_ACK` must name the backup reference, THIS
-  target release and a backup taken within the last 24 hours
+  target release and a backup at most 24 hours old
   (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`); a
   missing, malformed, stale or future-dated acknowledgement fails before
   `alembic upgrade heads` with the exact `pg_dump` / `farna-control backup`
@@ -533,17 +533,31 @@ and asserts the purge is not visible) and at the unit level by
 
 ## QA History
 
+- 2027-01-01 (FAR-3831): the FAR-3272 backup acknowledgement gate was bound to
+  the migration head rather than the age of the backup, so an acknowledgement
+  naming a matching release and head accepted any backup, however old.
+  Replaced the head binding with a 24-hour freshness window: the
+  acknowledgement names the backup's completion time in UTC
+  (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an
+  explicit UTC offset, converted to UTC>`), and is accepted only when it names
+  the target release and the backup is at most 24 hours old; a naive,
+  unparseable, placeholder or future-dated (beyond a 5-minute clock-skew
+  tolerance) timestamp is rejected. Provider-managed backups (Fly Postgres WAL
+  backups listed by `fly postgres backup list`) were documented as a valid
+  recovery point. Verified by the whole gate suite in
+  `test_migration_backup_gate.py`, including the exact 24-hour boundary and the
+  5-minute future skew limits.
+
 - 2026-12-25 (FAR-3272): Fly's release command and Railway's boot entrypoint
   had no pre-upgrade snapshot and nothing enforced the runbook's out-of-band
   backup step; the Fly boot entrypoint additionally kept an unguarded 10-attempt
   `alembic upgrade heads` fallback. Added one shared gate
-  (`farna.launcher.backup_gate`) requiring a `FARNA_CONTROL_UPGRADE_BACKUP_ACK`
-  bound to the target release and to a backup taken within the last 24 hours
-  before a pending migration on both paths, removed the Fly boot fallback
-  (ahead/at-head serves; behind fails loudly naming `/release.sh`), and
-  documented provider-managed database backups as a valid recovery point.
-  Executed both entrypoints with stubbed binaries against throwaway databases
-  in `test_migration_backup_gate.py`.
+  (`farna.launcher.backup_gate`) requiring a release/head-bound
+  `FARNA_CONTROL_UPGRADE_BACKUP_ACK` before a pending migration on both paths,
+  removed the Fly boot fallback (ahead/at-head serves; behind fails loudly
+  naming `/release.sh`), and documented provider-managed database backups as a
+  valid recovery point. Executed both entrypoints with stubbed binaries against
+  throwaway databases in `test_migration_backup_gate.py`.
 
 - 2026-12-04 (FAR-2949): `farna-control backup` now builds the whole archive
   from one exported PostgreSQL snapshot. Previously `database.sql` was a
