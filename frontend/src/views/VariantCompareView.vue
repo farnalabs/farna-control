@@ -212,14 +212,12 @@
                       >—</span>
                     </div>
                     <div v-if="getNodeCheckResults(node, v.name).length > 0" class="flex flex-wrap gap-1">
-                      <span
+                      <CheckResultDetail
                         v-for="er in getNodeCheckResults(node, v.name)"
                         :key="er.check_id"
-                        class="inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground"
-                        :title="er.detail ?? undefined"
-                      >
-                        {{ er.score !== null ? er.score.toFixed(2) : '-' }}
-                      </span>
+                        :result="er"
+                        :currency-code="currencyCode"
+                      />
                     </div>
                   </div>
                 </td>
@@ -257,6 +255,9 @@
                     </div>
                     <div class="text-muted-foreground">
                       {{ $t('views.variantCompare.cost', { cost: s.totalCost !== null ? formatMoney(Number(s.totalCost), currencyCode, 6) : '—' }) }}
+                    </div>
+                    <div v-if="s.suiteCostLabel" class="check-result-cost text-muted-foreground">
+                      {{ s.suiteCostLabel }}<template v-if="s.suiteEstimatedCostUsd !== null"> {{ formatMoney(Number(s.suiteEstimatedCostUsd), currencyCode, 6) }}</template>
                     </div>
                     <div class="text-muted-foreground">
                       {{ $t('views.variantCompare.tokens', { count: s.tokenTotal !== null ? s.tokenTotal.toLocaleString() : '—' }) }}
@@ -366,6 +367,8 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import Select from '../components/shared/AppSelect.vue'
 import VariantGroupBuilder from '../components/variants/VariantGroupBuilder.vue'
+import CheckResultDetail from '../components/check/CheckResultDetail.vue'
+import type { VariantBatchRunCheck } from '../lib/api/variantBatches'
 import { DataTable, type Column, type DataTableRow } from '../components/ui/data-table'
 import { formatMoney } from '../lib/money'
 import { useOrgCurrency } from '../composables/useOrgCurrency'
@@ -379,15 +382,13 @@ type VariantGroup = components['schemas']['VariantGroupResponse']
 type PipelineResponse = components['schemas']['PipelineResponse']
 type RunResponse = components['schemas']['RunResponse']
 type RunIOResponse = components['schemas']['RunIOResponse']
-interface RunCheckItem {
-  check_id: string
-  node_id: string
-  passed: boolean
-  score: number | null
-  detail?: string | null
-}
+type RunCheckItem = VariantBatchRunCheck
 
-interface RunCheckListResponse { items?: RunCheckItem[] }
+interface RunCheckListResponse {
+  items?: RunCheckItem[]
+  suite_estimated_cost_usd?: number | null
+  suite_cost_label?: string | null
+}
 interface VariantDefinition {
   [key: string]: unknown
   name: string
@@ -399,6 +400,8 @@ interface RunEntry {
   variantName: string
   runStatus: string
   totalCostUsd: number | null
+  suiteEstimatedCostUsd: number | null
+  suiteCostLabel: string | null
   tokenConsumption: Record<string, unknown> | null
   nodeOutputs: Record<string, unknown> | null
   checkResults: RunCheckItem[]
@@ -587,6 +590,8 @@ const summaryByVariant = computed(() => {
     name: string
     passRate: number | null
     totalCost: number | null
+    suiteEstimatedCostUsd: number | null
+    suiteCostLabel: string | null
     tokenTotal: number | null
     approved: number
     rejected: number
@@ -602,6 +607,8 @@ const summaryByVariant = computed(() => {
       name: entry.variantName,
       passRate: totalCount > 0 ? (passCount / totalCount) * 100 : null,
       totalCost: entry.totalCostUsd,
+      suiteEstimatedCostUsd: entry.suiteEstimatedCostUsd,
+      suiteCostLabel: entry.suiteCostLabel,
       tokenTotal: tc?.total_tokens ?? null,
       approved: 0,
       rejected: 0,
@@ -616,6 +623,8 @@ const summaryByVariant = computed(() => {
         name: v.name,
         passRate: null,
         totalCost: null,
+        suiteEstimatedCostUsd: null,
+        suiteCostLabel: null,
         tokenTotal: null,
         approved: 0,
         rejected: 0,
@@ -739,6 +748,8 @@ function seedFiredRuns() {
       variantName: r.variant_name,
       runStatus: 'pending',
       totalCostUsd: null,
+      suiteEstimatedCostUsd: null,
+      suiteCostLabel: null,
       tokenConsumption: null,
       nodeOutputs: null,
       checkResults: [],
@@ -803,6 +814,8 @@ async function runVariants() {
       variantName: variant_name,
       runStatus: 'pending',
       totalCostUsd: null,
+      suiteEstimatedCostUsd: null,
+      suiteCostLabel: null,
       tokenConsumption: null,
       nodeOutputs: null,
       checkResults: [],
@@ -910,6 +923,8 @@ async function fetchRunChecks(runId: string, variantName: string) {
         runEntries.value.set(variantName, {
           ...existing,
           checkResults: checkResp.items ?? [],
+          suiteEstimatedCostUsd: checkResp.suite_estimated_cost_usd ?? null,
+          suiteCostLabel: checkResp.suite_cost_label ?? null,
         })
       }
     }

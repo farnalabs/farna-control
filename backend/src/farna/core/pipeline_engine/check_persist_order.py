@@ -361,6 +361,18 @@ async def _compute_check_result_async(
     return check_result
 
 
+def _cascade_columns(verdict: Any) -> tuple[Any, bool, Any, Any]:
+    if verdict is None:
+        return None, False, None, None
+    estimated = getattr(verdict, "estimated_cost_usd", None)
+    return (
+        getattr(verdict, "question_set_hash", None),
+        bool(getattr(verdict, "escalated", False)),
+        verdict.cost_basis.value if hasattr(verdict, "cost_basis") else None,
+        Decimal(str(estimated)) if estimated is not None else None,
+    )
+
+
 async def _persist_check_outcome(
     check_def: CheckDefDTO,
     check_result: EngineCheckResult,
@@ -395,6 +407,7 @@ async def _persist_check_outcome(
             if verdict is not None:
                 scrubbed_judge, _changed = scrub_credentials(verdict.to_json(), sentinel=REDACTED_VALUE, scrub_keys=True)
                 judge_result_json = scrubbed_judge
+            question_set_hash, escalated, cost_basis, estimated_cost_usd = _cascade_columns(verdict)
             check_result_row = CheckResultModel(
                 organisation_id=org_id,
                 run_id=run_id,
@@ -409,6 +422,10 @@ async def _persist_check_outcome(
                 judge_result_json=judge_result_json,
                 judge_confidence_kind=(verdict.confidence_kind.value if verdict is not None else None),
                 error_code=(verdict.error_code.value if verdict is not None and verdict.error_code is not None else None),
+                question_set_hash=question_set_hash,
+                escalated=escalated,
+                cost_basis=cost_basis,
+                estimated_cost_usd=estimated_cost_usd,
                 detail=scrub_text_credentials(check_result.detail) or "",
             )
             session.add(check_result_row)

@@ -34,6 +34,7 @@ from farna.core.check_engine.typed_judge import (
     is_legacy_judge_config,
     record_legacy_execution,
 )
+from farna.core.check_engine.typed_judge.cascade import CascadeReservationRejectedError
 from farna.core.check_engine.typed_judge.envelope import JudgeOutcome, error_verdict
 
 _log = logging.getLogger(__name__)
@@ -788,6 +789,10 @@ class CheckEngine:
             raw = callable_fn(*callable_args)
         except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
             raise
+        except CascadeReservationRejectedError:
+            # A suite-budget reservation rejection is an orchestration outcome,
+            # never a per-case judge failure; propagate it to the suite loop.
+            raise
         except Exception as exc:
             return CheckEngine._judge_failure_result(exc, check_def=check_def, run_id=run_id)
         return CheckEngine._finalize_judge_result(
@@ -810,6 +815,10 @@ class CheckEngine:
         try:
             raw = await callable_fn(*callable_args)
         except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
+            raise
+        except CascadeReservationRejectedError:
+            # A suite-budget reservation rejection is an orchestration outcome,
+            # never a per-case judge failure; propagate it to the suite loop.
             raise
         except Exception as exc:
             return CheckEngine._judge_failure_result(exc, check_def=check_def, run_id=run_id)

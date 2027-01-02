@@ -124,6 +124,8 @@ class TestRunToVariantRun:
         assert result["run_status"] == "complete"
         assert result["pass_rate"] == pytest.approx(0.8)
         assert result["total_cost_usd"] == pytest.approx(0.05)
+        assert result["total_cost_label"] == "Recorded run cost"
+        assert result["suite_cost_label"] == "Cost unavailable"
         assert result["total_tokens"] == 5000
         assert result["node_outputs"] == {"agent1": {"text": "hello"}}
         assert len(result["check_results"]) == 1
@@ -170,6 +172,17 @@ class TestRunToVariantRun:
         )
         result = _run_to_variant_run(run, check_stats={}, check_results=[], node_outputs=None)
         assert result["input_label"] is None
+
+    def test_maps_suite_estimated_cost_label(self) -> None:
+        run = _make_run(status="complete")
+        result = _run_to_variant_run(
+            run,
+            check_stats={run.id: (1, 1)},
+            check_results=[{"check_id": "e1", "passed": True, "cost_applicable": True, "cost_available": True, "estimated_cost_usd": 0.002}],
+            node_outputs=None,
+        )
+        assert result["suite_estimated_cost_usd"] == pytest.approx(0.002)
+        assert result["suite_cost_label"] == "Estimated suite cost"
 
     def test_maps_node_token_usage_breakdown(self) -> None:
         run = _make_run(

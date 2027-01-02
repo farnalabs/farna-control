@@ -33,12 +33,59 @@ export type VariantRunStatus =
 
 export type VariantBatchStatus = 'pending' | 'running' | 'partial' | 'complete' | 'failed' | 'cancelled'
 
+export interface CheckQuestionResult {
+  question_id: string | null
+  answer: string | number | boolean | null
+  passed: boolean | null
+  confidence: number | null
+  pass_confidence: number | null
+  probabilities: Record<string, number> | null
+  vetoed: boolean
+  detail: string
+}
+
+export interface CheckCascadeRungResult {
+  rung: number | null
+  judge: Record<string, unknown> | null
+  judge_display: string | null
+  outcome: string | null
+  score: number | null
+  confidence: number | null
+  confidence_kind: string | null
+  confidence_label: string | null
+  latency_ms: number | null
+  usage: Record<string, unknown> | null
+  cost_basis: string
+  estimated_cost_usd: number | null
+  vetoed: boolean
+  error_code: string | null
+}
+
 export interface VariantBatchRunCheck {
   check_id: string
-  node_id: string
+  node_id: string | null
   passed: boolean
   score: number | null
   detail?: string | null
+  outcome?: string | null
+  escalated?: boolean
+  cascade_heuristic?: boolean
+  cascade_heuristic_label?: string | null
+  vetoed?: boolean
+  confidence?: number | null
+  confidence_kind?: string | null
+  /** Server-composed display text; render verbatim, never compose in a view. */
+  confidence_label?: string | null
+  /** Server-composed judge label; render verbatim. */
+  judge_display?: string | null
+  questions?: CheckQuestionResult[]
+  rungs?: CheckCascadeRungResult[]
+  question_set_hash?: string | null
+  cost_basis?: string | null
+  estimated_cost_usd?: number | null
+  cost_available?: boolean
+  cost_applicable?: boolean
+  cost_label?: string | null
 }
 
 /** Per-node token usage for one variant run (feat-variants per-token comparison). */
@@ -60,6 +107,9 @@ export interface VariantBatchRun {
   run_status: VariantRunStatus
   pass_rate: number | null
   total_cost_usd: number | null
+  total_cost_label?: string | null
+  suite_estimated_cost_usd?: number | null
+  suite_cost_label?: string | null
   total_tokens: number | null
   /** Per-node token breakdown keyed by node id/label; null when not recorded. */
   node_token_usage: Record<string, VariantNodeTokenUsage> | null

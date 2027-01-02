@@ -586,12 +586,14 @@ def test_update_suite_alerting_rejects_operators() -> None:
 def test_list_run_checks_returns_paginated_results(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     run = MagicMock()
+    page_row = _check_result_row(_CHECK_ID)
     _queue_execute(
         session,
         [
             _result(scalar_one_or_none=run),  # run lookup
             _result(scalar=1),  # total count
-            _result(rows=[_check_result_row(_CHECK_ID)]),  # page rows
+            _result(rows=[page_row]),  # page rows
+            _result(rows=[page_row]),  # all rows for suite cost summary
         ],
     )
 
@@ -609,6 +611,34 @@ def test_list_run_checks_returns_paginated_results(client: tuple[TestClient, Asy
     assert item["score"] == pytest.approx(0.8)
 
 
+def test_list_run_checks_returns_suite_cost_label(client: tuple[TestClient, AsyncMock]) -> None:
+    http, session = client
+    run = MagicMock()
+    row = _check_result_row(_CHECK_ID)
+    row.judge_result_json = {"judge": {"mechanism": "model_backend", "model": "m"}}
+    row.escalated = False
+    row.cost_basis = "provider_reported"
+    row.estimated_cost_usd = 0.002
+    row.question_set_hash = "abc"
+    _queue_execute(
+        session,
+        [
+            _result(scalar_one_or_none=run),
+            _result(scalar=1),
+            _result(rows=[row]),
+            _result(rows=[row]),
+        ],
+    )
+
+    resp = http.get(f"/api/v1/runs/{_RUN_ID}/checks")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["suite_estimated_cost_usd"] == pytest.approx(0.002)
+    assert body["suite_cost_label"] == "Estimated suite cost"
+    assert body["items"][0]["cost_label"] == "Provider-reported estimate"
+
+
 def test_list_run_checks_unknown_run_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     session.execute = AsyncMock(return_value=_result(scalar_one_or_none=None))
@@ -624,12 +654,14 @@ def test_list_run_checks_applies_node_and_check_filters(client: tuple[TestClient
     http, session = client
     run = MagicMock()
     filter_node_id = uuid.uuid4()
+    page_row = _check_result_row(_CHECK_ID)
     _queue_execute(
         session,
         [
             _result(scalar_one_or_none=run),  # run lookup
             _result(scalar=1),  # total count
-            _result(rows=[_check_result_row(_CHECK_ID)]),  # page rows
+            _result(rows=[page_row]),  # page rows
+            _result(rows=[page_row]),  # all rows for suite cost summary
         ],
     )
 

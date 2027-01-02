@@ -267,7 +267,11 @@ describe('VariantCompareView', () => {
       }
       if (url === '/api/v1/runs/{run_id}/checks') {
         return Promise.resolve({
-          data: { items: [{ check_id: 'e1', node_id: 'node-a', passed: true, score: 0.99 }] },
+          data: {
+            items: [{ check_id: 'e1', node_id: 'node-a', passed: true, score: 0.99 }],
+            suite_estimated_cost_usd: 0.002,
+            suite_cost_label: 'Estimated suite cost',
+          },
           error: undefined,
         })
       }
@@ -302,6 +306,8 @@ describe('VariantCompareView', () => {
     expect(text).toContain('"count":"4,500"')
     expect(text).toContain('100%')
     expect(text).toContain('"cost":"$1.230000"')
+    expect(text).toContain('Estimated suite cost')
+    expect(text).toContain('$0.002000')
     // var-b has no run data — its pass-rate cell shows an em dash
     expect(text).toContain('—')
     vi.useRealTimers()

@@ -16243,6 +16243,16 @@ export interface components {
             pass_rate: number;
             /** Total Definitions */
             total_definitions: number;
+            /**
+             * Error Count
+             * @default 0
+             */
+            error_count: number;
+            /**
+             * Error Rate
+             * @default 0
+             */
+            error_rate: number;
         };
         /** CheckDatasetListResponse */
         CheckDatasetListResponse: {
@@ -22054,6 +22064,11 @@ export interface components {
             total_checks: number;
             /** Passed Checks */
             passed_checks: number;
+            /**
+             * Error Checks
+             * @default 0
+             */
+            error_checks: number;
         };
         /**
          * OnboardingPipelineRequest
@@ -24837,6 +24852,8 @@ export interface components {
             check_name: string;
             /** Check Type */
             check_type: string;
+            /** Outcome */
+            outcome: string;
             /** Passed */
             passed: boolean;
             /** Score */
@@ -25089,6 +25106,20 @@ export interface components {
             trend: string;
             /** Affected Run Ids */
             affected_run_ids: string[];
+            /** Check Definition Version */
+            check_definition_version?: number | null;
+            /** Question Set Hash */
+            question_set_hash?: string | null;
+            /**
+             * Recent Error Count
+             * @default 0
+             */
+            recent_error_count: number;
+            /**
+             * Baseline Error Count
+             * @default 0
+             */
+            baseline_error_count: number;
         };
         /** RegressionAlertsResponse */
         RegressionAlertsResponse: {
@@ -25621,6 +25652,10 @@ export interface components {
             page: number;
             /** Page Size */
             page_size: number;
+            /** Suite Estimated Cost Usd */
+            suite_estimated_cost_usd?: number | null;
+            /** Suite Cost Label */
+            suite_cost_label?: string | null;
         };
         /**
          * RunCheckResultResponse
@@ -25657,6 +25692,57 @@ export interface components {
             resolved_at: string | null;
             /** Resolved By */
             resolved_by: string | null;
+            /**
+             * Escalated
+             * @default false
+             */
+            escalated: boolean;
+            /**
+             * Cascade Heuristic
+             * @default false
+             */
+            cascade_heuristic: boolean;
+            /** Cascade Heuristic Label */
+            cascade_heuristic_label?: string | null;
+            /**
+             * Vetoed
+             * @default false
+             */
+            vetoed: boolean;
+            /** Confidence */
+            confidence?: number | null;
+            /** Confidence Kind */
+            confidence_kind?: string | null;
+            /** Confidence Label */
+            confidence_label?: string | null;
+            /** Judge Display */
+            judge_display?: string | null;
+            /** Questions */
+            questions?: {
+                [key: string]: unknown;
+            }[];
+            /** Rungs */
+            rungs?: {
+                [key: string]: unknown;
+            }[];
+            /** Question Set Hash */
+            question_set_hash?: string | null;
+            /** Cost Basis */
+            cost_basis?: string | null;
+            /** Estimated Cost Usd */
+            estimated_cost_usd?: number | null;
+            /**
+             * Cost Available
+             * @default false
+             */
+            cost_available: boolean;
+            /**
+             * Cost Applicable
+             * @default false
+             */
+            cost_applicable: boolean;
+            /** Cost Label */
+            cost_label?: string | null;
         };
         /** RunConcurrencyResponse */
         RunConcurrencyResponse: {
@@ -28970,6 +29056,11 @@ export interface components {
             passed: number;
             /** Failed */
             failed: number;
+            /**
+             * Error Count
+             * @default 0
+             */
+            error_count: number;
         };
         /**
          * TriageFallbackRateResponse
@@ -29146,6 +29237,11 @@ export interface components {
             passed: number;
             /** Failed */
             failed: number;
+            /**
+             * Error Count
+             * @default 0
+             */
+            error_count: number;
         };
         /**
          * UnattributedErrorEvent
@@ -29524,6 +29620,59 @@ export interface components {
             score: number | null;
             /** Detail */
             detail: string | null;
+            /** Outcome */
+            outcome?: string | null;
+            /**
+             * Escalated
+             * @default false
+             */
+            escalated: boolean;
+            /**
+             * Cascade Heuristic
+             * @default false
+             */
+            cascade_heuristic: boolean;
+            /** Cascade Heuristic Label */
+            cascade_heuristic_label?: string | null;
+            /**
+             * Vetoed
+             * @default false
+             */
+            vetoed: boolean;
+            /** Confidence */
+            confidence?: number | null;
+            /** Confidence Kind */
+            confidence_kind?: string | null;
+            /** Confidence Label */
+            confidence_label?: string | null;
+            /** Judge Display */
+            judge_display?: string | null;
+            /** Questions */
+            questions?: {
+                [key: string]: unknown;
+            }[];
+            /** Rungs */
+            rungs?: {
+                [key: string]: unknown;
+            }[];
+            /** Question Set Hash */
+            question_set_hash?: string | null;
+            /** Cost Basis */
+            cost_basis?: string | null;
+            /** Estimated Cost Usd */
+            estimated_cost_usd?: number | null;
+            /**
+             * Cost Available
+             * @default false
+             */
+            cost_available: boolean;
+            /**
+             * Cost Applicable
+             * @default false
+             */
+            cost_applicable: boolean;
+            /** Cost Label */
+            cost_label?: string | null;
         };
         /** VariantBatchRunResponse */
         VariantBatchRunResponse: {
@@ -29541,6 +29690,15 @@ export interface components {
             pass_rate: number | null;
             /** Total Cost Usd */
             total_cost_usd: number | null;
+            /**
+             * Total Cost Label
+             * @default Recorded run cost
+             */
+            total_cost_label: string;
+            /** Suite Estimated Cost Usd */
+            suite_estimated_cost_usd?: number | null;
+            /** Suite Cost Label */
+            suite_cost_label?: string | null;
             /** Total Tokens */
             total_tokens: number | null;
             /** Node Token Usage */

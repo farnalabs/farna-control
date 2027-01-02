@@ -89,7 +89,10 @@
                   <span v-else class="text-muted-foreground">&mdash;</span>
                 </td>
                 <td class="table-cell font-mono text-xs tabular-nums">
-                  <span v-if="run.total_cost_usd != null">{{ formatMoney(Number(run.total_cost_usd), currencyCode, 6) }}</span>
+                  <div v-if="run.total_cost_usd != null" class="flex flex-col gap-0.5">
+                    <span class="text-muted-foreground">{{ run.total_cost_label }}</span>
+                    <span>{{ formatMoney(Number(run.total_cost_usd), currencyCode, 6) }}</span>
+                  </div>
                   <span v-else class="text-muted-foreground">&mdash;</span>
                 </td>
                 <td class="table-cell-numeric">
@@ -124,18 +127,18 @@
                 {{ $t('views.variantBatch.viewRun') }}
               </a>
             </div>
+            <div v-if="run.suite_cost_label" class="check-result-cost mb-3 text-xs text-muted-foreground">
+              {{ run.suite_cost_label }}<template v-if="run.suite_estimated_cost_usd != null"> {{ formatMoney(Number(run.suite_estimated_cost_usd), currencyCode, 6) }}</template>
+            </div>
             <div v-if="run.check_results.length > 0" class="mb-3">
               <div class="mb-1 text-xs font-medium text-muted-foreground">{{ $t('views.variantBatch.checks') }}</div>
               <div class="flex flex-wrap gap-2">
-                <span
+                <CheckResultDetail
                   v-for="er in run.check_results"
                   :key="er.check_id"
-                  class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums"
-                  :class="er.passed ? 'text-success-text' : 'text-destructive'"
-                  :title="er.detail ?? undefined"
-                >
-                  {{ er.node_id }}: {{ er.score !== null ? er.score.toFixed(2) : '-' }} {{ $t(er.passed ? 'views.variantBatch.pass' : 'views.variantBatch.fail') }}
-                </span>
+                  :result="er"
+                  :currency-code="currencyCode"
+                />
               </div>
             </div>
             <div v-if="tokenRows(run).length > 0" class="mb-3" data-testid="variant-batch-token-breakdown">
@@ -166,7 +169,9 @@
                       <td class="py-1 pr-3" />
                       <td class="py-1 pr-3" />
                       <td class="py-1 pr-3 text-right tabular-nums">{{ run.total_tokens }}</td>
-                      <td v-if="showCostColumn(run)" class="py-1 text-right tabular-nums">{{ run.total_cost_usd != null ? formatMoney(Number(run.total_cost_usd), currencyCode, 6) : '—' }}</td>
+                      <td v-if="showCostColumn(run)" class="py-1 text-right tabular-nums">
+                        <span class="mr-1 text-muted-foreground">{{ run.total_cost_label }}</span>{{ run.total_cost_usd != null ? formatMoney(Number(run.total_cost_usd), currencyCode, 6) : '—' }}
+                      </td>
                     </tr>
                   </tfoot>
                 </table>
@@ -251,6 +256,7 @@ import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import JsonViewer from '../components/shared/JsonViewer.vue'
+import CheckResultDetail from '../components/check/CheckResultDetail.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import Button from '../components/ui/Button.vue'
 import EmptyState from '../components/shared/EmptyState.vue'

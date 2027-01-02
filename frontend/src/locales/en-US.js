@@ -5558,6 +5558,15 @@ export default {
       "showing_of_total_events": "{count} of {total} events",
       "try_adjusting_filters": "Try adjusting your filters or wait for trigger activity to be recorded."
     },
+    "checkResult": {
+      "pass": "PASS",
+      "fail": "FAIL",
+      "error": "ERROR",
+      "escalated": "Escalated",
+      "vetoed": "Vetoed",
+      "questions": "Questions",
+      "rung": "Rung {rung}"
+    },
     "variantCompare": {
       "title": "Variant Comparison",
       "subtitle": "Find out which model, prompt version or input snapshot gives better output for the same pipeline, by running the variants side by side.",

@@ -29,16 +29,22 @@ _EXPECTED_LEGACY_SQL = """
             SELECT
                 er.check_id,
                 MAX(ed.name)          AS check_name,
-                SUM(CASE WHEN er.evaluated_at >= :recent_start THEN 1 ELSE 0 END)
+                er.check_definition_version,
+                er.question_set_hash,
+                SUM(CASE WHEN er.evaluated_at >= :recent_start AND er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END)
                                        AS recent_total,
-                SUM(CASE WHEN er.evaluated_at >= :recent_start AND er.passed THEN 1 ELSE 0 END)
+                SUM(CASE WHEN er.evaluated_at >= :recent_start AND er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0 END)
                                        AS recent_passed,
-                SUM(CASE WHEN er.evaluated_at < :recent_start THEN 1 ELSE 0 END)
+                SUM(CASE WHEN er.evaluated_at >= :recent_start AND er.outcome = 'error' THEN 1 ELSE 0 END)
+                                       AS recent_error_count,
+                SUM(CASE WHEN er.evaluated_at < :recent_start AND er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END)
                                        AS baseline_total,
-                SUM(CASE WHEN er.evaluated_at < :recent_start AND er.passed THEN 1 ELSE 0 END)
+                SUM(CASE WHEN er.evaluated_at < :recent_start AND er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0 END)
                                        AS baseline_passed,
+                SUM(CASE WHEN er.evaluated_at < :recent_start AND er.outcome = 'error' THEN 1 ELSE 0 END)
+                                       AS baseline_error_count,
                 ARRAY_AGG(er.run_id) FILTER (
-                    WHERE er.evaluated_at >= :recent_start AND NOT er.passed
+                    WHERE er.evaluated_at >= :recent_start AND NOT er.passed AND er.outcome IS DISTINCT FROM 'error'
                 )                      AS affected_run_ids
             FROM check_results er
             JOIN checks ed ON ed.id = er.check_id
@@ -48,7 +54,7 @@ _EXPECTED_LEGACY_SQL = """
               AND ed.check_type != 'guardrail'
               AND er.evaluated_at >= :baseline_start
               AND (CAST(:pipeline_id AS uuid) IS NULL OR r.pipeline_id = CAST(:pipeline_id AS uuid))
-            GROUP BY er.check_id
+            GROUP BY er.check_id, er.check_definition_version, er.question_set_hash
         """
 
 

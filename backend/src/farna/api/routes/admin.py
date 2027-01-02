@@ -11,7 +11,7 @@ from typing import Annotated, Any, NamedTuple, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, StrictBool, field_validator
-from sqlalchemy import Date, case, cast, delete, func, select, text
+from sqlalchemy import Date, and_, case, cast, delete, func, select, text
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,7 +66,7 @@ from farna.core.runtime_config import (
 from farna.core.runtime_config.key_bridge import get_public_url
 from farna.core.secret_use import key_grant_has_secret_use
 from farna.db.crud.account import get_account_by_email, get_account_by_id, is_demo_account
-from farna.db.crud.check_run import non_guardrail_check_results_clause
+from farna.db.crud.check_run import non_guardrail_rows_clause
 from farna.db.crud.hitl_review_config import ORG_HITL_REVIEW_WINDOW_KEY
 from farna.db.crud.invitations import (
     create_invitation,
@@ -3110,6 +3110,8 @@ class CheckDashboardSummary(BaseModel):
     failed: int
     pass_rate: float
     total_definitions: int
+    error_count: int = 0
+    error_rate: float = 0.0
 
 
 class TrendBucket(BaseModel):
@@ -3117,6 +3119,7 @@ class TrendBucket(BaseModel):
     total: int
     passed: int
     failed: int
+    error_count: int = 0
 
 
 class TypeBreakdown(BaseModel):
@@ -3124,6 +3127,7 @@ class TypeBreakdown(BaseModel):
     total: int
     passed: int
     failed: int
+    error_count: int = 0
 
 
 class CoverageGap(BaseModel):
@@ -3137,6 +3141,7 @@ class RecentCheckResult(BaseModel):
     check_id: str
     check_name: str
     check_type: str
+    outcome: str
     passed: bool
     score: float | None
     detail: str | None
@@ -3152,11 +3157,13 @@ class CheckDashboardResponse(BaseModel):
 
 
 async def _check_summary(session: AsyncSession) -> CheckDashboardSummary:
+    not_error = CheckResult.outcome.is_distinct_from("error")
     summary_q = select(
-        func.count(CheckResult.id).label("total_results"),
-        func.sum(case((CheckResult.passed, 1), else_=0)).label("passed"),
-        func.sum(case((CheckResult.passed.is_(False), 1), else_=0)).label("failed"),
-    ).where(non_guardrail_check_results_clause())
+        func.sum(case((not_error, 1), else_=0)).label("total_results"),
+        func.sum(case((and_(not_error, CheckResult.passed), 1), else_=0)).label("passed"),
+        func.sum(case((and_(not_error, CheckResult.passed.is_(False)), 1), else_=0)).label("failed"),
+        func.sum(case((CheckResult.outcome == "error", 1), else_=0)).label("error_count"),
+    ).where(non_guardrail_rows_clause())
     summary_row = (await session.execute(summary_q)).one()
 
     # FAR-1725: count ``checks`` (the current storage) — the same source the
@@ -3167,10 +3174,13 @@ async def _check_summary(session: AsyncSession) -> CheckDashboardSummary:
     defs_q = select(func.count(Check.id)).select_from(Check).where(Check.deleted_at.is_(None))
     total_defs = (await session.execute(defs_q)).scalar() or 0
 
-    total_results = summary_row.total_results or 0
-    passed = summary_row.passed or 0
-    failed = summary_row.failed or 0
+    total_results = int(summary_row.total_results or 0)
+    passed = int(summary_row.passed or 0)
+    failed = int(summary_row.failed or 0)
+    error_count = int(getattr(summary_row, "error_count", 0) or 0)
     pass_rate = round(passed / total_results, 4) if total_results > 0 else 0.0
+    all_outcomes = total_results + error_count
+    error_rate = round(error_count / all_outcomes, 4) if all_outcomes > 0 else 0.0
 
     return CheckDashboardSummary(
         total_results=total_results,
@@ -3178,20 +3188,24 @@ async def _check_summary(session: AsyncSession) -> CheckDashboardSummary:
         failed=failed,
         pass_rate=pass_rate,
         total_definitions=total_defs,
+        error_count=error_count,
+        error_rate=error_rate,
     )
 
 
 async def _check_trend(session: AsyncSession, org_id: uuid.UUID) -> list[TrendBucket]:
+    not_error = CheckResult.outcome.is_distinct_from("error")
     trend_q = (
         select(
             cast(CheckResult.evaluated_at, Date).label("bucket"),
-            func.count().label("total"),
-            func.sum(case((CheckResult.passed, 1), else_=0)).label("passed"),
-            func.sum(case((CheckResult.passed.is_(False), 1), else_=0)).label("failed"),
+            func.sum(case((not_error, 1), else_=0)).label("total"),
+            func.sum(case((and_(not_error, CheckResult.passed), 1), else_=0)).label("passed"),
+            func.sum(case((and_(not_error, CheckResult.passed.is_(False)), 1), else_=0)).label("failed"),
+            func.sum(case((CheckResult.outcome == "error", 1), else_=0)).label("error_count"),
         )
         .where(
             CheckResult.organisation_id == org_id,
-            non_guardrail_check_results_clause(),
+            non_guardrail_rows_clause(),
         )
         .group_by(
             cast(CheckResult.evaluated_at, Date),
@@ -3205,9 +3219,10 @@ async def _check_trend(session: AsyncSession, org_id: uuid.UUID) -> list[TrendBu
     return [
         TrendBucket(
             bucket=str(row.bucket),
-            total=row.total,
-            passed=row.passed,
-            failed=row.failed,
+            total=int(row.total or 0),
+            passed=int(row.passed or 0),
+            failed=int(row.failed or 0),
+            error_count=int(getattr(row, "error_count", 0) or 0),
         )
         for row in trend_rows
     ]
@@ -3217,22 +3232,21 @@ async def _check_by_type(session: AsyncSession, org_id: uuid.UUID) -> list[TypeB
     # FAR-1725: sourced from ``checks`` (the current storage), not the frozen
     # ``check_definitions`` snapshot — otherwise post-cutover definitions never
     # appear in the breakdown and the guardrail exclusion matches nothing.
+    has_result = CheckResult.id.is_not(None)
+    not_error = CheckResult.outcome.is_distinct_from("error")
     by_type_q = (
         select(
             Check.check_type,
-            func.count(CheckResult.id).label("total"),
-            func.sum(case((CheckResult.passed, 1), else_=0)).label("passed"),
-            func.sum(case((CheckResult.passed.is_(False), 1), else_=0)).label("failed"),
+            func.sum(case((and_(has_result, not_error), 1), else_=0)).label("total"),
+            func.sum(case((and_(has_result, not_error, CheckResult.passed), 1), else_=0)).label("passed"),
+            func.sum(case((and_(has_result, not_error, CheckResult.passed.is_(False)), 1), else_=0)).label("failed"),
+            func.sum(case((and_(has_result, CheckResult.outcome == "error"), 1), else_=0)).label("error_count"),
         )
         .outerjoin(CheckResult, CheckResult.check_id == Check.id)
         .where(
             Check.organisation_id == org_id,
             Check.check_type != "guardrail",
             Check.deleted_at.is_(None),
-            # ADR 066 D18: an instrument failure is not a failed check. Keep
-            # outer-joined definitions with no results (NULL IS DISTINCT FROM
-            # 'error' is TRUE) while dropping judge error rows from the counts.
-            CheckResult.outcome.is_distinct_from("error"),
         )
         .group_by(
             Check.check_type,
@@ -3246,9 +3260,10 @@ async def _check_by_type(session: AsyncSession, org_id: uuid.UUID) -> list[TypeB
     return [
         TypeBreakdown(
             check_type=row.check_type,
-            total=row.total,
-            passed=row.passed,
-            failed=row.failed,
+            total=int(row.total or 0),
+            passed=int(row.passed or 0),
+            failed=int(row.failed or 0),
+            error_count=int(getattr(row, "error_count", 0) or 0),
         )
         for row in by_type_rows
     ]
@@ -3299,6 +3314,7 @@ async def _check_recent_results(session: AsyncSession, org_id: uuid.UUID) -> lis
             er.check_id,
             ed.name AS check_name,
             ed.check_type,
+            er.outcome,
             er.passed,
             er.score,
             er.detail,
@@ -3319,6 +3335,7 @@ async def _check_recent_results(session: AsyncSession, org_id: uuid.UUID) -> lis
             check_id=str(row.check_id),
             check_name=row.check_name,
             check_type=row.check_type,
+            outcome=row.outcome,
             passed=row.passed,
             score=row.score,
             detail=row.detail,
@@ -3377,6 +3394,10 @@ class RegressionAlertResponse(BaseModel):
     drop_pct: float
     trend: str
     affected_run_ids: list[str]
+    check_definition_version: int | None = None
+    question_set_hash: str | None = None
+    recent_error_count: int = 0
+    baseline_error_count: int = 0
 
 
 class RegressionAlertsResponse(BaseModel):
@@ -3462,6 +3483,10 @@ async def check_regressions(
                 drop_pct=a.drop_pct,
                 trend=a.trend,
                 affected_run_ids=[str(rid) for rid in a.affected_run_ids],
+                check_definition_version=(version if isinstance(version := getattr(a, "check_definition_version", None), int) and not isinstance(version, bool) else None),
+                question_set_hash=set_hash if isinstance(set_hash := getattr(a, "question_set_hash", None), str) else None,
+                recent_error_count=recent_errors if isinstance(recent_errors := getattr(a, "recent_error_count", 0), int) else 0,
+                baseline_error_count=baseline_errors if isinstance(baseline_errors := getattr(a, "baseline_error_count", 0), int) else 0,
             )
             for a in alerts
         ],
@@ -3482,6 +3507,7 @@ class OkrTrendPointResponse(BaseModel):
     pass_rate: float
     total_checks: int
     passed_checks: int
+    error_checks: int = 0
 
 
 class OkrProgressResponse(BaseModel):
@@ -3550,6 +3576,7 @@ async def okr_progress(
                 pass_rate=t.pass_rate,
                 total_checks=t.total_checks,
                 passed_checks=t.passed_checks,
+                error_checks=t.error_checks,
             )
             for t in progress.trend
         ],

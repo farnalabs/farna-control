@@ -117,6 +117,22 @@ batch-compare view directly; it is a community-tier page with no feature flag
       `locales/en-US.js`, `VariantGroupBuilder.spec.ts`,
       `VariantCompareView.spec.ts`)
       <!-- behaviour: variants-13 | tests: backend/tests/unit/db/crud/test_variant_group.py::test_injects_degraded_checks_flag_into_each_run, frontend/src/__tests__/VariantGroupBuilder.spec.ts::sends degraded_checks false unless the operator enables it, frontend/src/__tests__/VariantGroupBuilder.spec.ts::sends degraded_checks true when the operator enables the control, frontend/src/__tests__/VariantGroupBuilder.spec.ts::describes the degraded checks flag truthfully and links the help text -->
+- [x] Both variant-compare views render the typed-judge result detail (ADR 066
+      D19): each persisted check result carries server-composed display text
+      (`confidence_label`, `judge_display`, `cost_label`) that the views render
+      verbatim without composing labels client-side, per-question answer
+      distributions with pass-confidence and veto state, the aggregate score,
+      an escalated marker, every cascade rung with its own confidence kind and
+      label (different kinds visually separated, never pooled on one scale),
+      and an estimated cost that shows cost unavailable rather than zero when
+      the judge usage or price is absent, the check's explanation detail is
+      rendered visibly in the comparison result, an opt-in heuristic cascade
+      over a model-self-reported primary carries a server-composed heuristic
+      badge, non-judge results omit the cost row, and suite totals render the
+      server-composed estimated/unavailable label rather than a bare number
+      (`CheckResultDetail.vue`, `VariantCompareView.vue`,
+      `VariantBatchCompareView.vue`, `result_serialization.py`)
+      <!-- behaviour: variants-14 | tests: frontend/src/__tests__/CheckResultDetail.spec.ts::renders per question distributions pass confidence and veto state, frontend/src/__tests__/CheckResultDetail.spec.ts::renders the escalated marker and each rung with its own confidence kind, frontend/src/__tests__/CheckResultDetail.spec.ts::shows cost unavailable rather than zero when the estimate is absent, frontend/src/__tests__/CheckResultDetail.spec.ts::renders the explanation detail visibly and the server heuristic label verbatim -->
 
 ## Known Gaps
 

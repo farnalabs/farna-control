@@ -209,6 +209,17 @@ class TestAggregateLeaderboard:
         assert entries[0]["total"] == 25
         assert entries[0]["pass_rate"] == pytest.approx(0.4)
 
+    def test_error_rows_are_counted_separately_not_in_the_pass_rate_denominator(self) -> None:
+        row = _lb_row(key=_PIPELINE_1, label="Pip A", check_type="model_judge", passed=7, total=8, run_count=3)
+        row.error_count = 2
+        entries = aggregate_check_leaderboard([row], group_by="pipeline")
+        assert entries[0]["total"] == 8
+        assert entries[0]["pass_rate"] == pytest.approx(0.875)
+        assert entries[0]["error_count"] == 2
+        assert entries[0]["error_rate"] == pytest.approx(0.2)
+        assert entries[0]["by_type"]["model_judge"]["error_count"] == 2
+        assert entries[0]["by_type"]["model_judge"]["error_rate"] == pytest.approx(0.2)
+
     def test_stability_optimal_for_single_type(self) -> None:
         entries = aggregate_check_leaderboard(
             [_lb_row(key=_PIPELINE_1, label="Pip A", check_type="regex", passed=8, total=10)],
@@ -260,7 +271,9 @@ class TestBuildLeaderboardQuery:
         assert "er.organisation_id = :org_id" in statement
         assert "ed.organisation_id = :org_id" in statement
         assert "ed.check_type != 'guardrail'" in statement
-        assert "COUNT(*) FILTER (WHERE er.passed)" in statement
+        assert "COUNT(*) FILTER (WHERE er.passed AND er.outcome IS DISTINCT FROM 'error')" in statement
+        assert "COUNT(*) FILTER (WHERE er.outcome IS DISTINCT FROM 'error') AS total_count" in statement
+        assert "COUNT(*) FILTER (WHERE er.outcome = 'error') AS error_count" in statement
         # raw score is never aggregated — the oracle score column must not appear.
         assert "er.score" not in statement
         assert params["org_id"] == _ORG_ID
@@ -324,7 +337,9 @@ class TestBuildTimeseriesQuery:
         assert "DATE_TRUNC('day', er.evaluated_at)" in statement
         assert "GROUP BY bucket, ed.check_type" in statement
         assert "er.check_id = :check_id" in statement
-        assert "COUNT(*) FILTER (WHERE er.passed)" in statement
+        assert "COUNT(*) FILTER (WHERE er.passed AND er.outcome IS DISTINCT FROM 'error')" in statement
+        assert "COUNT(*) FILTER (WHERE er.outcome IS DISTINCT FROM 'error') AS total_count" in statement
+        assert "COUNT(*) FILTER (WHERE er.outcome = 'error') AS error_count" in statement
         assert params["check_id"] == _CHECK_1
         assert params["org_id"] == _ORG_ID
 

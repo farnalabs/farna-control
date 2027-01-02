@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Final, Literal
 from uuid import UUID
 
@@ -30,6 +31,7 @@ class OkrTrendPoint(BaseModel):
     pass_rate: float
     total_checks: int
     passed_checks: int
+    error_checks: int = 0
 
 
 class OkrProgress(BaseModel):
@@ -49,8 +51,8 @@ def _rate(total: int, passed: int) -> float:
     return round(passed / total, 4) if total > 0 else 0.0
 
 
-def _trend_point(period: str, total: int, passed: int) -> OkrTrendPoint:
-    return OkrTrendPoint(period=period, pass_rate=_rate(total, passed), total_checks=total, passed_checks=passed)
+def _trend_point(period: str, total: int, passed: int, errors: int = 0) -> OkrTrendPoint:
+    return OkrTrendPoint(period=period, pass_rate=_rate(total, passed), total_checks=total, passed_checks=passed, error_checks=errors)
 
 
 # (period, total-field, passed-field) orderings that mirror the aggregate query
@@ -62,6 +64,12 @@ _TREND_PERIODS: Final[tuple[tuple[str, str, str], ...]] = (
     ("30d", "total_30d", "passed_30d"),
     ("overall", "total_all", "passed_all"),
 )
+_TREND_ERROR_FIELDS: Final[dict[str, str]] = {
+    "7d": "error_7d",
+    "14d": "error_14d",
+    "30d": "error_30d",
+    "overall": "error_all",
+}
 
 
 def _extract_trend_counts(trend_row: object) -> dict[str, int]:
@@ -71,9 +79,15 @@ def _extract_trend_counts(trend_row: object) -> dict[str, int]:
     expose them as ``None``) whenever a window has no rows, so every count is
     normalised to ``0`` before building the trend points.
     """
+    fields = [field for _, total_field, passed_field in _TREND_PERIODS for field in (total_field, passed_field)]
+    fields.extend(_TREND_ERROR_FIELDS.values())
     if trend_row is None:
-        return {field: 0 for _, total_field, passed_field in _TREND_PERIODS for field in (total_field, passed_field)}
-    return {field: int(getattr(trend_row, field) or 0) for _, total_field, passed_field in _TREND_PERIODS for field in (total_field, passed_field)}
+        return dict.fromkeys(fields, 0)
+    counts: dict[str, int] = {}
+    for field in fields:
+        raw = getattr(trend_row, field, 0)
+        counts[field] = int(raw) if isinstance(raw, (int, float, Decimal)) and not isinstance(raw, bool) else 0
+    return counts
 
 
 def _comparison_points(trend: list[OkrTrendPoint]) -> tuple[float, float] | None:
@@ -155,27 +169,35 @@ _TREND_QUERY: Final = text("""
           AND check_type != 'guardrail'
     )
     SELECT
-        SUM(CASE WHEN er.evaluated_at >= :window_7 THEN 1 ELSE 0 END)
+        SUM(CASE WHEN er.evaluated_at >= :window_7 AND er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END)
             AS total_7d,
-        SUM(CASE WHEN er.evaluated_at >= :window_7 AND er.passed THEN 1 ELSE 0 END)
+        SUM(CASE WHEN er.evaluated_at >= :window_7 AND er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0 END)
             AS passed_7d,
+        SUM(CASE WHEN er.evaluated_at >= :window_7 AND er.outcome = 'error' THEN 1 ELSE 0 END)
+            AS error_7d,
         SUM(
-            CASE WHEN er.evaluated_at >= :window_14 AND er.evaluated_at < :window_7 THEN 1 ELSE 0 END
+            CASE WHEN er.evaluated_at >= :window_14 AND er.evaluated_at < :window_7 AND er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END
         ) AS total_14d,
         SUM(
             CASE
-                WHEN er.evaluated_at >= :window_14 AND er.evaluated_at < :window_7 AND er.passed THEN 1 ELSE 0
+                WHEN er.evaluated_at >= :window_14 AND er.evaluated_at < :window_7 AND er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0
             END
         ) AS passed_14d,
-        SUM(CASE WHEN er.evaluated_at >= :window_30 AND er.evaluated_at < :window_14 THEN 1 ELSE 0 END)
+        SUM(
+            CASE WHEN er.evaluated_at >= :window_14 AND er.evaluated_at < :window_7 AND er.outcome = 'error' THEN 1 ELSE 0 END
+        ) AS error_14d,
+        SUM(CASE WHEN er.evaluated_at >= :window_30 AND er.evaluated_at < :window_14 AND er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END)
             AS total_30d,
         SUM(
             CASE
-                WHEN er.evaluated_at >= :window_30 AND er.evaluated_at < :window_14 AND er.passed THEN 1 ELSE 0
+                WHEN er.evaluated_at >= :window_30 AND er.evaluated_at < :window_14 AND er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0
             END
         ) AS passed_30d,
-        COUNT(*) AS total_all,
-        SUM(CASE WHEN er.passed THEN 1 ELSE 0 END) AS passed_all
+        SUM(CASE WHEN er.evaluated_at >= :window_30 AND er.evaluated_at < :window_14 AND er.outcome = 'error' THEN 1 ELSE 0 END)
+            AS error_30d,
+        SUM(CASE WHEN er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END) AS total_all,
+        SUM(CASE WHEN er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0 END) AS passed_all,
+        SUM(CASE WHEN er.outcome = 'error' THEN 1 ELSE 0 END) AS error_all
     FROM check_results er
     WHERE er.check_id IN (SELECT id FROM suite_check_ids)
       AND er.organisation_id = :org_id
@@ -267,7 +289,7 @@ async def track_okr_progress(
     pass_threshold, trend_row = await _load_okr_data(session, org_id, suite_id, window_7, window_14, window_30)
 
     counts = _extract_trend_counts(trend_row)
-    trend = [_trend_point(period, counts[total_field], counts[passed_field]) for period, total_field, passed_field in _TREND_PERIODS]
+    trend = [_trend_point(period, counts[total_field], counts[passed_field], counts[_TREND_ERROR_FIELDS[period]]) for period, total_field, passed_field in _TREND_PERIODS]
 
     # Use the most recent non-empty discrete window; fall back to overall
     scored = [t for t in trend if t.total_checks > 0 and t.period != "overall"]

@@ -24,15 +24,17 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from farna.core.check_engine import CheckDefinition, CheckType
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.check_engine.discovery_check import DISCOVERY_CHECK_FUNCTION, normalise_discovery_output
 from farna.core.check_engine.execute_suite_run import (
     CHECK_WATCH_EVENT_FAMILIES,
     CheckSuiteRunEmptyDatasetError,
     CheckSuiteRunExecutionError,
+    CheckSuiteRunSpendExceededError,
     _case_result_row,
     _case_results,
     _case_results_async,
+    _claim_case_cost,
     _discovery_result_json,
     _suite_run_transition,
     build_suite_run,
@@ -44,7 +46,14 @@ from farna.core.check_engine.execute_suite_run import (
     suite_run_daily_spend_used,
     suite_run_daily_spend_used_for_trigger,
 )
-from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError, JudgeOutcome
+from farna.core.check_engine.typed_judge import (
+    JudgeConfidenceKind,
+    JudgeErrorCode,
+    JudgeExecutionError,
+    JudgeIdentity,
+    JudgeOutcome,
+    JudgeVerdict,
+)
 from farna.core.system_maps_discovery import DiscoverySource, discover_draft
 from farna.credential_redaction import REDACTED_VALUE
 from farna.db.models import Base
@@ -1132,6 +1141,61 @@ def test_case_result_row_scrubs_detail_and_judge_result_json() -> None:
     assert row.judge_result_json["api_key"] == REDACTED_VALUE
 
 
+def test_case_result_row_persists_question_set_cost_and_escalation_columns() -> None:
+    from farna.core.check_engine.typed_judge import CostBasis, JudgeConfidenceKind, JudgeVerdict
+
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+    definition = SimpleNamespace(id=uuid.uuid4())
+    verdict = JudgeVerdict(
+        outcome=JudgeOutcome.PASS,
+        score=0.9,
+        confidence=0.95,
+        confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+        escalated=True,
+        question_set_hash="a" * 64,
+        cost_basis=CostBasis.PROVIDER_REPORTED,
+        estimated_cost_usd=0.002,
+    )
+    result = SimpleNamespace(
+        outcome=JudgeOutcome.PASS,
+        passed=True,
+        score=0.9,
+        detail="ok",
+        judge_verdict=verdict,
+    )
+
+    row = _case_result_row(run, definition, result, check_definition_version=3)
+
+    assert row.question_set_hash == "a" * 64
+    assert row.escalated is True
+    assert row.cost_basis == "provider_reported"
+    assert row.estimated_cost_usd == Decimal("0.002")
+    assert row.judge_result_json is not None
+    assert not row.judge_result_json["rungs"]
+
+
+def test_case_result_row_unpriced_verdict_leaves_estimate_null() -> None:
+    from farna.core.check_engine.typed_judge import CostBasis, JudgeConfidenceKind, JudgeVerdict
+
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+    definition = SimpleNamespace(id=uuid.uuid4())
+    verdict = JudgeVerdict(
+        outcome=JudgeOutcome.FAIL,
+        score=0.2,
+        confidence=0.2,
+        confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+        cost_basis=CostBasis.UNPRICED,
+        estimated_cost_usd=None,
+    )
+    result = SimpleNamespace(outcome=JudgeOutcome.FAIL, passed=False, score=0.2, detail="no", judge_verdict=verdict)
+
+    row = _case_result_row(run, definition, result, check_definition_version=1)
+
+    assert row.cost_basis == "unpriced"
+    assert row.estimated_cost_usd is None
+    assert row.escalated is False
+
+
 async def test_fail_run_scrubs_error_detail_before_truncation(monkeypatch) -> None:
     """OBS-02: SuiteRun failure detail is scrubbed before the 2000-char cut."""
     from types import SimpleNamespace
@@ -1160,3 +1224,417 @@ async def test_fail_run_scrubs_error_detail_before_truncation(monkeypatch) -> No
     await _fail_run(session, run, ("x" * 1990) + seeded)
     assert run.error_detail is not None
     assert "ghp_" not in run.error_detail
+
+
+async def test_async_case_results_budget_exhaustion_records_error_row() -> None:
+    import asyncio
+
+    async def _never() -> Any:
+        await asyncio.sleep(10)
+        return None
+
+    definition = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        name="regex",
+        check_type=CheckType.CUSTOM_FUNCTION,
+        config={},
+    )
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+    case = SimpleNamespace(id=uuid.uuid4(), input_payload={}, expected_output=None)
+    engine = SimpleNamespace(evaluate_result_async=lambda *args, **kwargs: _never())
+
+    results, errored = await _case_results_async(
+        run,
+        case,
+        [definition],
+        engine,
+        None,
+        None,
+        check_definition_version=1,
+        judging_deadline=0.0,
+    )
+
+    assert errored == 1
+    assert results[0].outcome == "error"
+    assert results[0].error_code == JudgeErrorCode.JUDGE_TIMEOUT.value
+
+
+async def test_score_case_async_escalation_reservation_claims_extra_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.check_engine import execute_suite_run as suite_mod
+    from farna.core.check_engine.execute_suite_run import _score_case
+    from farna.core.check_engine.typed_judge.cascade import reserve_escalation_rung
+
+    claim = AsyncMock()
+    monkeypatch.setattr(suite_mod, "_claim_case_cost", claim)
+
+    async def _fake_evaluate(*args: Any, **kwargs: Any) -> Any:
+        await reserve_escalation_rung()
+        return SimpleNamespace(outcome=JudgeOutcome.PASS, passed=True, score=1.0, detail="ok", judge_verdict=None)
+
+    monkeypatch.setattr(suite_mod, "_evaluate_within_budget", _fake_evaluate)
+    definition = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config={},
+    )
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), claimed_cost=None)
+    case = SimpleNamespace(id=uuid.uuid4(), input_payload={}, expected_output=None)
+
+    results, errored = await _score_case(
+        SimpleNamespace(),
+        run,
+        case,
+        suite_defs=[definition],
+        engine=SimpleNamespace(),
+        model_judge_callable=SimpleNamespace(ajudge=AsyncMock()),
+        scenario_inputs=None,
+        check_definition_version=1,
+        claims_llm=True,
+        suite_ceiling=None,
+        cost_per_llm_case=Decimal("0.001"),
+        judging_deadline=None,
+    )
+
+    assert claim.await_count == 2
+    assert errored == 0
+    assert len(results) == 1
+
+
+async def test_score_case_sync_judge_preclaims_worst_case_escalation_units(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.check_engine import execute_suite_run as suite_mod
+    from farna.core.check_engine.execute_suite_run import _score_case
+
+    claim = AsyncMock()
+    monkeypatch.setattr(suite_mod, "_claim_case_cost", claim)
+    monkeypatch.setattr(suite_mod, "_case_results", lambda *args, **kwargs: ([], 0))
+    definition = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config={
+            "backing": {"kind": "decision_model"},
+            "cascade": {
+                "enabled": True,
+                "escalate_to": {"kind": "model_backend", "model_backend_id": str(uuid.uuid4())},
+            },
+        },
+    )
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), claimed_cost=None)
+    case = SimpleNamespace(id=uuid.uuid4(), input_payload={}, expected_output=None)
+
+    results, errored = await _score_case(
+        SimpleNamespace(),
+        run,
+        case,
+        suite_defs=[definition],
+        engine=SimpleNamespace(),
+        model_judge_callable=lambda output, check_def: {},
+        scenario_inputs=None,
+        check_definition_version=1,
+        claims_llm=True,
+        suite_ceiling=None,
+        cost_per_llm_case=Decimal("0.001"),
+        judging_deadline=None,
+    )
+
+    assert claim.await_count == 2
+    assert not results
+    assert errored == 0
+
+
+async def test_claim_case_cost_ceiling_rejection_does_not_increment(session) -> None:
+    org = uuid.uuid4()
+    run = CheckSuiteRun(
+        organisation_id=org,
+        suite_id=uuid.uuid4(),
+        dataset_id=uuid.uuid4(),
+        definition_checksum="c" * 64,
+        model_backend_id=uuid.uuid4(),
+        state=CheckSuiteRunState.PENDING.value,
+        claimed_cost=Decimal("4.00"),
+    )
+    session.add(run)
+    await session.flush()
+
+    with pytest.raises(CheckSuiteRunSpendExceededError):
+        await _claim_case_cost(session, run, Decimal("1.00"), Decimal("5.00"))
+
+    await session.refresh(run)
+    assert run.claimed_cost == Decimal("4.00")
+
+    await _claim_case_cost(session, run, Decimal("0.50"), Decimal("5.00"))
+    await session.refresh(run)
+    assert run.claimed_cost == Decimal("4.50")
+
+
+async def test_score_case_escalation_over_ceiling_propagates_not_error_row(session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.check_engine import execute_suite_run as suite_mod
+    from farna.core.check_engine.execute_suite_run import _score_case
+    from farna.core.check_engine.typed_judge.cascade import reserve_escalation_rung
+
+    org = uuid.uuid4()
+    run = CheckSuiteRun(
+        organisation_id=org,
+        suite_id=uuid.uuid4(),
+        dataset_id=uuid.uuid4(),
+        definition_checksum="d" * 64,
+        model_backend_id=uuid.uuid4(),
+        state=CheckSuiteRunState.RUNNING.value,
+        claimed_cost=None,
+    )
+    session.add(run)
+    await session.flush()
+
+    async def _fake_evaluate(*args: Any, **kwargs: Any) -> Any:
+        await reserve_escalation_rung()
+        return SimpleNamespace(outcome=JudgeOutcome.PASS, passed=True, score=1.0, detail="ok", judge_verdict=None)
+
+    monkeypatch.setattr(suite_mod, "_evaluate_within_budget", _fake_evaluate)
+    definition = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=org,
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config={},
+    )
+    case = SimpleNamespace(id=uuid.uuid4(), input_payload={}, expected_output=None)
+
+    with pytest.raises(CheckSuiteRunSpendExceededError):
+        await _score_case(
+            session,
+            run,
+            case,
+            suite_defs=[definition],
+            engine=SimpleNamespace(),
+            model_judge_callable=SimpleNamespace(ajudge=AsyncMock()),
+            scenario_inputs=None,
+            check_definition_version=1,
+            claims_llm=True,
+            suite_ceiling=Decimal("0.0015"),
+            cost_per_llm_case=Decimal("0.001"),
+            judging_deadline=None,
+        )
+
+    await session.refresh(run)
+    assert run.claimed_cost == Decimal("0.001")
+
+
+class _RealCascadeJudge:
+    async def ajudge(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
+        from farna.core.check_engine.typed_judge.cascade import run_typed_cascade
+
+        async def _primary() -> JudgeVerdict:
+            return JudgeVerdict(
+                outcome=JudgeOutcome.FAIL,
+                score=0.0,
+                confidence=0.1,
+                confidence_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+                judge=JudgeIdentity(mechanism="decision_model", judge_backend_id="dm-1", vendor="jev"),
+            )
+
+        async def _escalation() -> JudgeVerdict:
+            raise AssertionError("escalation must not run after reservation rejection")
+
+        verdict = await run_typed_cascade(
+            check_def.config,
+            primary_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+            primary=_primary,
+            escalation=_escalation,
+        )
+        return verdict.to_json()
+
+
+def _real_cascade_config() -> dict[str, Any]:
+    return {
+        "field": "output",
+        "backing": {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True},
+        "questions": [{"id": "q", "type": "noul", "weight": 1.0}],
+        "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+        "verdict_kind": "assessment",
+        "cascade": {
+            "enabled": True,
+            "threshold": 0.9,
+            "escalate_to": {
+                "kind": "model_backend",
+                "model_backend_id": "11111111-1111-1111-1111-111111111111",
+            },
+        },
+    }
+
+
+async def test_score_case_real_cascade_over_ceiling_propagates_without_error_row(session) -> None:
+    from farna.core.check_engine.execute_suite_run import _score_case
+
+    org = uuid.uuid4()
+    run = CheckSuiteRun(
+        organisation_id=org,
+        suite_id=uuid.uuid4(),
+        dataset_id=uuid.uuid4(),
+        definition_checksum="e" * 64,
+        model_backend_id=uuid.uuid4(),
+        state=CheckSuiteRunState.RUNNING.value,
+        claimed_cost=None,
+    )
+    session.add(run)
+    await session.flush()
+
+    definition = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=org,
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config=_real_cascade_config(),
+    )
+    case = SimpleNamespace(id=uuid.uuid4(), input_payload={"output": "value"}, expected_output=None)
+
+    with pytest.raises(CheckSuiteRunSpendExceededError):
+        await _score_case(
+            session,
+            run,
+            case,
+            suite_defs=[definition],
+            engine=CheckEngine(),
+            model_judge_callable=_RealCascadeJudge(),
+            scenario_inputs=None,
+            check_definition_version=1,
+            claims_llm=True,
+            suite_ceiling=Decimal("0.0015"),
+            cost_per_llm_case=Decimal("0.001"),
+            judging_deadline=None,
+        )
+
+    await session.refresh(run)
+    assert run.claimed_cost == Decimal("0.001")
+
+
+async def test_execute_suite_run_real_cascade_over_ceiling_fails_without_error_rows(session) -> None:
+    org = await _org()
+    suite, dataset, existing_defs, backend = await seed_suite(session, org)
+    for existing_definition in existing_defs:
+        await session.delete(existing_definition)
+    await session.flush()
+    judge_def = Check(
+        organisation_id=org,
+        pipeline_id=uuid.uuid4(),
+        name="judge",
+        check_type="model_judge",
+        config_json=_real_cascade_config(),
+        check_suite_id=suite.id,
+        account_id=org,
+    )
+    session.add(judge_def)
+    await session.flush()
+    suite.check_definition_ids = [str(judge_def.id)]
+    await seed_cases(session, org, dataset, [{"output": "value"}])
+    run = await build_suite_run(
+        session,
+        org_id=org,
+        suite_id=suite.id,
+        dataset_id=dataset.id,
+        model_backend_id=backend.id,
+    )
+
+    with pytest.raises(CheckSuiteRunSpendExceededError):
+        await execute_suite_run(
+            session,
+            run,
+            model_judge_callable=_RealCascadeJudge(),
+            suite_ceiling=Decimal("0.0015"),
+            cost_per_llm_case=Decimal("0.001"),
+        )
+
+    await session.refresh(run)
+    assert run.state == CheckSuiteRunState.FAILED.value
+    assert run.claimed_cost == Decimal("0.001")
+    rows = list((await session.execute(select(CheckResult).where(CheckResult.suite_run_id == run.id))).scalars())
+    assert not rows
+
+
+def test_case_results_propagate_spend_exceeded_from_sync_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.check_engine import execute_suite_run as suite_mod
+
+    def _raise(*args: Any, **kwargs: Any) -> Any:
+        raise CheckSuiteRunSpendExceededError("over ceiling")
+
+    monkeypatch.setattr(suite_mod, "_evaluate_case_output", _raise)
+    definition = CheckDefinition(id=uuid.uuid4(), org_id=uuid.uuid4(), name="judge", check_type=CheckType.MODEL_JUDGE, config={})
+
+    with pytest.raises(CheckSuiteRunSpendExceededError):
+        _case_results(
+            SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4()),
+            SimpleNamespace(id=uuid.uuid4(), input_payload={}, expected_output=None),
+            [definition],
+            SimpleNamespace(),
+            None,
+            None,
+            check_definition_version=1,
+        )
+
+
+async def test_case_results_async_propagate_spend_exceeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.check_engine import execute_suite_run as suite_mod
+    from farna.core.check_engine.typed_judge.cascade import CascadeReservationRejectedError
+
+    async def _raise(*args: Any, **kwargs: Any) -> Any:
+        raise CascadeReservationRejectedError("over ceiling")
+
+    monkeypatch.setattr(suite_mod, "_evaluate_within_budget", _raise)
+    definition = CheckDefinition(id=uuid.uuid4(), org_id=uuid.uuid4(), name="judge", check_type=CheckType.MODEL_JUDGE, config={})
+
+    with pytest.raises(CascadeReservationRejectedError):
+        await _case_results_async(
+            SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4()),
+            SimpleNamespace(id=uuid.uuid4(), input_payload={}, expected_output=None),
+            [definition],
+            SimpleNamespace(),
+            None,
+            None,
+            check_definition_version=1,
+        )
+
+
+async def test_score_case_non_llm_keeps_existing_cost_and_initialises_missing_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.check_engine import execute_suite_run as suite_mod
+    from farna.core.check_engine.execute_suite_run import _score_case
+
+    monkeypatch.setattr(suite_mod, "_case_results", lambda *args, **kwargs: ([], 0))
+    definition = CheckDefinition(id=uuid.uuid4(), org_id=uuid.uuid4(), name="regex", check_type=CheckType.REGEX, config={})
+    case = SimpleNamespace(id=uuid.uuid4(), input_payload={}, expected_output=None)
+
+    existing = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), claimed_cost=Decimal(2))
+    await _score_case(
+        SimpleNamespace(),
+        existing,
+        case,
+        suite_defs=[definition],
+        engine=SimpleNamespace(),
+        model_judge_callable=None,
+        scenario_inputs=None,
+        check_definition_version=1,
+        claims_llm=False,
+        suite_ceiling=None,
+        cost_per_llm_case=Decimal("0.001"),
+        judging_deadline=None,
+    )
+    assert existing.claimed_cost == Decimal(2)
+
+    missing = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), claimed_cost=None)
+    await _score_case(
+        SimpleNamespace(),
+        missing,
+        case,
+        suite_defs=[definition],
+        engine=SimpleNamespace(),
+        model_judge_callable=None,
+        scenario_inputs=None,
+        check_definition_version=1,
+        claims_llm=False,
+        suite_ceiling=None,
+        cost_per_llm_case=Decimal("0.001"),
+        judging_deadline=None,
+    )
+    assert missing.claimed_cost == Decimal(0)

@@ -36,6 +36,10 @@ class RegressionAlert:
     drop_pct: float
     trend: str  # "declining" | "stable" | "improving"
     affected_run_ids: list[UUID] = field(default_factory=list)
+    check_definition_version: int | None = None
+    question_set_hash: str | None = None
+    recent_error_count: int = 0
+    baseline_error_count: int = 0
 
 
 def _classify_trend(drop: float, threshold: float) -> str:
@@ -55,6 +59,10 @@ def _build_alert(
     current_pass_rate: float,
     trend: str,
     affected_run_ids: list[UUID],
+    check_definition_version: int | None = None,
+    question_set_hash: str | None = None,
+    recent_error_count: int = 0,
+    baseline_error_count: int = 0,
 ) -> RegressionAlert:
     """Build a ``RegressionAlert``, rounding rates and the drop to 4 decimals."""
     return RegressionAlert(
@@ -65,6 +73,10 @@ def _build_alert(
         drop_pct=round(prev_pass_rate - current_pass_rate, 4),
         trend=trend,
         affected_run_ids=affected_run_ids,
+        check_definition_version=check_definition_version,
+        question_set_hash=question_set_hash,
+        recent_error_count=recent_error_count,
+        baseline_error_count=baseline_error_count,
     )
 
 
@@ -123,16 +135,22 @@ async def _fetch_regression_rows(
             SELECT
                 er.check_id,
                 MAX(ed.name)          AS check_name,
-                SUM(CASE WHEN er.evaluated_at >= :recent_start THEN 1 ELSE 0 END)
+                er.check_definition_version,
+                er.question_set_hash,
+                SUM(CASE WHEN er.evaluated_at >= :recent_start AND er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END)
                                        AS recent_total,
-                SUM(CASE WHEN er.evaluated_at >= :recent_start AND er.passed THEN 1 ELSE 0 END)
+                SUM(CASE WHEN er.evaluated_at >= :recent_start AND er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0 END)
                                        AS recent_passed,
-                SUM(CASE WHEN er.evaluated_at < :recent_start THEN 1 ELSE 0 END)
+                SUM(CASE WHEN er.evaluated_at >= :recent_start AND er.outcome = 'error' THEN 1 ELSE 0 END)
+                                       AS recent_error_count,
+                SUM(CASE WHEN er.evaluated_at < :recent_start AND er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END)
                                        AS baseline_total,
-                SUM(CASE WHEN er.evaluated_at < :recent_start AND er.passed THEN 1 ELSE 0 END)
+                SUM(CASE WHEN er.evaluated_at < :recent_start AND er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0 END)
                                        AS baseline_passed,
+                SUM(CASE WHEN er.evaluated_at < :recent_start AND er.outcome = 'error' THEN 1 ELSE 0 END)
+                                       AS baseline_error_count,
                 ARRAY_AGG(er.run_id) FILTER (
-                    WHERE er.evaluated_at >= :recent_start AND NOT er.passed
+                    WHERE er.evaluated_at >= :recent_start AND NOT er.passed AND er.outcome IS DISTINCT FROM 'error'
                 )                      AS affected_run_ids
             FROM check_results er
             JOIN checks ed ON ed.id = er.check_id
@@ -142,7 +160,7 @@ async def _fetch_regression_rows(
               AND ed.check_type != 'guardrail'
               AND er.evaluated_at >= :baseline_start
               AND (CAST(:pipeline_id AS uuid) IS NULL OR r.pipeline_id = CAST(:pipeline_id AS uuid))
-            GROUP BY er.check_id
+            GROUP BY er.check_id, er.check_definition_version, er.question_set_hash
         """)
 
         return (
@@ -202,6 +220,10 @@ def _window_regression_alerts(
                 current_pass_rate=current_pass_rate,
                 trend=trend_label,
                 affected_run_ids=list(row.affected_run_ids or []),
+                check_definition_version=getattr(row, "check_definition_version", None),
+                question_set_hash=getattr(row, "question_set_hash", None),
+                recent_error_count=getattr(row, "recent_error_count", 0) or 0,
+                baseline_error_count=getattr(row, "baseline_error_count", 0) or 0,
             ),
         )
 
@@ -296,14 +318,20 @@ async def _fetch_grouped_regression_rows(
                 er.check_id,
                 MAX(ed.name) AS check_name,
                 ed.check_type AS check_type,
-                SUM(CASE WHEN er.suite_run_id = ANY(:current_ids) THEN 1 ELSE 0 END)  AS current_total,
+                er.check_definition_version,
+                er.question_set_hash,
+                SUM(CASE WHEN er.suite_run_id = ANY(:current_ids) AND er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END)  AS current_total,
                 SUM(
-                    CASE WHEN er.suite_run_id = ANY(:current_ids) AND er.passed THEN 1 ELSE 0 END
+                    CASE WHEN er.suite_run_id = ANY(:current_ids) AND er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0 END
                 ) AS current_passed,
-                SUM(CASE WHEN er.suite_run_id = ANY(:baseline_ids) THEN 1 ELSE 0 END) AS baseline_total,
+                SUM(CASE WHEN er.suite_run_id = ANY(:current_ids) AND er.outcome = 'error' THEN 1 ELSE 0 END)
+                    AS current_error_count,
+                SUM(CASE WHEN er.suite_run_id = ANY(:baseline_ids) AND er.outcome IS DISTINCT FROM 'error' THEN 1 ELSE 0 END) AS baseline_total,
                 SUM(
-                    CASE WHEN er.suite_run_id = ANY(:baseline_ids) AND er.passed THEN 1 ELSE 0 END
-                ) AS baseline_passed
+                    CASE WHEN er.suite_run_id = ANY(:baseline_ids) AND er.outcome IS DISTINCT FROM 'error' AND er.passed THEN 1 ELSE 0 END
+                ) AS baseline_passed,
+                SUM(CASE WHEN er.suite_run_id = ANY(:baseline_ids) AND er.outcome = 'error' THEN 1 ELSE 0 END)
+                    AS baseline_error_count
             FROM check_results er
             JOIN checks ed ON ed.id = er.check_id
             WHERE er.organisation_id = :org_id
@@ -311,7 +339,7 @@ async def _fetch_grouped_regression_rows(
               AND ed.check_type != 'guardrail'
               AND er.suite_run_id = ANY(:all_ids)
               AND (:check_type IS NULL OR ed.check_type = :check_type)
-            GROUP BY er.check_id, ed.check_type
+            GROUP BY er.check_id, ed.check_type, er.check_definition_version, er.question_set_hash
         """)
         return (
             await session.execute(
@@ -385,6 +413,10 @@ def _grouped_regression_alerts(
                 current_pass_rate=current_pass_rate,
                 trend="declining",
                 affected_run_ids=[UUID(x) for x in current_ids],
+                check_definition_version=getattr(row, "check_definition_version", None),
+                question_set_hash=getattr(row, "question_set_hash", None),
+                recent_error_count=getattr(row, "current_error_count", 0) or 0,
+                baseline_error_count=getattr(row, "baseline_error_count", 0) or 0,
             ),
         )
 

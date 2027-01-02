@@ -107,6 +107,7 @@ def _configure_execute(
                 check_id=_CHECK_DEF_ID,
                 check_name="Test Check",
                 check_type="model_judge",
+                outcome="pass",
                 passed=True,
                 score=0.95,
                 detail="All good",
@@ -301,8 +302,53 @@ class TestCheckDashboardSections:
         rr = data["recent_results"][0]
         assert rr["check_name"] == "Test Check"
         assert rr["check_type"] == "model_judge"
+        assert rr["outcome"] == "pass"
         assert rr["passed"] is True
         assert rr["score"] == pytest.approx(0.95)
+
+    def test_recent_results_preserve_error_outcome(self) -> None:
+        mock_session = _make_mock_session()
+        _configure_execute(
+            mock_session,
+            recent_rows=[
+                _make_row(
+                    id=_CHECK_RESULT_2,
+                    check_id=_CHECK_DEF_ID,
+                    check_name="Judge Check",
+                    check_type="model_judge",
+                    outcome="error",
+                    passed=False,
+                    score=None,
+                    detail="judge unavailable",
+                    evaluated_at="2025-06-01T12:00:00+00:00",
+                )
+            ],
+        )
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield mock_session
+
+        app.dependency_overrides[get_settings] = _make_settings
+        app.dependency_overrides[get_db_session] = override_session
+        app.dependency_overrides[_get_engine] = lambda: MagicMock()
+        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+            username="admin",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="admin",
+        )
+        mock_plan = MagicMock()
+        mock_plan.feature_enabled.return_value = True
+        app.dependency_overrides[get_plan_context] = lambda: mock_plan
+        try:
+            resp = TestClient(app).get(self.URL)
+        finally:
+            app.dependency_overrides.clear()
+
+        assert resp.status_code == 200
+        recent = resp.json()["recent_results"][0]
+        assert recent["outcome"] == "error"
+        assert recent["passed"] is False
 
     def test_all_five_keys_present(self, client: TestClient) -> None:
         resp = client.get(self.URL)

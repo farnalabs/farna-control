@@ -77,8 +77,11 @@ const run = (overrides: Record<string, unknown> = {}) => ({
   run_status: 'complete',
   pass_rate: 95,
   total_cost_usd: 1.23,
+  total_cost_label: 'Recorded run cost',
+  suite_estimated_cost_usd: 0.001,
+  suite_cost_label: 'Estimated suite cost',
   total_tokens: 4500,
-  check_results: [{ check_id: 'e1', node_id: 'node-a', passed: true, score: 0.95 }],
+  check_results: [{ check_id: 'e1', node_id: 'node-a', passed: true, score: 0.95, detail: 'Server check explanation' }],
   node_outputs: { summary: 'x' },
   ...overrides,
 })
@@ -172,11 +175,11 @@ describe('VariantBatchCompareView', () => {
     await wrapper.find('[data-testid="variant-batch-expand-r1"]').trigger('click')
     await nextTick()
 
-    const checkTag = wrapper
-      .findAll('span')
-      .find((s) => s.text().includes('node-a:') && s.text().includes('FAIL'))
-    expect(checkTag).toBeDefined()
-    expect(checkTag!.classes()).toContain('text-destructive')
+    const detail = wrapper.find('[data-testid="variant-batch-detail-r1"]')
+    expect(detail.text()).toContain('node-a:')
+    const outcomeTag = detail.find('.check-result-outcome')
+    expect(outcomeTag.text()).toBe('FAIL')
+    expect(outcomeTag.classes()).toContain('text-destructive')
     wrapper.unmount()
   })
 
@@ -298,6 +301,9 @@ describe('VariantBatchCompareView', () => {
     expect(wrapper.find('[data-testid="variant-batch-detail-r1"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Checks')
     expect(wrapper.find('[data-testid="variant-batch-run-link-r1"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Recorded run cost')
+    expect(wrapper.text()).toContain('Estimated suite cost')
+    expect(wrapper.find('[data-testid="variant-batch-detail-r1"]').text()).toContain('Server check explanation')
   })
 
   it('renders the per-node token breakdown when a variant run has one', async () => {
