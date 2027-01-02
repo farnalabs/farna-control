@@ -1,5 +1,5 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "bb87bfd75dd9d7f0b4ceb8d5c882a9946d4d692e",
   "batch_head_sha": "0262768fa5e5f17478c86721da2c0898b48a84f0",
   "batch_id": "1798890206-91f00ec5",
@@ -31,7 +31,7 @@
   ],
   "continuation_run_id": "26a7d339-b7fe-462f-8ad2-8fa660a5128f",
   "created_at": "2027-01-02T11:43:26Z",
-  "dispatched_at": null,
+  "dispatched_at": "2027-01-02T11:49:38Z",
   "excluded": [
     {
       "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
@@ -188,9 +188,10 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "pending_prs": [],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2027-01-02T11:48:14Z",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 53293207291,
+  "updated_at": "2027-01-02T11:50:08Z",
+  "validation_pr_number": 5105,
   "version": 1
 }
