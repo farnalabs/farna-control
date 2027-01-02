@@ -1,6 +1,6 @@
 """BitbucketConnector — async Bitbucket Cloud API connector."""
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -155,8 +155,8 @@ class BitbucketConnector(ConnectorBase):
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         async with self._client() as client:
             match q.resource:
-                case "repos":
-                    return await self._query_repos(client, q)
+                case resource if resource in _QUERY_HANDLERS:
+                    return await _QUERY_HANDLERS[resource](self, client, q)
                 case "repo":
                     workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "repo"), "workspace"), safe="")
                     repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "repo"), "repo"), safe="")
@@ -203,20 +203,6 @@ class BitbucketConnector(ConnectorBase):
                     r = await client.get(f"/repositories/{workspace}/{repo}/pullrequests/{number}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
-                case "file":
-                    return await self._query_file(client, q)
-                case "pulls":
-                    return await self._query_pulls(client, q)
-                case "pr_diff":
-                    return await self._query_pr_diff(client, q)
-                case "pr_files":
-                    return await self._query_pr_files(client, q)
-                case "pull_reviews":
-                    return await self._query_pr_reviews(client, q)
-                case "checks":
-                    return await self._query_checks(client, q)
-                case "issues":
-                    return await self._query_issues(client, q)
                 case _:
                     raise ValueError(f"Unsupported Bitbucket resource: {q.resource!r}")
 
@@ -346,6 +332,49 @@ class BitbucketConnector(ConnectorBase):
             next_cursor=_next_cursor(body),
         )
 
+    async def _write_pull_review(self, client: httpx.AsyncClient, payload: ConnectorPayload) -> dict[str, Any]:
+        workspace = quote(validate_code_source_segment(payload.data["workspace"], "workspace"), safe="")
+        repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
+        number = validate_code_source_number(payload.data["pull_number"])
+        decision = payload.data.get("decision")
+        if decision in {"approve", "request_changes"}:
+            action = "approve" if decision == "approve" else "request-changes"
+            r = await client.post(f"/repositories/{workspace}/{repo}/pullrequests/{number}/{action}")
+            r.raise_for_status()
+            action_body = r.json()
+            review_result: dict[str, Any] = action_body if isinstance(action_body, dict) else {"result": action_body}
+            review_body = str(payload.data.get("body") or "")
+            if review_body.strip():
+                try:
+                    comment_r = await client.post(
+                        f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
+                        json={"content": {"raw": review_body}},
+                    )
+                    comment_r.raise_for_status()
+                    parsed_comment = comment_r.json()
+                    if not isinstance(parsed_comment, dict):
+                        raise ValueError("Bitbucket comment response is not an object")
+                except (httpx.HTTPError, ValueError) as exc:
+                    posted_id = str(review_result.get("id") or "") or None
+                    raise ConnectorPartialWriteError(
+                        f"Bitbucket review decision succeeded but the review body comment failed: {exc}",
+                        posted_id=posted_id,
+                    ) from exc
+                comment: dict[str, Any] = parsed_comment
+                review_result["comment"] = comment
+                if comment.get("id") is not None:
+                    review_result["id"] = comment["id"]
+            return review_result
+        if decision == "comment":
+            r = await client.post(
+                f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
+                json={"content": {"raw": payload.data.get("body", "")}},
+            )
+            r.raise_for_status()
+            comment_body = r.json()
+            return comment_body if isinstance(comment_body, dict) else {"result": comment_body}
+        raise ValueError("Bitbucket review decision must be one of approve, request_changes, comment")
+
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         async with self._client() as client:
             match payload.resource:
@@ -365,47 +394,7 @@ class BitbucketConnector(ConnectorBase):
                     created_branch: dict[str, Any] = r.json()
                     return created_branch
                 case "pull_review":
-                    workspace = quote(validate_code_source_segment(payload.data["workspace"], "workspace"), safe="")
-                    repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
-                    number = validate_code_source_number(payload.data["pull_number"])
-                    decision = payload.data.get("decision")
-                    if decision in {"approve", "request_changes"}:
-                        action = "approve" if decision == "approve" else "request-changes"
-                        r = await client.post(f"/repositories/{workspace}/{repo}/pullrequests/{number}/{action}")
-                        r.raise_for_status()
-                        action_body = r.json()
-                        review_result: dict[str, Any] = action_body if isinstance(action_body, dict) else {"result": action_body}
-                        review_body = str(payload.data.get("body") or "")
-                        if review_body.strip():
-                            try:
-                                comment_r = await client.post(
-                                    f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
-                                    json={"content": {"raw": review_body}},
-                                )
-                                comment_r.raise_for_status()
-                                parsed_comment = comment_r.json()
-                                if not isinstance(parsed_comment, dict):
-                                    raise ValueError("Bitbucket comment response is not an object")
-                            except (httpx.HTTPError, ValueError) as exc:
-                                posted_id = str(review_result.get("id") or "") or None
-                                raise ConnectorPartialWriteError(
-                                    f"Bitbucket review decision succeeded but the review body comment failed: {exc}",
-                                    posted_id=posted_id,
-                                ) from exc
-                            comment: dict[str, Any] = parsed_comment
-                            review_result["comment"] = comment
-                            if comment.get("id") is not None:
-                                review_result["id"] = comment["id"]
-                        return review_result
-                    if decision == "comment":
-                        r = await client.post(
-                            f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
-                            json={"content": {"raw": payload.data.get("body", "")}},
-                        )
-                        r.raise_for_status()
-                        comment_body = r.json()
-                        return comment_body if isinstance(comment_body, dict) else {"result": comment_body}
-                    raise ValueError("Bitbucket review decision must be one of approve, request_changes, comment")
+                    return await self._write_pull_review(client, payload)
                 case "file":
                     workspace = payload.data["workspace"]
                     repo = payload.data["repo"]
@@ -441,3 +430,15 @@ class BitbucketConnector(ConnectorBase):
                     return pr
                 case _:
                     raise ValueError(f"Unsupported Bitbucket write resource: {payload.resource!r}")
+
+
+_QUERY_HANDLERS: dict[str, Callable[[BitbucketConnector, httpx.AsyncClient, ConnectorQuery], Awaitable[ConnectorResult]]] = {
+    "repos": BitbucketConnector._query_repos,
+    "file": BitbucketConnector._query_file,
+    "pulls": BitbucketConnector._query_pulls,
+    "pr_diff": BitbucketConnector._query_pr_diff,
+    "pr_files": BitbucketConnector._query_pr_files,
+    "pull_reviews": BitbucketConnector._query_pr_reviews,
+    "checks": BitbucketConnector._query_checks,
+    "issues": BitbucketConnector._query_issues,
+}

@@ -1673,7 +1673,7 @@ class GitHubConnector(ConnectorBase):
             params=params,
         )
         body = self._parse_json_object(r)
-        checks = cast("list[dict[str, Any]]", body.get("check_runs", []))
+        checks = cast(list[dict[str, Any]], body.get("check_runs", []))
         return self._paginated_result(checks, r)
 
     async def _query_search_issues(self, q: ConnectorQuery) -> ConnectorResult:

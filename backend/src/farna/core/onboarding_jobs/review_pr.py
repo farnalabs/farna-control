@@ -43,6 +43,8 @@ MARKER_PREFIX = "farna-onboarding-review:"
 DEFAULT_MAX_FILES = 10
 DEFAULT_MAX_FILE_BYTES = 20000
 DEFAULT_MAX_DIFF_BYTES = 40000
+_REVIEW_POST_OPERATION = "review.post"
+_INVALID_FINDING_LINE_MESSAGE = "finding line must be a positive integer"
 _REVIEW_FIELDS = frozenset({"decision", "summary", "findings"})
 _FINDING_FIELDS = frozenset({"severity", "file", "line", "comment"})
 
@@ -168,16 +170,39 @@ def _normalise_decision(value: Any) -> str:
 
 def _parse_line(value: Any) -> int:
     if isinstance(value, bool):
-        raise ReviewValidationError("finding line must be a positive integer")
+        raise ReviewValidationError(_INVALID_FINDING_LINE_MESSAGE)
     if isinstance(value, int):
         line = value
     elif isinstance(value, str) and value.strip().isdigit():
         line = int(value.strip())
     else:
-        raise ReviewValidationError("finding line must be a positive integer")
+        raise ReviewValidationError(_INVALID_FINDING_LINE_MESSAGE)
     if line < 1:
-        raise ReviewValidationError("finding line must be a positive integer")
+        raise ReviewValidationError(_INVALID_FINDING_LINE_MESSAGE)
     return line
+
+
+def _validate_finding(raw: Any) -> ReviewFinding:
+    if not isinstance(raw, Mapping):
+        raise ReviewValidationError("each review finding must be a mapping")
+    extra_finding_fields = set(raw) - _FINDING_FIELDS
+    if extra_finding_fields:
+        raise ReviewValidationError(f"finding has unknown fields: {sorted(extra_finding_fields, key=str)}")
+    severity = str(raw.get("severity", "")).strip().lower()
+    if severity not in FINDING_SEVERITIES:
+        raise ReviewValidationError(f"finding severity must be one of {FINDING_SEVERITIES}")
+    file_path = raw.get("file")
+    if not isinstance(file_path, str) or not file_path.strip():
+        raise ReviewValidationError("each finding requires a file path")
+    comment = raw.get("comment")
+    if not isinstance(comment, str) or not comment.strip():
+        raise ReviewValidationError("each finding requires a comment")
+    return ReviewFinding(
+        severity=severity,
+        file=file_path.strip(),
+        line=_parse_line(raw.get("line")),
+        comment=comment.strip(),
+    )
 
 
 def validate_generated_review(payload: GeneratedReview | Mapping[str, Any]) -> GeneratedReview:
@@ -197,31 +222,8 @@ def validate_generated_review(payload: GeneratedReview | Mapping[str, Any]) -> G
     raw_findings = payload.get("findings")
     if not isinstance(raw_findings, (list, tuple)):
         raise ReviewValidationError("review findings must be a list")
-    findings: list[ReviewFinding] = []
-    for raw in raw_findings:
-        if not isinstance(raw, Mapping):
-            raise ReviewValidationError("each review finding must be a mapping")
-        extra_finding_fields = set(raw) - _FINDING_FIELDS
-        if extra_finding_fields:
-            raise ReviewValidationError(f"finding has unknown fields: {sorted(extra_finding_fields, key=str)}")
-        severity = str(raw.get("severity", "")).strip().lower()
-        if severity not in FINDING_SEVERITIES:
-            raise ReviewValidationError(f"finding severity must be one of {FINDING_SEVERITIES}")
-        file_path = raw.get("file")
-        if not isinstance(file_path, str) or not file_path.strip():
-            raise ReviewValidationError("each finding requires a file path")
-        comment = raw.get("comment")
-        if not isinstance(comment, str) or not comment.strip():
-            raise ReviewValidationError("each finding requires a comment")
-        findings.append(
-            ReviewFinding(
-                severity=severity,
-                file=file_path.strip(),
-                line=_parse_line(raw.get("line")),
-                comment=comment.strip(),
-            )
-        )
-    return GeneratedReview(decision=decision, summary=summary.strip(), findings=tuple(findings))
+    findings = tuple(_validate_finding(raw) for raw in raw_findings)
+    return GeneratedReview(decision=decision, summary=summary.strip(), findings=findings)
 
 
 def review_marker(key: str) -> str:
@@ -284,27 +286,17 @@ def _prompt_sections(
     )
 
 
-async def collect_review_context(
+async def _collect_file_contents(
     adapter: CodeSourceAdapter,
-    number: str,
+    files: tuple[dict[str, Any], ...],
     *,
-    repository: str | None = None,
-    owner: str | None = None,
-    max_files: int = DEFAULT_MAX_FILES,
-    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
-    max_diff_bytes: int = DEFAULT_MAX_DIFF_BYTES,
-) -> ReviewContext:
-    provider = adapter.provider.value
-    repository = repository if repository is not None else getattr(adapter, "default_repository", None)
-    owner = owner if owner is not None else getattr(adapter, "default_owner", None)
-    pull_request = await _pull_request_metadata(adapter, number, repository, owner)
-    _target_state(pull_request, provider)
-    ref = str(pull_request.get("head_sha") or pull_request.get("source_branch") or "").strip()
-    if not ref:
-        raise ReviewTargetRefError(f"{provider} pull request {pull_request.get('number') or number} has no head ref to review")
-    diff = await adapter.get_pull_request_diff(number, repository=repository, owner=owner)
-    listed_files = await adapter.list_pull_request_files(number, repository=repository, owner=owner)
-    files = tuple(listed_files.items)
+    ref: str,
+    provider: str,
+    repository: str | None,
+    owner: str | None,
+    max_files: int,
+    max_file_bytes: int,
+) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, str], ...]]:
     file_contents: list[dict[str, Any]] = []
     file_read_errors: list[dict[str, str]] = []
     for item in files[:max_files]:
@@ -332,8 +324,18 @@ async def collect_review_context(
                 "content": _bounded_text(mask_prompt_secrets(str(content.get("content") or "")), max_file_bytes),
             }
         )
-    checks: tuple[dict[str, Any], ...] = ()
-    checks_error: str | None = None
+    return tuple(file_contents), tuple(file_read_errors)
+
+
+async def _collect_checks(
+    adapter: CodeSourceAdapter,
+    number: str,
+    ref: str,
+    *,
+    provider: str,
+    repository: str | None,
+    owner: str | None,
+) -> tuple[tuple[dict[str, Any], ...], str | None]:
     try:
         checks_list = await adapter.list_checks(number, ref, repository=repository, owner=owner)
     except (CodeSourceError, ConnectorPermissionError) as exc:
@@ -342,8 +344,49 @@ async def collect_review_context(
             "review_pr.checks_unavailable",
             extra={"provider": provider, "checks_error_code": checks_error},
         )
-    else:
-        checks = tuple(checks_list.items)
+        return (), checks_error
+    return tuple(checks_list.items), None
+
+
+async def collect_review_context(
+    adapter: CodeSourceAdapter,
+    number: str,
+    *,
+    repository: str | None = None,
+    owner: str | None = None,
+    max_files: int = DEFAULT_MAX_FILES,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    max_diff_bytes: int = DEFAULT_MAX_DIFF_BYTES,
+) -> ReviewContext:
+    provider = adapter.provider.value
+    repository = repository if repository is not None else getattr(adapter, "default_repository", None)
+    owner = owner if owner is not None else getattr(adapter, "default_owner", None)
+    pull_request = await _pull_request_metadata(adapter, number, repository, owner)
+    _target_state(pull_request, provider)
+    ref = str(pull_request.get("head_sha") or pull_request.get("source_branch") or "").strip()
+    if not ref:
+        raise ReviewTargetRefError(f"{provider} pull request {pull_request.get('number') or number} has no head ref to review")
+    diff = await adapter.get_pull_request_diff(number, repository=repository, owner=owner)
+    listed_files = await adapter.list_pull_request_files(number, repository=repository, owner=owner)
+    files = tuple(listed_files.items)
+    file_contents, file_read_errors = await _collect_file_contents(
+        adapter,
+        files,
+        ref=ref,
+        provider=provider,
+        repository=repository,
+        owner=owner,
+        max_files=max_files,
+        max_file_bytes=max_file_bytes,
+    )
+    checks, checks_error = await _collect_checks(
+        adapter,
+        number,
+        ref,
+        provider=provider,
+        repository=repository,
+        owner=owner,
+    )
     location = f"{owner}/{repository}" if owner and repository else str(repository or "")
     prompt_input = _prompt_sections(pull_request, diff, files, file_contents, checks, max_diff_bytes=max_diff_bytes)
     input_sha256 = hash_input(
@@ -363,12 +406,12 @@ async def collect_review_context(
         diff=diff,
         diff_sha256=hashlib.sha256(diff.encode()).hexdigest(),
         files=files,
-        file_contents=tuple(file_contents),
+        file_contents=file_contents,
         checks=checks,
         prompt_input=prompt_input,
         input_sha256=input_sha256,
         checks_error=checks_error,
-        file_read_errors=tuple(file_read_errors),
+        file_read_errors=file_read_errors,
     )
 
 
@@ -460,7 +503,7 @@ def _generated_not_posted(
         message = f"{REVIEW_PARTIALLY_POSTED_MESSAGE}: {redact_secrets(str(exc))}"
         refusal_reason = f"review_partially_posted:{error_code}"
         if posted_id:
-            operation_record = OperationRecord(key=key, operation="review.post", identifier=posted_id)
+            operation_record = OperationRecord(key=key, operation=_REVIEW_POST_OPERATION, identifier=posted_id)
     else:
         status = REVIEW_STATUS_GENERATED_NOT_POSTED
         message = REVIEW_GENERATED_NOT_POSTED_MESSAGE
@@ -599,7 +642,7 @@ async def execute_review_job(
         generated = await generated
     review = _mask_review(validate_generated_review(generated))
     target = _target_label(context.location, context.number)
-    key = operation_key(job=JobKind.REVIEW_A_PR, target=target, operation="review.post", run_id=run_id)
+    key = operation_key(job=JobKind.REVIEW_A_PR, target=target, operation=_REVIEW_POST_OPERATION, run_id=run_id)
     marker = review_marker(key)
     body = render_review_body(review, marker)
     try:
@@ -613,7 +656,7 @@ async def execute_review_job(
         return _generated_not_posted(context, review, key=key, target=target, marker=marker, exc=exc)
     if existing is not None:
         existing_id = str(existing.get("id")) if existing.get("id") is not None else None
-        record = OperationRecord(key=key, operation="review.post", identifier=existing_id)
+        record = OperationRecord(key=key, operation=_REVIEW_POST_OPERATION, identifier=existing_id)
         return _already_posted(context, review, key=key, target=target, marker=marker, review_id=existing_id, record=record)
     try:
         result = await _post_review(adapter, review, number=number, body=body, repository=repository, owner=owner)
@@ -621,7 +664,7 @@ async def execute_review_job(
         return _generated_not_posted(context, review, key=key, target=target, marker=marker, exc=exc)
     raw_review_id = _extract_review_id(result)
     review_id = redact_secrets(str(raw_review_id)) if raw_review_id else None
-    record = OperationRecord(key=key, operation="review.post", identifier=review_id)
+    record = OperationRecord(key=key, operation=_REVIEW_POST_OPERATION, identifier=review_id)
     evidence = _evidence(context, review, key=key, target=target, marker=marker)
     pr_url = str(context.pull_request.get("url") or "")
     review_url = _review_url(pr_url, review_id, context.provider)

@@ -830,23 +830,30 @@ def _normalise_branch(record: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _pull_request_head_sha(record: Mapping[str, Any]) -> Any:
+    return _deep_get(record, "diff_refs", "head_sha") or _deep_get(record, "head", "sha") or _deep_get(record, "source", "commit", "hash") or _deep_get(record, "lastMergeSourceCommit", "commitId") or record.get("sha") or record.get("head_sha")
+
+
+def _pull_request_url(record: Mapping[str, Any]) -> Any:
+    return _nested(record.get("_links"), "html", "href") or _first(record, "html_url", "web_url", "url") or _nested(record.get("links"), "html", "href")
+
+
 def _normalise_pull_request(record: Mapping[str, Any]) -> dict[str, Any]:
     source = record.get("source") if isinstance(record.get("source"), Mapping) else {}
     destination = record.get("destination") if isinstance(record.get("destination"), Mapping) else {}
     source_branch = _strip_refs_heads(record.get("sourceRefName") or _deep_get(source, "branch", "name") or _deep_get(record, "head", "ref") or record.get("headRefName") or record.get("source_branch"))
     target_branch = _strip_refs_heads(record.get("targetRefName") or _deep_get(destination, "branch", "name") or _deep_get(record, "base", "ref") or record.get("baseRefName") or record.get("target_branch"))
     number = _first(record, "number", "iid", "pullRequestId", "id")
-    head_sha = _deep_get(record, "diff_refs", "head_sha") or _deep_get(record, "head", "sha") or _deep_get(record, "source", "commit", "hash") or _deep_get(record, "lastMergeSourceCommit", "commitId") or record.get("sha") or record.get("head_sha")
     return {
         "id": _scalar(_first(record, "id", "pullRequestId", "number", "iid")),
         "number": _scalar(number),
         "title": _scalar(record.get("title")),
         "state": _scalar(record.get("state", record.get("status"))),
         "merged": bool(record.get("merged") or record.get("merged_at")),
-        "head_sha": _scalar(head_sha),
+        "head_sha": _scalar(_pull_request_head_sha(record)),
         "source_branch": _scalar(source_branch),
         "target_branch": _scalar(target_branch),
-        "url": _scalar(_nested(record.get("_links"), "html", "href") or _first(record, "html_url", "web_url", "url") or _nested(record.get("links"), "html", "href")),
+        "url": _scalar(_pull_request_url(record)),
     }
 
 

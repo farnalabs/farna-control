@@ -61,6 +61,9 @@ from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
 
 _INPUT_SCHEMA_FIELDS = frozenset(REVIEW_INPUT_SCHEMA["properties"]) | {"run_id"}
+_REVIEW_VALIDATION_FAILED_CODE = "review.validation_failed"
+_REVIEW_GENERATED_NOT_POSTED_CODE = "review.generated_not_posted"
+_REVIEW_PARTIALLY_POSTED_CODE = "review.partially_posted"
 
 REVIEW_ERROR_CODE_ALIASES: dict[str, str] = {
     "review_job_error": "review.error",
@@ -75,12 +78,12 @@ REVIEW_ERROR_CODE_ALIASES: dict[str, str] = {
     "ReviewTargetAccessError": "review.target_inaccessible",
     "review_target_ref_missing": "review.target_ref_missing",
     "ReviewTargetRefError": "review.target_ref_missing",
-    "review_validation_failed": "review.validation_failed",
-    "ReviewValidationError": "review.validation_failed",
+    "review_validation_failed": _REVIEW_VALIDATION_FAILED_CODE,
+    "ReviewValidationError": _REVIEW_VALIDATION_FAILED_CODE,
     "review_input_invalid": "review.input_invalid",
     "ReviewInputError": "review.input_invalid",
-    "deliver_validation_failed": "review.validation_failed",
-    "DeliverValidationError": "review.validation_failed",
+    "deliver_validation_failed": _REVIEW_VALIDATION_FAILED_CODE,
+    "DeliverValidationError": _REVIEW_VALIDATION_FAILED_CODE,
     "missing_credential_scope": "review.missing_credential_scope",
     "credential_scope_exceeded": "review.credential_scope_exceeded",
     "CredentialScopeError": "review.credential_scope_exceeded",
@@ -103,10 +106,10 @@ REVIEW_ERROR_CODE_ALIASES: dict[str, str] = {
     "review_model_backend_unavailable": "review.model_backend_unavailable",
     "review_model_backend_ambiguous": "review.model_backend_ambiguous",
     "review_model_backend_forbidden": "review.model_backend_forbidden",
-    "generated_not_posted": "review.generated_not_posted",
-    "review_generated_not_posted": "review.generated_not_posted",
-    "partially_posted": "review.partially_posted",
-    "review_partially_posted": "review.partially_posted",
+    "generated_not_posted": _REVIEW_GENERATED_NOT_POSTED_CODE,
+    "review_generated_not_posted": _REVIEW_GENERATED_NOT_POSTED_CODE,
+    "partially_posted": _REVIEW_PARTIALLY_POSTED_CODE,
+    "review_partially_posted": _REVIEW_PARTIALLY_POSTED_CODE,
     "ONBOARDING_JOB_POLICY_INVALID": "onboarding.policy_invalid",
     "OnboardingJobPolicyError": "onboarding.policy_invalid",
 }
@@ -425,9 +428,9 @@ async def _emit_audit_event(
 
 def _outcome_failure_code(status: str) -> str | None:
     if status == REVIEW_STATUS_PARTIALLY_POSTED:
-        return "review.partially_posted"
+        return _REVIEW_PARTIALLY_POSTED_CODE
     if status == REVIEW_STATUS_GENERATED_NOT_POSTED:
-        return "review.generated_not_posted"
+        return _REVIEW_GENERATED_NOT_POSTED_CODE
     return None
 
 

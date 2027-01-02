@@ -2,7 +2,7 @@
 
 import base64
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -371,34 +371,8 @@ class GiteaConnector(ConnectorBase):
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         async with self._client() as client:
             match q.resource:
-                case "repos":
-                    return await self._query_repos(client, q)
-                case "repo":
-                    return await self._query_repo(client, q)
-                case "ref" | "branch":
-                    return await self._query_ref(client, q)
-                case "branches":
-                    return await self._query_branches(client, q)
-                case "tree":
-                    return await self._query_tree(client, q)
-                case "pull":
-                    return await self._query_pull(client, q)
-                case "file":
-                    return await self._query_file(client, q)
-                case "pulls":
-                    return await self._query_pulls(client, q)
-                case "pr_diff":
-                    return await self._query_pr_diff(client, q)
-                case "pr_files":
-                    return await self._query_pr_files(client, q)
-                case "pull_reviews":
-                    return await self._query_pr_reviews(client, q)
-                case "checks":
-                    return await self._query_checks(client, q)
-                case "issues":
-                    return await self._query_issues(client, q)
-                case "branch_protection":
-                    return await self._query_branch_protection(client, q)
+                case resource if resource in _QUERY_HANDLERS:
+                    return await _QUERY_HANDLERS[resource](self, client, q)
                 case _:
                     raise ValueError(f"Unsupported {self._forge_label} resource: {q.resource!r}")
 
@@ -758,3 +732,22 @@ class GiteaConnector(ConnectorBase):
         if enforcement is not None:
             result["enforcement"] = enforcement
         return result
+
+
+_QUERY_HANDLERS: dict[str, Callable[[GiteaConnector, httpx.AsyncClient, ConnectorQuery], Awaitable[ConnectorResult]]] = {
+    "repos": GiteaConnector._query_repos,
+    "repo": GiteaConnector._query_repo,
+    "ref": GiteaConnector._query_ref,
+    "branch": GiteaConnector._query_ref,
+    "branches": GiteaConnector._query_branches,
+    "tree": GiteaConnector._query_tree,
+    "pull": GiteaConnector._query_pull,
+    "file": GiteaConnector._query_file,
+    "pulls": GiteaConnector._query_pulls,
+    "pr_diff": GiteaConnector._query_pr_diff,
+    "pr_files": GiteaConnector._query_pr_files,
+    "pull_reviews": GiteaConnector._query_pr_reviews,
+    "checks": GiteaConnector._query_checks,
+    "issues": GiteaConnector._query_issues,
+    "branch_protection": GiteaConnector._query_branch_protection,
+}
