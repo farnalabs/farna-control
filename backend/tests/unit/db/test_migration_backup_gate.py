@@ -58,12 +58,6 @@ def _ack_for_timestamp(timestamp: datetime) -> gate.Ack:
 
 
 def _assert_freshness_accepted(ack: gate.Ack, *, now: datetime) -> None:
-    """Assert ``check_freshness`` accepts the acknowledgement at ``now``.
-
-    ``check_freshness`` returns nothing, so acceptance is proved by the call not
-    raising. A rejection is reported with the reference clock it was judged at,
-    so a regression names the boundary that moved.
-    """
     try:
         gate.check_freshness(ack, now=now)
     except gate.GateError as exc:
@@ -285,8 +279,11 @@ def test_check_freshness_rejects_a_future_timestamp_beyond_the_clock_skew_tolera
 
 def test_check_freshness_rejects_a_naive_reference_clock() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    with pytest.raises(TypeError, match="timezone-aware"):
+    with pytest.raises(TypeError, match="timezone-aware") as exc_info:
         gate.check_freshness(ack, now=datetime(2027, 1, 1, 6, 58, 34))
+    message = str(exc_info.value)
+    assert "timezone-aware datetime" in message
+    assert "UTC timestamp" not in message
 
 
 def test_check_freshness_accepts_an_aware_reference_clock_in_another_timezone() -> None:
