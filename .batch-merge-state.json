@@ -189,8 +189,8 @@
       "title": "fix(FAR-3841): stop the SAQ runs worker claiming new sandbox runs during a deploy drain"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-02T11:43:52Z",
+  "updated_at": "2027-01-02T11:43:55Z",
   "version": 1
 }
