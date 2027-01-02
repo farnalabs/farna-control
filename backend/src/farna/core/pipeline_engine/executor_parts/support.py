@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -405,6 +405,16 @@ class _StreamContext:
     node_token_budgets: dict[str, int] | None
     check_definitions_by_node: dict[str, list[CheckDefDTO]] | None
     node_type_map: dict[str, str] | None
+    # FAR-1694: commits a completed node's returned update to the LangGraph
+    # checkpoint as that node, advancing the checkpoint's ``next`` to its
+    # successors before a post-node escalation suspends the run. Defaults to
+    # None so existing constructors/tests keep working; the stream driver
+    # always sets it, and the post-node escalation path fails closed without it.
+    checkpoint_post_node: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
+    # Node ids whose block checks are owned by a compiled HITL gate or check
+    # barrier (ADR 078). The post-node path must not evaluate their block
+    # checks a second time.
+    block_check_owned_nodes: frozenset[str] = field(default_factory=frozenset)
 
 
 class _CapacitySnapshot(NamedTuple):
@@ -478,6 +488,7 @@ class _ResumeStreamRequest:
     check_defs_by_node: dict[str, list[CheckDefDTO]]
     node_type_map: dict[str, str]
     model_backend_hub: ModelBackendHub | None
+    block_check_owned_nodes: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)

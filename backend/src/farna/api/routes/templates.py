@@ -51,6 +51,7 @@ from farna.db.crud.template import (
     get_template,
     list_templates,
 )
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -271,6 +272,9 @@ async def _persist_template_edges(
         failure_target = edge.get("on_failure_target")
         if isinstance(failure_target, str) and failure_target in source_map:
             failure_target = source_map[failure_target]
+        default_target = edge.get("default_target")
+        if isinstance(default_target, str) and default_target in source_map:
+            default_target = source_map[default_target]
         pe = PipelineEdge(
             id=uuid.uuid4(),
             organisation_id=organisation_id,
@@ -285,6 +289,8 @@ async def _persist_template_edges(
             hitl_review_config=edge.get("hitl_review_config"),
             retry=copy.deepcopy(edge.get("retry")),
             on_failure_target=failure_target,
+            max_iterations=edge.get("max_iterations"),
+            default_target=default_target,
             source_port=edge.get("source_port", "out"),
             target_port=edge.get("target_port", "in"),
         )
@@ -431,12 +437,19 @@ async def create_pipeline_from_template_endpoint(
                 principal.organisation_id,
             )
 
+            workspace = await ensure_default_workspace(
+                session,
+                org_id=principal.organisation_id,
+                created_by=principal.account_id,
+            )
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
                 name=f"{template.name} (from template)",
                 account_id=principal.account_id,
                 description=template.description or f"Created from template: {template.name}",
+                workspace_id=workspace.id,
+                org_role=principal.org_role,
             )
 
             pipeline.graph_nodes_json = resolved_nodes

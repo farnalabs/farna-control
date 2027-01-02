@@ -1,0 +1,142 @@
+# Batch Merge validation completion callback (FAR-3845)
+#
+# WHY: FAR-3835 turned the Batch Merge Validate stage into a one-shot status
+# check. A batch awaiting GitHub validation is now resumed by the next
+# */30 cron tick of the Batch Merge pipeline, which adds about 15 minutes of
+# mean latency per validation round. This workflow restores roughly one minute
+# of latency by POSTing the existing continuation contract to the Modulo runs
+# API when a BATCH validation run completes. The 30-minute cron stays as the
+# fallback: every API/network failure here is a warning, never a hard failure.
+# The API call is idempotent: the batch script handles `resume_batch=true` in
+# its prepare stage by routing to the resume stage (never to a fresh batch
+# allocation) - it resumes an existing resumable state and reports a no-op when
+# none exists, so a duplicate or spurious call cannot start a new batch.
+#
+# WHY A SEPARATE WORKFLOW: this is a `workflow_run` trigger in its own file, so
+# nothing here can change the validation workflow's own conclusion. Do NOT fold
+# this callback into merge-validate.yml.
+#
+# CONTINUATION CONTRACT (mirrors _trigger_continuation_run in devtools
+# dogfood/pipeline-scripts/batch-merge-pipeline.py: TRIGGER_RUNS_PATH
+# = /api/v1/runs):
+#   POST https://control.farna.dev/api/v1/runs
+#   Authorization: Bearer <BATCH_MERGE_TRIGGER_API_KEY>
+#   Content-Type: application/json
+#   {"pipeline_id": "639638ba-7450-4c06-a969-b33ff09c8dac",
+#    "input_payload": {"resume_batch": true}}
+#
+# REQUIRED REPOSITORY SECRET (the Operator must add it; this workflow never
+# stores the value):
+#   BATCH_MERGE_TRIGGER_API_KEY - a Modulo API key with permission to create
+#   runs on the Batch Merge pipeline 639638ba-7450-4c06-a969-b33ff09c8dac.
+#   If it is absent the callback warns and exits 0; the cron fallback resumes.
+#
+# TRIGGER FILTER: GitHub only allows workflow name + event types + branch
+# patterns on `workflow_run`; it cannot express "the dispatch event was
+# workflow_dispatch" or the batch branch shape. The `branches: ["batch/**"]`
+# filter narrows at the trigger, and the step re-checks the exact predicate the
+# Batch Merge pipeline produces (`_allocate_batch` names branches
+# `batch/<epoch>-<hex>` and `dispatch_validation` dispatches merge-validate.yml
+# by workflow_dispatch): event == workflow_dispatch AND head_branch matches
+# ^batch/[0-9]+-[0-9a-fA-F]+$. Anything else (a manual dry-run dispatch of
+# merge-validate.yml against main or a feature branch) exits without calling the
+# API.
+
+name: "Batch Merge validation callback"
+
+on:
+  workflow_run:
+    # Exact `name:` of .github/workflows/merge-validate.yml (a test pins the
+    # two together so a rename cannot silently disarm the callback).
+    workflows: ["Validation: validate composed branch"]
+    types: [completed]
+    branches: ["batch/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  resume-batch:
+    name: Resume Batch Merge after validation
+    if: ${{ github.event.workflow_run.event == 'workflow_dispatch' && startsWith(github.event.workflow_run.head_branch, 'batch/') }}
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    steps:
+      - name: Request the idempotent Batch Merge resume
+        id: resume
+        shell: bash
+        env:
+          WORKFLOW_EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TRIGGER_API_KEY: ${{ secrets.BATCH_MERGE_TRIGGER_API_KEY }}
+          TRIGGER_URL: https://control.farna.dev/api/v1/runs
+          PIPELINE_ID: 639638ba-7450-4c06-a969-b33ff09c8dac
+          # Base backoff in seconds for the bounded retry (1s, then 2s).
+          RETRY_SLEEP_SECONDS: "1"
+        run: |
+          set -euo pipefail
+
+          # Only a batch validation dispatch resumes the batch. A manual
+          # workflow_dispatch dry-run of merge-validate.yml (any other branch)
+          # must never call the API.
+          if [[ "$WORKFLOW_EVENT" != "workflow_dispatch" ]] || [[ ! "$HEAD_BRANCH" =~ ^batch/[0-9]+-[0-9a-fA-F]+$ ]]; then
+            echo "Not a Batch Merge validation dispatch; no continuation needed."
+            exit 0
+          fi
+
+          if [[ -z "${TRIGGER_API_KEY:-}" ]]; then
+            echo "::warning::BATCH_MERGE_TRIGGER_API_KEY is not configured; skipping the Batch Merge resume callback and relying on the 30-minute cron fallback."
+            {
+              echo "### Batch Merge validation callback"
+              echo ""
+              echo "The callback was eligible, but the repository secret \`BATCH_MERGE_TRIGGER_API_KEY\` is not configured, so no resume was requested."
+              echo "Batch Merge will still resume on its 30-minute cron fallback."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          body="$(printf '{"pipeline_id":"%s","input_payload":{"resume_batch":true}}' "$PIPELINE_ID")"
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+
+          delivered=false
+          last_http="000"
+          for attempt in 1 2 3; do
+            http_code="000"
+            curl_rc=0
+            # Never echo the key: it is only interpolated into the request
+            # header, and curl's stderr is discarded so an error cannot leak it
+            # into the log.
+            set +e
+            http_code="$(curl -sS --max-time 30 \
+              -H "Authorization: Bearer ${TRIGGER_API_KEY}" \
+              -H "Content-Type: application/json" \
+              -H "Accept: application/json" \
+              -X POST "$TRIGGER_URL" \
+              --data "$body" \
+              -o "$response_file" \
+              -w '%{http_code}' 2>/dev/null)"
+            curl_rc=$?
+            set -e
+            last_http="$http_code"
+            if [[ "$curl_rc" -eq 0 ]] && [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+              delivered=true
+              echo "Batch Merge resume requested after validation completed (attempt $attempt, HTTP $http_code)."
+              break
+            fi
+            if [[ "$attempt" -lt 3 ]]; then
+              delay=$((RETRY_SLEEP_SECONDS * 2 ** (attempt - 1)))
+              echo "Batch Merge resume callback attempt $attempt did not succeed (HTTP $http_code, curl exit $curl_rc); retrying in ${delay}s."
+              sleep "$delay"
+            fi
+          done
+
+          if [[ "$delivered" != true ]]; then
+            echo "::warning::Batch Merge resume callback failed after 3 attempts (last HTTP $last_http); the 30-minute cron fallback will resume the batch."
+            {
+              echo "### Batch Merge validation callback warning"
+              echo ""
+              echo "The callback could not request the idempotent resume after 3 attempts (last HTTP status: $last_http)."
+              echo "Batch Merge will still resume on its 30-minute cron fallback."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

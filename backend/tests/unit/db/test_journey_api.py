@@ -732,6 +732,7 @@ async def _seed_pipeline(
             name=f"pipeline-{pipeline_id}",
             account_id=_ACCOUNT,
             owner_team_id=owner_team_id,
+            workspace_id=uuid.uuid4(),
         )
     )
     await session.flush()
@@ -1324,10 +1325,7 @@ class TestSelfReportConfirmAdvance:
         # No backing run -> the prior run id is preserved, never cleared.
         assert journey.latest_terminal_run_id == prior_run
 
-    async def test_advance_drops_legacy_reported_source(self, session: AsyncSession) -> None:
-        """Inverted regression (FAR-795): the legacy ``source="reported"``
-        alias is no longer part of the vocabulary — the ref validator rejects
-        the entry, so advance drops it and the journey row is untouched."""
+    async def test_advance_normalises_legacy_reported_source_to_agent(self, session: AsyncSession) -> None:
         await _seed_org(session)
         journey = await _seed_journey(session, kind="github_issue", ref="a/b#5")
 
@@ -1343,10 +1341,11 @@ class TestSelfReportConfirmAdvance:
             run_created_at=now,
         )
 
-        assert advanced == 0
+        assert advanced == 1
         await session.flush()
         await session.refresh(journey)
-        assert journey.latest_status != "complete"
+        assert journey.latest_status == "complete"
+        assert journey.latest_provenance == "agent"
 
     async def test_advance_with_no_run_never_mints(self, session: AsyncSession) -> None:
         await _seed_org(session)

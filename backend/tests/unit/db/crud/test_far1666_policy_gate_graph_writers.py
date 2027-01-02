@@ -129,6 +129,7 @@ def _clone_snapshot(nodes: list[dict[str, Any]]) -> _CloneSourceSnapshot:
         visibility="org",
         owner_team_id=None,
         max_concurrent_runs=5,
+        queue_priority=5,
         lock_wait_timeout_seconds=300,
         node_timeout_seconds=300,
         hitl_review_window_seconds=None,
@@ -382,6 +383,7 @@ class TestRollbackReconcilesDeclaredPolicyGates:
                 account_id=_ACCOUNT_ID,
                 name="Rollback Pipeline",
                 graph_nodes_json=live_nodes,
+                workspace_id=uuid.uuid4(),
             )
         )
         snapshot = PipelineSnapshot(

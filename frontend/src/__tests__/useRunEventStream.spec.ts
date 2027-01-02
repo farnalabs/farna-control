@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { defineComponent, h as renderH } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils'
 import {
   useRunEventStream,
   type RunEventStreamDeps,
@@ -92,6 +92,11 @@ function streamFor(h: Harness, isTerminal: () => boolean = () => false) {
     deps: h.deps,
   })
 }
+
+// The lifecycle test mounts a host component; auto-unmount any wrapper left
+// behind by an assertion failure so pending sockets or timers cannot bleed
+// into a later spec in the same worker.
+enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   vi.useFakeTimers({

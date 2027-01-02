@@ -255,6 +255,9 @@ def _unowned_row(run_id: uuid.UUID) -> SimpleNamespace:
     """The scan row the FAR-2122 leg selects (no SAQ dispatcher identity)."""
     return SimpleNamespace(
         id=run_id,
+        queue_priority=5,
+        created_at=datetime.now(UTC),
+        reconcile_admitted=True,
         pipeline_id=uuid.uuid4(),
         trigger_id=None,
         status="running",

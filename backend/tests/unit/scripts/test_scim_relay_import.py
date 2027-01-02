@@ -29,7 +29,7 @@ TEST_NAME = re.compile(
     r"(Alice|Bob)( (Oktatest|Entratest))?( Updated)?"
     r"|(Oktatest|Entratest)( Updated)?"
     r"|SCIM( Conformance Admin)?|Conformance Admin"
-    r"|scim-(okta|entra)-[a-z]+(@example\.com)?"
+    r"|scim-(okta|entra)-[a-z]+(-renamed|@example\.com)?"
     r"|00uexample[0-9a-f]{10}"
 )
 TEST_LOCAL_PART = re.compile(r"([0-9a-f]{32})?scim-(okta|entra|conformance)-[a-z]+")

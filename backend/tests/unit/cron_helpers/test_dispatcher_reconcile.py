@@ -69,6 +69,7 @@ def _classify_statement(stmt: Any, params: dict[str, Any]) -> str:
       hitl_expired         ``_terminalize_expired_hitl_reviews`` (FAR-648)
       hitl_missing         ``_terminalize_hitl_review_missing`` (FAR-721)
       hitl_guard           F6a guard SELECTs (``{oid, rid}`` params) — FIFO pop
+      queue_expire         ``expire_timed_out_queue_runs`` UPDATE (``{oid, detail}``, FAR-3739)
 
     Anything else raises AssertionError — the router never guesses.
     """
@@ -107,6 +108,8 @@ def _classify_statement(stmt: Any, params: dict[str, Any]) -> str:
         raise AssertionError(f"Unrouted HITL terminalizer code: {params.get('code')!r}")
     if {"oid", "rid"} <= keys:
         return "hitl_guard"
+    if {"oid", "detail"} <= keys and "queue.expired" in raw:
+        return "queue_expire"
     bindparams = getattr(stmt, "_bindparams", {})
     if not keys and {"rid", "code"} <= set(bindparams) and bindparams["code"].value == ERROR_CODE_PIPELINE_CAPACITY:
         return "capacity_mark"
@@ -184,6 +187,10 @@ class _MockSession:
             r.all.return_value = []
             r.rowcount = 1
             return r
+        if kind == "queue_expire":
+            r.all.return_value = []
+            r.rowcount = 0
+            return r
         rows_key = {
             "clear_dispatch_marker": "dispatch_failed",
             "dispatch_failed": "dispatch_failed",
@@ -224,6 +231,8 @@ def _run_row(
         dispatched_at = datetime.now(UTC) if dispatched else None
     return SimpleNamespace(
         id=run_id,
+        created_at=datetime.now(UTC),
+        reconcile_admitted=True,
         pipeline_id=uuid.uuid4(),
         trigger_id=trigger_id,
         status=status,
@@ -246,6 +255,7 @@ def _run_row(
         # row recheck fails closed on a row source that omits the column, so
         # this fixture simulates the product's actual row shape.
         dispatch_phase=None,
+        queue_priority=5,
         started_at=datetime.now(UTC) - timedelta(minutes=60) if nodeless else datetime.now(UTC) - timedelta(minutes=1),
         error_code=error_code,
         dispatcher=dispatcher,
@@ -1641,8 +1651,9 @@ class TestReconcileRedisFailSafe:
         assert summary["redis_errors"] == 1
         reenqueue.assert_not_awaited()
         ingest.assert_awaited_once()
-        # Fail-safe: NEVER act on an unreadable Redis — no DEL/ZREM/LREM issued.
-        redis_client.delete.assert_not_called()
+        # Fail-safe: NEVER act on an unreadable Redis — no non-cursor DEL, ZREM or LREM issued.
+        non_cursor_deletes = [call.args[0] for call in redis_client.delete.await_args_list if not str(call.args[0]).startswith(ch.RECONCILE_ROW_CURSOR_KEY_PREFIX)]
+        assert not non_cursor_deletes
         redis_client.zrem.assert_not_called()
         redis_client.lrem.assert_not_called()
 
@@ -1651,7 +1662,7 @@ class TestNoSaqEvictionRedispatch:
     @pytest.mark.asyncio
     async def test_evicted_job_redispatched_without_saq_eviction(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Worker stopped, job hash deleted -> reconcile re-dispatches WITHOUT
-        touching SAQ internals (B2): no DEL/ZREM/LREM, no SAQ list reads. The
+        touching SAQ internals (B2): no non-cursor DEL, ZREM or LREM, no SAQ list reads. The
         re-dispatch uses a FRESH key_suffix so SAQ key dedupe never suppresses
         the recovery enqueue; the atomic claim UPDATE is the real dedupe."""
         _patch_env(monkeypatch)
@@ -1674,7 +1685,8 @@ class TestNoSaqEvictionRedispatch:
 
         assert summary["repaired"] == 1
         # NO SAQ-internal eviction — the whole point of B2.
-        redis_client.delete.assert_not_called()
+        non_cursor_deletes = [call.args[0] for call in redis_client.delete.await_args_list if not str(call.args[0]).startswith(ch.RECONCILE_ROW_CURSOR_KEY_PREFIX)]
+        assert not non_cursor_deletes
         redis_client.zrem.assert_not_called()
         redis_client.lrem.assert_not_called()
         q.job.assert_awaited_with(f"run:{RUN_EVICTED}")

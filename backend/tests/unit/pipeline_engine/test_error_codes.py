@@ -266,6 +266,46 @@ def test_is_retryable_transient_codes_true():
         assert is_retryable(code) is True, code
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "harness.worker_lost",
+        "harness.executor_failed",
+        "harness.dispatch_failed",
+        "harness.heartbeat_stale",
+    ],
+)
+def test_transient_infrastructure_harness_codes_capped_at_two_executions(code: str):
+    """FAR-3653: the four transient infrastructure harness classes stay
+    RETRYABLE and carry a two-execution class cap (exactly one retry)."""
+    spec = ERROR_CODE_REGISTRY[code]
+    assert spec.retryable is True
+    assert spec.max_attempts == 2
+
+
+def test_attempt_cap_is_only_on_the_enumerated_transient_classes():
+    """FAR-3653: the cap set is narrow — the four harness infrastructure classes,
+    FAR-2562's ``sandbox.no_output_json`` and the stall watchdog kill class
+    ``agent.stall``, and nothing else."""
+    capped = {code for code, spec in ERROR_CODE_REGISTRY.items() if spec.max_attempts is not None}
+    assert capped == {
+        "harness.worker_lost",
+        "harness.executor_failed",
+        "harness.dispatch_failed",
+        "harness.heartbeat_stale",
+        "sandbox.no_output_json",
+        "agent.stall",
+    }
+
+
+def test_agent_stall_is_capped_without_becoming_retryable():
+    """The stall watchdog kill class carries a two-execution cap and stays
+    registry non-retryable."""
+    spec = ERROR_CODE_REGISTRY["agent.stall"]
+    assert spec.retryable is False
+    assert spec.max_attempts == 2
+
+
 def test_non_idempotent_suppression_is_dispatch_site_guard():
     """FAR-295 (merged with #1587): the non-idempotent retry suppression is
     enforced at the executor dispatch site via the graph_idempotent guard, not
@@ -1460,3 +1500,54 @@ def test_egress_token_mint_denied_exception_class_name_maps_to_broker_token_deni
     assert raw_name not in ERROR_CODE_REGISTRY
     assert not error_code_map_conflicts()
     assert is_retryable("egress.broker_token_denied") is False
+
+
+def test_credential_and_github_app_codes_survive_present_error() -> None:
+    from farna.core.run_field_provenance import canonicalize_run_error_code
+
+    codes = (
+        "credential.identity_missing",
+        "credential.mint_failed",
+        "github_scope_invalid",
+        "github_scope_unresolvable",
+        "github_scope_outside_allowed",
+        "github_token_malformed",
+        "github_app_auth_failed",
+        "github_app_token_failed",
+        "github_app_missing",
+    )
+    for code in codes:
+        assert ERROR_CODE_REGISTRY[code].retryable is False
+        assert map_legacy_code(code) == code
+        assert present_error(code, "detail", 200) == (code, "detail")
+        assert canonicalize_run_error_code(code) == code
+
+
+def test_egress_mediation_exception_names_map_to_registered_codes() -> None:
+    from farna.core.egress_mediation import (
+        EgressMediationMisconfiguredError,
+        EgressMediatorUnavailableError,
+        EgressUnmediatedPathError,
+        EgressWorkspaceNetworkRefusedError,
+    )
+
+    expected = {
+        EgressMediationMisconfiguredError: "egress.mediation_misconfigured",
+        EgressMediatorUnavailableError: "egress.mediator_unavailable",
+        EgressWorkspaceNetworkRefusedError: "egress.workspace_network_unmediated",
+        EgressUnmediatedPathError: "egress.unmediated_path",
+    }
+    for cls, code in expected.items():
+        raw_name = cls.__name__
+        assert cls.error_code == code
+        assert map_legacy_code(raw_name) == code
+        assert map_legacy_code(raw_name) != "harness.unknown"
+        assert LEGACY_ALIASES[raw_name] == code
+        assert raw_name not in ERROR_CODE_REGISTRY
+        assert code in ERROR_CODE_REGISTRY
+        assert is_retryable(code) is False
+    assert ERROR_CODE_REGISTRY["egress.mediation_misconfigured"].error_class == "config"
+    assert ERROR_CODE_REGISTRY["egress.mediator_unavailable"].error_class == "config"
+    assert ERROR_CODE_REGISTRY["egress.workspace_network_unmediated"].error_class == "config"
+    assert ERROR_CODE_REGISTRY["egress.unmediated_path"].alert_severity == "critical"
+    assert not error_code_map_conflicts()

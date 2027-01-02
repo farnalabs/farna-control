@@ -59,6 +59,7 @@ from farna.db.models.org_membership import OrgMembership
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.workspace import Workspace
 from farna.db.rls import set_rls_org, set_rls_user_context
 from tests.helpers.pipeline_graph import (
     _ACCOUNT_ID,
@@ -101,6 +102,7 @@ _TABLE_NAMES = {
     "policy_gates",
     "schemas",
     "snapshot_schema_pins",
+    "workspaces",
 }
 
 
@@ -182,6 +184,16 @@ async def seeded_db(session: AsyncSession) -> None:
         )
     )
 
+    # Workspace required by pipeline creation (FAR-3678).
+    session.add(
+        Workspace(
+            id=uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+            organisation_id=_ORG_ID,
+            name="Default",
+            visibility="org",
+        )
+    )
+
     # Empty pipelines (graphs seeded by tests)
     session.add(
         Pipeline(
@@ -190,6 +202,7 @@ async def seeded_db(session: AsyncSession) -> None:
             account_id=_ACCOUNT_ID,
             name="Roundtrip Pipeline",
             graph_nodes_json=[],
+            workspace_id=uuid.uuid4(),
         )
     )
     session.add(
@@ -199,6 +212,7 @@ async def seeded_db(session: AsyncSession) -> None:
             account_id=_ACCOUNT_ID,
             name="Roundtrip Pipeline 2",
             graph_nodes_json=[],
+            workspace_id=uuid.uuid4(),
         )
     )
 
@@ -400,6 +414,8 @@ def _assert_semantic_edge_eq(a: dict[str, Any], b: dict[str, Any], path: str = "
         "hitl_review_config",
         "retry",
         "on_failure_target",
+        "max_iterations",
+        "default_target",
     ):
         if key == "hitl_review_config":
             if a.get(key) is not None and b.get(key) is not None:
@@ -494,6 +510,8 @@ class TestRestGraphRoundtrip:
                 **e_payload,
                 "source_port": e_payload.get("source_port", "out"),
                 "target_port": e_payload.get("target_port", "in"),
+                "max_iterations": e_payload.get("max_iterations"),
+                "default_target": e_payload.get("default_target"),
             }
             _assert_semantic_edge_eq(get_edges[eid], e_payload_with_defaults, path=f"edge {eid}")
 
@@ -544,6 +562,8 @@ class TestRestGraphRoundtrip:
                     **e_payload,
                     "source_port": e_payload.get("source_port", "out"),
                     "target_port": e_payload.get("target_port", "in"),
+                    "max_iterations": e_payload.get("max_iterations"),
+                    "default_target": e_payload.get("default_target"),
                 }
                 _assert_semantic_edge_eq(
                     {
@@ -557,6 +577,8 @@ class TestRestGraphRoundtrip:
                         "hitl_review_config": edge.hitl_review_config,
                         "retry": edge.retry,
                         "on_failure_target": edge.on_failure_target,
+                        "max_iterations": edge.max_iterations,
+                        "default_target": edge.default_target,
                     },
                     e_payload_with_defaults,
                     path=f"persisted edge {eid}",
@@ -596,7 +618,13 @@ class TestRestGraphRoundtrip:
             for e_payload in payload["edges"]:
                 eid = e_payload["id"]
                 snap_edge = snap_edges[eid]
-                e_payload_with_defaults = {**e_payload, "source_port": "out", "target_port": "in"}
+                e_payload_with_defaults = {
+                    **e_payload,
+                    "source_port": "out",
+                    "target_port": "in",
+                    "max_iterations": e_payload.get("max_iterations"),
+                    "default_target": e_payload.get("default_target"),
+                }
                 _assert_semantic_edge_eq(
                     {
                         "id": snap_edge["id"],
@@ -609,6 +637,8 @@ class TestRestGraphRoundtrip:
                         "hitl_review_config": snap_edge.get("hitl_review_config"),
                         "retry": snap_edge.get("retry"),
                         "on_failure_target": snap_edge.get("on_failure_target"),
+                        "max_iterations": snap_edge.get("max_iterations"),
+                        "default_target": snap_edge.get("default_target"),
                     },
                     e_payload_with_defaults,
                     path=f"snapshot edge {eid}",
@@ -797,6 +827,131 @@ class TestEdgeFailurePolicyRoundtrip:
         assert "does not match any node id" in resp.text
 
 
+_LOOP_EDGE_ID = str(_E8_ID)
+
+
+def _payload_with_loop_edge(*, max_iterations: int | None = 3, default_target: str | None = None) -> dict[str, Any]:
+    """Base payload with one persisted loop edge (FAR-3651)."""
+    payload = _build_graph_payload()
+    for edge in payload["edges"]:
+        if edge["id"] == _LOOP_EDGE_ID:
+            edge["edge_type"] = "loop"
+            edge["max_iterations"] = max_iterations
+            edge["default_target"] = str(_MANUAL_ID) if default_target is None else default_target
+    return payload
+
+
+async def test_loop_edge_fields_round_trip_through_rest_and_snapshot(
+    asgi_client: AsyncClient,
+    engine: AsyncEngine,
+) -> None:
+    """FAR-3651: loop edges persist max_iterations/default_target end to end."""
+    lock_patch, release_patch, role_patch = _patch_snapshot_and_role()
+    with lock_patch, release_patch, role_patch:
+        payload = _payload_with_loop_edge()
+
+        put_resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert put_resp.status_code == 200, put_resp.text
+
+        get_resp = await asgi_client.get(f"/api/v1/pipelines/{_PIPELINE_ID}/graph")
+        assert get_resp.status_code == 200, get_resp.text
+        get_edges = {e["id"]: e for e in get_resp.json()["edges"]}
+        assert get_edges[_LOOP_EDGE_ID]["edge_type"] == "loop"
+        assert get_edges[_LOOP_EDGE_ID]["max_iterations"] == 3
+        assert get_edges[_LOOP_EDGE_ID]["default_target"] == str(_MANUAL_ID)
+
+        # Persisted ORM row carries both loop fields.
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            rows = {str(e.id): e for e in (await s.execute(select(PipelineEdge).where(PipelineEdge.pipeline_id == _PIPELINE_ID))).scalars()}
+        assert rows[_LOOP_EDGE_ID].edge_type == "loop"
+        assert rows[_LOOP_EDGE_ID].max_iterations == 3
+        assert rows[_LOOP_EDGE_ID].default_target == str(_MANUAL_ID)
+
+        # The edit snapshot carries both fields, so a run (and a rollback
+        # replay) compiles the same loop cap and exit target the live graph has.
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            snaps = list((await s.execute(select(PipelineSnapshot).where(PipelineSnapshot.pipeline_id == _PIPELINE_ID).order_by(PipelineSnapshot.snapshot_version))).scalars())
+        assert snaps, "edit snapshot not created"
+        snap_edges = {e["id"]: e for e in snaps[-1].graph_json["edges"]}
+        assert snap_edges[_LOOP_EDGE_ID]["type"] == "loop"
+        assert snap_edges[_LOOP_EDGE_ID]["max_iterations"] == 3
+        assert snap_edges[_LOOP_EDGE_ID]["default_target"] == str(_MANUAL_ID)
+
+
+class TestLoopEdgeRoundtrip:
+    """FAR-3651: loop-edge validation rules enforced through the real routes."""
+
+    @pytest.fixture(autouse=True)
+    def _apply_patches(self):
+        lock_patch, release_patch, role_patch = _patch_snapshot_and_role()
+        with lock_patch, release_patch, role_patch:
+            yield
+
+    async def test_rest_roundtrip_tolerates_null_max_iterations(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        payload = _payload_with_loop_edge(max_iterations=None)
+
+        put_resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert put_resp.status_code == 200, put_resp.text
+
+        get_resp = await asgi_client.get(f"/api/v1/pipelines/{_PIPELINE_ID}/graph")
+        assert get_resp.status_code == 200, get_resp.text
+        get_edges = {e["id"]: e for e in get_resp.json()["edges"]}
+        assert get_edges[_LOOP_EDGE_ID]["max_iterations"] is None
+        assert get_edges[_LOOP_EDGE_ID]["default_target"] == str(_MANUAL_ID)
+
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            snap = (await s.execute(select(PipelineSnapshot).where(PipelineSnapshot.pipeline_id == _PIPELINE_ID))).scalars().all()[-1]
+        snap_edges = {e["id"]: e for e in snap.graph_json["edges"]}
+        assert snap_edges[_LOOP_EDGE_ID]["max_iterations"] is None
+
+    async def test_rest_rejects_loop_edge_with_unknown_default_target(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        missing_node = str(uuid.uuid4())
+        payload = _payload_with_loop_edge(default_target=missing_node)
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert resp.status_code == 422, resp.text
+        assert missing_node in resp.text
+        assert "is not a node" in resp.text
+
+    async def test_rest_rejects_loop_edge_without_default_target(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        payload = _build_graph_payload()
+        for edge in payload["edges"]:
+            if edge["id"] == _LOOP_EDGE_ID:
+                edge["edge_type"] = "loop"
+                edge["max_iterations"] = 3
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert resp.status_code == 422, resp.text
+        assert "has no default_target" in resp.text
+
+    @pytest.mark.parametrize("invalid_max_iterations", [-1, True, "3"])
+    async def test_rest_rejects_loop_edge_with_invalid_max_iterations(
+        self,
+        asgi_client: AsyncClient,
+        invalid_max_iterations: Any,
+    ) -> None:
+        payload = _build_graph_payload()
+        for edge in payload["edges"]:
+            if edge["id"] == _LOOP_EDGE_ID:
+                edge["edge_type"] = "loop"
+                edge["max_iterations"] = invalid_max_iterations
+                edge["default_target"] = str(_MANUAL_ID)
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert resp.status_code == 422, resp.text
+        assert "max_iterations must be a non-negative integer" in resp.text
+
+
 class TestSandboxCommandSaveGuard:
     """FAR-3053: the save path validates the SAME node a run dispatches.
 
@@ -936,6 +1091,15 @@ class TestEdgeFailurePolicyNoOp:
         previous = self._edge()
         new = self._edge(on_failure_target=str(uuid.uuid4()))
         assert _graph_content_unchanged([], [previous], [], [new]) is False
+
+    def test_loop_field_changes_are_detected(self) -> None:
+        from farna.db.crud.pipeline import _graph_content_unchanged
+
+        previous = self._edge(edge_type="loop", max_iterations=3, default_target=str(uuid.uuid4()))
+        new_iterations = self._edge(edge_type="loop", max_iterations=4, default_target=previous["default_target"])
+        new_target = self._edge(edge_type="loop", max_iterations=3, default_target=str(uuid.uuid4()))
+        assert _graph_content_unchanged([], [previous], [], [new_iterations]) is False
+        assert _graph_content_unchanged([], [previous], [], [new_target]) is False
 
     def test_identical_failure_policy_is_a_no_op(self) -> None:
         from farna.db.crud.pipeline import _graph_content_unchanged
@@ -1273,13 +1437,141 @@ class TestOnboardingJobPolicySaveGuard:
     ) -> None:
         rejected = await asgi_client.post(
             "/api/v1/pipelines",
-            json={"name": "Rejected policy pipeline", "config_json": _OVER_SCOPED_ONBOARDING_POLICY},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Rejected policy pipeline", "config_json": _OVER_SCOPED_ONBOARDING_POLICY},
         )
         assert rejected.status_code == 422, rejected.text
 
         accepted = await asgi_client.post(
             "/api/v1/pipelines",
-            json={"name": "Accepted policy pipeline", "config_json": _VALID_ONBOARDING_POLICY},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Accepted policy pipeline", "config_json": _VALID_ONBOARDING_POLICY},
         )
         assert accepted.status_code == 201, accepted.text
         assert accepted.json()["config_json"] == _VALID_ONBOARDING_POLICY
+
+
+_ENDPOINT_PROFILE_GATEWAY: dict[str, Any] = {
+    "endpoint_profile": {
+        "profile": "gateway",
+        "base_url": "http://127.0.0.1:8080/",
+        "timeout_seconds": 30,
+    }
+}
+_ENDPOINT_PROFILE_DIRECT: dict[str, Any] = {
+    "endpoint_profile": {
+        "profile": "direct_provider",
+        "provider": "OpenAI",
+    }
+}
+_INVALID_ENDPOINT_PROFILE: dict[str, Any] = {
+    "endpoint_profile": {
+        "profile": "gateway",
+        "base_url": "http://example.com",
+    }
+}
+
+
+class TestEndpointProfileConfigSaveGuard:
+    """The production selection path: pipeline config_json.endpoint_profile is
+    validated at bind, persisted, frozen onto the run snapshot and pinned into
+    the run binding snapshot at mint."""
+
+    @pytest.fixture(autouse=True)
+    def _apply_patches(self):
+        lock_patch, release_patch, role_patch = _patch_snapshot_and_role()
+        with lock_patch, release_patch, role_patch:
+            yield
+
+    async def test_pipeline_create_validates_and_normalizes_endpoint_profile(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        rejected = await asgi_client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Rejected profile pipeline", "config_json": _INVALID_ENDPOINT_PROFILE},
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert "endpoint_profile.invalid_endpoint" in rejected.text
+
+        rejected_unknown = await asgi_client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Unknown profile pipeline", "config_json": {"endpoint_profile": {"profile": "mystery"}}},
+        )
+        assert rejected_unknown.status_code == 422, rejected_unknown.text
+
+        accepted = await asgi_client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Accepted profile pipeline", "config_json": _ENDPOINT_PROFILE_DIRECT},
+        )
+        assert accepted.status_code == 201, accepted.text
+        assert accepted.json()["config_json"] == {
+            "endpoint_profile": {
+                "profile": "direct_provider",
+                "provider": "openai",
+                "base_url": "https://api.openai.com/v1",
+            }
+        }
+
+    async def test_pipeline_patch_persists_normalized_endpoint_profile(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        rejected = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": _INVALID_ENDPOINT_PROFILE},
+        )
+        assert rejected.status_code == 422, rejected.text
+
+        accepted = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": _ENDPOINT_PROFILE_GATEWAY},
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["config_json"] == {
+            "endpoint_profile": {
+                "profile": "gateway",
+                "base_url": "http://127.0.0.1:8080",
+                "timeout_seconds": 30.0,
+            }
+        }
+
+        fetched = await asgi_client.get(f"/api/v1/pipelines/{_PIPELINE_ID}")
+        assert fetched.status_code == 200, fetched.text
+        assert fetched.json()["config_json"] == accepted.json()["config_json"]
+
+    async def test_patch_graph_and_endpoint_profile_freezes_selection_in_snapshot(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        resp = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": _ENDPOINT_PROFILE_GATEWAY, "graph_json": _build_graph_payload()},
+        )
+        assert resp.status_code == 200, resp.text
+
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            snapshots = list((await s.execute(select(PipelineSnapshot).where(PipelineSnapshot.pipeline_id == _PIPELINE_ID))).scalars())
+            pipeline = await s.get(Pipeline, _PIPELINE_ID)
+        assert pipeline is not None
+        assert snapshots
+        assert pipeline.config_json["endpoint_profile"]["profile"] == "gateway"
+        assert snapshots[-1].config_json["endpoint_profile"] == {
+            "profile": "gateway",
+            "base_url": "http://127.0.0.1:8080",
+            "timeout_seconds": 30.0,
+        }
+
+    async def test_invalid_endpoint_profile_in_stored_config_blocks_graph_save(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            pipeline = await s.get(Pipeline, _PIPELINE_ID)
+            assert pipeline is not None
+            pipeline.config_json = dict(_INVALID_ENDPOINT_PROFILE)
+            await s.commit()
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=_build_graph_payload())
+        assert resp.status_code == 422, resp.text
+        assert "endpoint_profile.invalid_endpoint" in resp.text

@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.dependencies import _get_engine, _get_session_factory, get_db_session, get_plan_context
@@ -263,6 +264,14 @@ def test_bind_agent_activity_audit_resource_ignores_a_missing_run_id() -> None:
     assert not hasattr(request.state, "audit_resource_id")
 
 
+def test_bind_agent_activity_audit_resource_binds_the_run_id_when_present() -> None:
+    request = SimpleNamespace(path_params={"run_id": _RUN_ID}, state=SimpleNamespace())
+
+    _bind_agent_activity_audit_resource(request)
+
+    assert request.state.audit_resource_id == str(_RUN_ID)
+
+
 def test_agent_activity_access_is_attributed_to_the_actor_and_run(client: TestClient) -> None:
     audit = AsyncMock()
     with patch("farna.core.audit_coverage.append_audit_event", new=audit):
@@ -338,6 +347,17 @@ def test_agent_activity_missing_or_out_of_scope_run_returns_404(client: TestClie
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Run not found"
     list_mock.assert_not_awaited()
+
+
+def test_agent_activity_database_error_returns_503(client: TestClient) -> None:
+    with (
+        patch(f"{_MODULE}.load_run_in_scope", new=AsyncMock(return_value=_make_run())),
+        patch(f"{_MODULE}.list_observation_captures", new=AsyncMock(side_effect=SQLAlchemyError("database unavailable"))),
+    ):
+        resp = client.get(_PATH)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "Database temporarily unavailable."
 
 
 def test_agent_activity_unknown_capture_class_is_withheld_and_marks_degraded(client: TestClient) -> None:

@@ -493,6 +493,7 @@ class ExecResult:
     stdout: str
     stderr: str
     duration_ms: int | None = None
+    timed_out: bool = False
 
 
 @dataclass(frozen=True)

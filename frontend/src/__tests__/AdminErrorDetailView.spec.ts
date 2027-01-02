@@ -540,4 +540,24 @@ describe('AdminErrorDetailView', () => {
     ])
     wrapper.unmount()
   })
+
+  it('admin: warns when the assignee user lookup resolves an error envelope', async () => {
+    grantPermissions(ADMIN_PERMISSIONS)
+    const baseImplementation = getMock.getMockImplementation()!
+    getMock.mockImplementation((path: string) => {
+      if (path === '/api/v1/admin/users') {
+        return Promise.resolve({ data: undefined, error: { detail: 'users rejected' } })
+      }
+      return baseImplementation(path)
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = mountView()
+      await flush()
+      expect(warn).toHaveBeenCalledWith('Failed to load users', { detail: 'users rejected' })
+      wrapper.unmount()
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })

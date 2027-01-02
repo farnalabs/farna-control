@@ -156,7 +156,7 @@ async def _seed(engine: AsyncEngine) -> None:
         session.add(Organisation(id=_ORG_ID, name="Release Org", slug="release-org"))
         session.add(Organisation(id=_OTHER_ORG_ID, name="Other Org", slug="other-org"))
         session.add(Account(id=_ACCOUNT_ID, email="dev@example.com", display_name="Dev", kind="human", auth_provider="local", active=True))
-        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="Release Pipeline", account_id=_ACCOUNT_ID))
+        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="Release Pipeline", account_id=_ACCOUNT_ID, workspace_id=uuid.uuid4()))
         await session.flush()
         session.add(
             PipelineSnapshot(

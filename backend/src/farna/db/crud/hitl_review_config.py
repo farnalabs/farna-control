@@ -16,12 +16,14 @@ both surfaces agree on which edge a gate id refers to.
 Resolution order (callers already set the RLS org context; the queries here
 add explicit ``organisation_id`` filters as defence in depth):
 
-0. STAMP (FAR-634) — for parseable gate ids (``hitl_review_<source>_<target>``)
-   the executor stamps the resolved config onto ``hitl_claims.
-   gate_config_json`` at fire time, so a fired gate's config is read in ONE
-   claim-row lookup. Manual-node ids skip the lookup (no claim row exists for
-   them). The walk below remains the fallback for legacy rows (no stamp),
-   gates that never fired, and fire-time stamp failures (NULL config).
+0. STAMP (FAR-634) — for gate-like ids (parseable
+   ``hitl_review_<source>_<target>`` topology ids and the system-generated
+   escalation gate ids — see :func:`is_escalation_review_id`) the executor
+   stamps the resolved config onto ``hitl_claims.gate_config_json`` at fire
+   time, so a fired gate's config is read in ONE claim-row lookup. Manual-node
+   ids skip the lookup (no claim row exists for them). The walk below remains
+   the fallback for legacy rows (no stamp), gates that never fired, and
+   fire-time stamp failures (NULL config).
 1. PRIMARY — the run's immutable ``PipelineSnapshot``: walk ``graph_json``
    edges, compute ``hitl_review_{source}_{target}`` for every edge carrying a
    ``hitl_review_config`` (both ``source``/``target`` and the persisted
@@ -68,6 +70,36 @@ from farna.db.models.run import Run
 from farna.settings import HITL_CLAIM_TTL_SECONDS, get_settings
 
 REVIEW_ID_PREFIX = "hitl_review_"
+
+#: Review-id prefixes for the two FAR-1694 system-generated escalation gate
+#: families: the in-loop guardrail escalation gate
+#: (``guardrail_escalation_<node>_<hex>``, built by
+#: ``core.guardrails.loop_intercept.make_escalation_review_id``) and the
+#: policy-gate escalation gate (``policy_gate_escalation_node_...`` /
+#: ``policy_gate_escalation_post_...``, built by
+#: ``core.check_engine.policy_gate_escalation.make_policy_gate_escalation_review_id``).
+#: They are deliberately NOT topology-derived ``hitl_review_<source>_<target>``
+#: ids (there is no edge gate), so :func:`parse_hitl_review_id` returns None
+#: for them. The DB layer may not import core (the ``db-does-not-import-core``
+#: import-linter contract), so these literal prefixes mirror the generators;
+#: the test suite pins the two sides together.
+GUARDRAIL_ESCALATION_REVIEW_ID_PREFIX = "guardrail_escalation_"
+POLICY_GATE_ESCALATION_REVIEW_ID_PREFIX = "policy_gate_escalation_"
+ESCALATION_REVIEW_ID_PREFIXES = (
+    GUARDRAIL_ESCALATION_REVIEW_ID_PREFIX,
+    POLICY_GATE_ESCALATION_REVIEW_ID_PREFIX,
+)
+
+
+def is_escalation_review_id(review_id: str) -> bool:
+    """True when *review_id* names a system-generated escalation gate.
+
+    Escalation gates are REAL HITL gates with a ``hitl_claims`` row and obey
+    the same default ``human_only`` policy (the escalations D7 rule) as every edge gate;
+    they are recognised by prefix because they have no edge topology.
+    """
+    return review_id.startswith(ESCALATION_REVIEW_ID_PREFIXES)
+
 
 # --- FAR-1257: the configurable HITL review window -------------------------
 #
@@ -258,6 +290,17 @@ def parse_hitl_review_id(review_id: str) -> tuple[str, str] | None:
     if not source or not target:
         return None
     return source, target
+
+
+def is_gate_like_review_id(review_id: str) -> bool:
+    """True for a review id that can own a ``hitl_claims`` row.
+
+    Covers both topology-derived gate ids (``hitl_review_<source>_<target>``)
+    and the system-generated escalation gate ids (:func:`is_escalation_review_id`).
+    Manual-node ids are neither and never have a claim row, so the fail-closed
+    claim lookups short-circuit for them.
+    """
+    return parse_hitl_review_id(review_id) is not None or is_escalation_review_id(review_id)
 
 
 def config_from_graph(graph_json: dict[str, Any], review_id: str) -> dict[str, Any] | None:
@@ -659,12 +702,13 @@ async def _stamped_gate_config(
 ) -> dict[str, Any] | None:
     """FAR-634 claim-stamped config for a gate (None for manual/unstamped ids).
 
-    The stamp check runs only for parseable gate ids
-    (``hitl_review_<source>_<target>``) — manual-node ids never have a claim
-    row, so they skip the lookup entirely. The org filter is defence in depth
-    (callers already set the RLS org context).
+    The stamp check runs only for gate-like ids — parseable topology gate ids
+    (``hitl_review_<source>_<target>``) and the system-generated escalation gate
+    ids (the escalations D7 rule) — because manual-node ids never have a claim row and skip
+    the lookup entirely. The org filter is defence in depth (callers already
+    set the RLS org context).
     """
-    if parse_hitl_review_id(review_id) is None:
+    if not is_gate_like_review_id(review_id):
         return None
     stamped = (
         await session.execute(
@@ -743,14 +787,15 @@ async def resolve_hitl_review_config(
     the resolved config onto the ``hitl_claims.gate_config_json`` column at
     fire time, so for gates that FIRED the config is read in ONE claim-row
     lookup instead of the snapshot/live walk below. The stamp check runs only
-    for parseable gate ids (``hitl_review_<source>_<target>``) — manual-node ids
-    never have a claim row, so they skip the lookup entirely (submit-manual
-    decisions pay zero extra queries). The snapshot/live walk REMAINS the
-    fallback for legacy rows that fired before the stamp column existed, for
-    gates with no claim row (never fired), and when the stamp is NULL (a
-    fire-time stamp failure is failure-isolated by contract). Unresolvable
-    gates still return None — callers enforce the fail-closed
-    ``hitl_review_exists_but_unresolved`` semantics unchanged.
+    for gate-like ids (parseable topology gate ids and the system-generated
+    escalation gate ids, the escalations D7 rule) — manual-node ids never have a claim row,
+    so they skip the lookup entirely (submit-manual decisions pay zero extra
+    queries). The snapshot/live walk REMAINS the fallback for legacy rows that
+    fired before the stamp column existed, for gates with no claim row (never
+    fired), and when the stamp is NULL (a fire-time stamp failure is
+    failure-isolated by contract). Unresolvable gates still return None —
+    callers enforce the fail-closed ``hitl_review_exists_but_unresolved``
+    semantics unchanged.
     """
     # FAR-634: claim-stamped config first (O(1) — the row is one indexed
     # lookup on the unique (run_id, review_id) pair).
@@ -780,11 +825,13 @@ async def hitl_review_exists_but_unresolved(
 
     Fail-closed signal for decision enforcement (FAR-610 review): a fired
     gate always has a ``hitl_claims`` row (created by the executor's interrupt
-    handler) and its id is always the topology-derived
+    handler) and its id is a gate-like id — either the topology-derived
     ``hitl_review_<source>_<target>`` (``graph_cache._make_review_id`` — the
-    compiler stamps it, so user input cannot override). When the resolver
-    returns None for such a gate, the human_only policy cannot be verified
-    and callers deny non-browser decisions instead of allowing them.
+    compiler stamps it, so user input cannot override) or a system-generated
+    escalation gate id (the escalations D7 rule: ``guardrail_escalation_*`` /
+    ``policy_gate_escalation_*``). When the resolver returns None for such a
+    gate, the human_only policy cannot be verified and callers deny non-browser
+    decisions instead of allowing them.
 
     Non-gate ids (manual-node ids on ``submit_manual``/``deliver_manual``)
     can never have a claim row, so they short-circuit to False and the
@@ -792,7 +839,7 @@ async def hitl_review_exists_but_unresolved(
     already set the RLS org context; the query adds an explicit
     ``organisation_id`` filter as defence in depth.
     """
-    if parse_hitl_review_id(review_id) is None:
+    if not is_gate_like_review_id(review_id):
         return False
     row = (
         await session.execute(

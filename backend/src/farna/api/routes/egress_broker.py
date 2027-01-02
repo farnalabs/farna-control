@@ -14,14 +14,19 @@ credential sealed inside the token and injects it on the outbound request to the
 endpoint — the provider key never enters the job container. The upstream call
 is made through the SSRF-pinned client so the destination is validated and
 pinned.
+
+Every call sent upstream leaves one ``model_call_metadata`` record (EGRESS-02):
+the model and token counts the provider returned, and how the call ended. No
+prompt, response or reasoning content is kept.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Mapping
-from typing import Annotated, Any
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -38,12 +43,18 @@ from farna.core.egress_broker import (
     EgressTokenDeniedError,
     default_egress_broker,
 )
+from farna.core.model_call_capture import ModelCallRecorder
 from farna.core.ssrf import pinned_async_client
+from farna.endpoint_profiles import EndpointProfileConfigurationError, permitted_networks_for_endpoint, resolve_upstream_base_url
+
+if TYPE_CHECKING:
+    from starlette.types import Receive, Scope, Send
 
 _log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/egress/broker", tags=["egress-broker"])
 
+_X_API_KEY_HEADER = "x-api-key"
 _UPSTREAM_TIMEOUT_SECONDS = 120.0
 _SAFE_UPSTREAM_PATH = re.compile(r"^[A-Za-z0-9._~:/-]+$")
 _SAFE_CREDENTIAL_SELECTOR = re.compile(r"^\w+$", re.ASCII)
@@ -99,8 +110,19 @@ def _validated_upstream_path(upstream_path: str) -> str:
     return path
 
 
-def _upstream_url_for(credential_name: str, upstream_path: str, query: str = "") -> str:
-    base = PROVIDER_UPSTREAM_URLS[credential_name].rstrip("/")
+def _upstream_url_for(
+    credential_name: str,
+    upstream_path: str,
+    query: str = "",
+    *,
+    endpoint_profile: Mapping[str, Any] | None = None,
+) -> str:
+    if not endpoint_profile and credential_name not in PROVIDER_UPSTREAM_URLS:
+        raise KeyError(credential_name)
+    try:
+        base = resolve_upstream_base_url(credential_name, endpoint_profile, PROVIDER_UPSTREAM_URLS).rstrip("/")
+    except EndpointProfileConfigurationError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"{exc.error_code}: {exc}") from exc
     path = _validated_upstream_path(upstream_path)
     if base.endswith("/v1"):
         if path == "v1":
@@ -121,14 +143,21 @@ def _inject_provider_credential(
     credential_value: str,
 ) -> dict[str, str]:
     """Copy forwardable request headers and inject the host-side credential."""
-    forwarded = {key: value for key, value in incoming_headers.items() if key.lower() not in {"host", "content-length", "connection", "authorization", "x-farna-egress-token", "accept-encoding", "x-api-key"}}
+    forwarded = {key: value for key, value in incoming_headers.items() if key.lower() not in {"host", "content-length", "connection", "authorization", "x-farna-egress-token", "accept-encoding", _X_API_KEY_HEADER}}
     forwarded["accept-encoding"] = "identity"
     if credential_name == "ANTHROPIC_API_KEY":
-        forwarded["x-api-key"] = credential_value
+        forwarded[_X_API_KEY_HEADER] = credential_value
         forwarded.setdefault("anthropic-version", "2023-06-01")
     else:
         forwarded["Authorization"] = f"Bearer {credential_value}"
     return forwarded
+
+
+def _endpoint_profile_timeout(endpoint_profile: Mapping[str, Any] | None) -> float:
+    """Return the timeout for the upstream call: the sealed profile's value when set."""
+    if endpoint_profile and isinstance(endpoint_profile.get("timeout_seconds"), int | float):
+        return float(endpoint_profile["timeout_seconds"])
+    return _UPSTREAM_TIMEOUT_SECONDS
 
 
 async def _send_upstream_request(
@@ -137,8 +166,10 @@ async def _send_upstream_request(
     upstream_url: str,
     headers: Mapping[str, str],
     body: bytes,
+    request_timeout: float = _UPSTREAM_TIMEOUT_SECONDS,
+    allow_networks: tuple[str, ...] | None = None,
 ) -> tuple[Any, Any]:
-    client = await pinned_async_client(upstream_url, timeout=_UPSTREAM_TIMEOUT_SECONDS)
+    client = await pinned_async_client(upstream_url, timeout=request_timeout, allow_networks=allow_networks)
     try:
         upstream_request = client.build_request(method, upstream_url, content=body, headers=dict(headers))
         upstream_response = await client.send(upstream_request, stream=True)
@@ -146,6 +177,18 @@ async def _send_upstream_request(
         await client.aclose()
         raise
     return client, upstream_response
+
+
+class _ObservedStreamingResponse(StreamingResponse):
+    def __init__(self, *args: Any, on_close: Callable[[], Awaitable[None]], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._on_close()
 
 
 @router.post(
@@ -159,7 +202,7 @@ async def proxy_model_egress(
     upstream_path: str,
     request: Request,
     authorization: Annotated[str | None, Header()] = None,
-    x_api_key: Annotated[str | None, Header(alias="x-api-key")] = None,
+    x_api_key: Annotated[str | None, Header(alias=_X_API_KEY_HEADER)] = None,
 ) -> StreamingResponse:
     """Mediate one model call: verify the run token and inject the selected host credential."""
     _token, claims, credentials = _verify_broker_token(authorization, x_api_key, run_id=run_id)
@@ -177,34 +220,58 @@ async def proxy_model_egress(
             detail="egress.broker_unavailable: requested provider credential is not bound to this token",
         )
     credential_name = credential_env
-    upstream_url = _upstream_url_for(credential_name, upstream_path, query=request.url.query)
+    endpoint_profile = claims.endpoint_profile or None
+    upstream_url = _upstream_url_for(credential_name, upstream_path, query=request.url.query, endpoint_profile=endpoint_profile)
     headers = _inject_provider_credential(request.headers, credential_name, credential_value)
     body = await request.body()
+    endpoint_profile_name = str(endpoint_profile["profile"]) if endpoint_profile else None
+    recorder = ModelCallRecorder(
+        run_id=claims.run_id,
+        org_id=claims.org_id,
+        node_id=claims.node_id,
+        endpoint_profile=endpoint_profile_name,
+    )
     try:
         client, upstream_response = await _send_upstream_request(
             method=request.method,
             upstream_url=upstream_url,
             headers=headers,
             body=body,
+            request_timeout=_endpoint_profile_timeout(endpoint_profile),
+            allow_networks=permitted_networks_for_endpoint(upstream_url),
         )
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError):
+        recorder.finish(completed=False)
         raise
     except Exception as exc:
+        recorder.finish(completed=False)
         _log.warning("egress_broker.upstream_failed", extra={"run_id": run_id, "upstream": upstream_url})
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="egress.broker_upstream_unavailable") from exc
 
     media_type = upstream_response.headers.get("content-type")
+    recorder.response_started(upstream_response.status_code, media_type)
     response_headers: dict[str, str] = {}
     content_encoding = upstream_response.headers.get("content-encoding")
     if content_encoding:
         response_headers["content-encoding"] = content_encoding
 
     async def _stream() -> AsyncIterator[bytes]:
+        async for chunk in upstream_response.aiter_raw():
+            recorder.feed(chunk)
+            yield chunk
+        recorder.finish(completed=True)
+
+    async def _on_close() -> None:
+        recorder.finish(completed=False)
         try:
-            async for chunk in upstream_response.aiter_raw():
-                yield chunk
-        finally:
             await upstream_response.aclose()
+        finally:
             await client.aclose()
 
-    return StreamingResponse(_stream(), status_code=upstream_response.status_code, media_type=media_type, headers=response_headers or None)
+    return _ObservedStreamingResponse(
+        _stream(),
+        status_code=upstream_response.status_code,
+        media_type=media_type,
+        headers=response_headers or None,
+        on_close=_on_close,
+    )

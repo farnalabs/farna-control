@@ -96,6 +96,15 @@ The `--data-only` and `--full` modes replace the target database. Stop the
 application and any workers before using either mode, and verify the target
 database URL before confirming the restore.
 
+Restore replaces PostgreSQL data only; Redis is not included in the backup.
+When auth rate limiting is enabled and a Redis URL is configured, login uses
+the Redis-backed auth rate-limit store. If that store is unreachable, the login
+rate-limit gate (`AuthRateLimitMiddleware` in
+`backend/src/farna/api/middleware/rate_limiter.py`) fails closed with HTTP 503
+and the RFC 9457 `service_unavailable` problem type. That 503 means the
+Redis rate-limit store is unreachable, not that the restored PostgreSQL data is
+corrupt.
+
 ## Retention Policy
 
 Backups are pruned with `backup-prune.py`:
@@ -165,7 +174,7 @@ command:
 | Container (compose) | the image entrypoint, immediately before `alembic upgrade heads` and only when a migration is pending | `/backups/pre-upgrade-dump-<TAG>-<ts>/` in the `snapshot_data` volume |
 | Native bundle | `farna-control upgrade` / the installer, before the binary swap and only when a migration is pending against the new bundle | `<data-dir>/pre-upgrade-dump-<version>-<ts>/`, a sibling of `pgdata/` |
 | Helm (Kubernetes) | the single pre-install/pre-upgrade migration Job, as the owner role, immediately before `alembic upgrade heads` and only when a migration is pending | `/backups/pre-upgrade-dump-<version>-<ts>/` on the separate `migration.snapshot.*` PVC; the Job skips ahead/pristine/already-at-head states |
-| Fly.io | no automatic snapshot; the `[release]` command migrates before any machine boots and gates a pending migration on `FARNA_CONTROL_UPGRADE_BACKUP_ACK` (`backup=<ref>;release=<version>;head=<head>`) | out-of-band (take one before a schema-changing deploy) or a Fly Managed Postgres backup |
+| Fly.io | no automatic snapshot; the `[release]` command migrates before any machine boots and gates a pending migration on `FARNA_CONTROL_UPGRADE_BACKUP_ACK` (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset>`) | out-of-band (take one before a schema-changing deploy), a Fly Postgres WAL backup, or a Fly Managed Postgres backup |
 | Railway | no automatic snapshot; the boot entrypoint (`backend/entrypoint.sh` on the backend image; `deploy/supervisor/entrypoint.sh` on the all-in-one image) with `FARNA_CONTROL_SNAPSHOT_DIR` unset gates a pending migration on `FARNA_CONTROL_UPGRADE_BACKUP_ACK` before `alembic upgrade heads` | out-of-band or a Railway Postgres backup |
 
 The snapshot-taking paths call the same helper and share the same guarantees.
@@ -173,12 +182,43 @@ Fly and Railway have no durable snapshot directory, so they instead enforce the
 out-of-band backup through the shared acknowledgement gate
 (`farna.launcher.backup_gate`): a pending migration fails before `alembic
 upgrade heads` unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the backup
-reference and the target release/head; a fresh, at-head or ahead database needs
-no acknowledgement, and a stale acknowledgement from another release is
-rejected. A Fly Managed Postgres or Railway Postgres provider backup is also a
-valid recovery point; record its backup id or timestamp as the reference. The
-all-in-one image's `deploy/supervisor/entrypoint.sh` applies the same gate when
-`FARNA_CONTROL_SNAPSHOT_DIR` is unset.
+reference, the target release and the backup's completion time in UTC
+(`backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601
+timestamp with an explicit UTC offset, converted to UTC>`, for example
+`backup=fly-postgres-backup:20270101T065627;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z`). The gate
+accepts the acknowledgement only when it names this target release and the
+backup was taken within the last 24 hours; a missing, malformed, stale or
+future-dated timestamp is rejected. A fresh, at-head or ahead database needs no
+acknowledgement. A provider-managed backup is a valid recovery point: Fly
+Postgres WAL backups (`FullBackupFrequency 24h`, listed by
+`fly postgres backup list`), Fly Managed Postgres, or Railway Postgres. Record
+the newest DONE backup's id as the backup reference and its completion time in
+UTC as `backed_up_at`. The all-in-one image's `deploy/supervisor/entrypoint.sh`
+applies the same gate when `FARNA_CONTROL_SNAPSHOT_DIR` is unset.
+
+On Fly the acknowledgement refresh is automated in `farnalabs/devtools`: the
+scheduled GitHub Actions workflow `upgrade-backup-ack-refresh.yml` runs daily at
+10:30 UTC, shortly after the daily Fly Postgres backup completes, using
+`harness/tools/upgrade_backup_ack.py`. It covers both clusters:
+`farna-control-db` (Fly app `farna-control`) and `staging-farna-control-db`
+(Fly app `staging-farna-control`). Each run reads the newest DONE backup from
+`fly postgres backup list`, builds
+`backup=fly-postgres-backup:<newest DONE id>;release=<target release>;backed_up_at=<UTC completion time with Z>`,
+and stages it with `fly secrets set --stage`; staging does not restart the app
+machines, and the staged secret applies on the next deploy whose release
+command sees it. The target release is the version in `backend/pyproject.toml`
+on `farnalabs/farna-control` main, with an optional dispatch override, and the
+workflow uses the existing `FLY_API_TOKEN` GitHub Actions secret in
+`farnalabs/devtools` (no secret is stored in the repo). A failed refresh fails
+the workflow run loudly. What remains manual is Railway (the automation covers
+Fly only), and a Fly deploy the gate blocks - for example when the daily backup
+is overdue, no DONE backup is within the gate's 24-hour window, a backup
+timestamp is unparseable, or the target release changed since the last refresh:
+take an out-of-band backup with `pg_dump`/`farna-control backup` or wait for the
+next DONE backup, then dispatch `upgrade-backup-ack-refresh.yml` (with
+`apply_now` if the acknowledgement must take effect before the next deploy) or
+set `FARNA_CONTROL_UPGRADE_BACKUP_ACK` by hand with `flyctl secrets set` and
+re-run the deploy.
 
 - **Only when a migration is pending.** A database already at the code's
   migration head cannot be changed by the boot, so no snapshot is taken (one
@@ -542,7 +582,23 @@ between two post-commit steps does not leave a half-restored database:
   truncates and re-inserts the same archive rows; credential re-encryption
   inspects each row's current ciphertext and skips a row already encrypted
   under the current key; the role posture bootstrap is create-or-update /
-  re-grant / re-assert; launcher adoption copies the same archive bytes.
+  re-grant / re-assert; launcher adoption copies the same archive bytes;
+- **completion requires the adopted `config.env` `FERNET_KEY` to match the
+  restore's target key.** Launcher adoption installs the archive's
+  `config.env`, which carries the `FERNET_KEY` the next boot will use, while
+  the restored credentials are encrypted under the key the marker recorded as
+  its target. Before the restore is marked complete, that adopted key is
+  compared with the marker's target key hash. If they differ - for example
+  when a `--include-secrets` archive's `config.env` names a different key than
+  the one the restore re-encrypted the credentials to - completion is refused
+  loudly (naming neither key), and the marker stays pending at
+  `data_dir_adoption`, so the next `start` refuses again. Resolve it
+  explicitly: edit the archive's `config.env` so its `FERNET_KEY` is the key
+  the restore targeted and run `farna-control start --data-dir <data-dir>` to
+  re-adopt it and complete, or re-run
+  `farna-control restore <backup-dir> --data-dir <data-dir> --yes` so the
+  restore targets the adopted key and restores the archive's credentials under
+  it.
 
 `farna-control status` shows the recorded restore state (completed, or
 incomplete with the pending steps) and the backup directory. An incomplete

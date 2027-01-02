@@ -40,6 +40,8 @@ declare module 'vue-router' {
 const AnalyticsView = () => import('../views/AnalyticsView.vue')
 const DashboardView = () => import('../views/DashboardView.vue')
 const GovernanceStackView = () => import('../views/GovernanceStackView.vue')
+const WorkspaceRulesView = () => import('../views/WorkspaceRulesView.vue')
+const WorkspacesView = () => import('../views/WorkspacesView.vue')
 const LibraryView = () => import('../views/LibraryView.vue')
 const LibraryPipelineWizard = () => import('../views/LibraryPipelineWizard.vue')
 const CollectionCreateView = () => import('../views/CollectionCreateView.vue')
@@ -209,11 +211,8 @@ const router = createRouter({
       name: 'governance-stack',
       component: GovernanceStackView,
     },
-    {
-      path: '/workspace-rules',
-      name: 'workspace-rules',
-      component: () => import('../views/WorkspaceRulesView.vue'),
-    },
+    { path: '/workspace-rules', name: 'workspace-rules', component: WorkspaceRulesView },
+    { path: '/workspaces', name: 'workspaces', component: WorkspacesView },
     {
       path: '/analytics',
       name: 'analytics',
@@ -760,19 +759,6 @@ const router = createRouter({
       name: 'assistant-only',
       component: AssistantOnlyView,
       meta: { bare: true },
-    },
-    {
-      // FAR-1196 one-release redirects: legacy Remy paths must not 404.
-      path: '/remy',
-      redirect: '/assistant',
-    },
-    {
-      path: '/settings/remy',
-      redirect: '/settings/assistant',
-    },
-    {
-      path: '/admin/remy',
-      redirect: '/admin/assistant',
     },
     {
       // FAR-2664: the locked page a below-tier deep link lands on. It is the

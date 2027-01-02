@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -137,6 +137,20 @@ async def test_connector_query_node_output_persists_and_is_readable(session: Asy
             principal=principal,
         )
     assert response.output == expected
+
+
+@pytest.mark.asyncio
+async def test_connector_query_stores_windows_path_leaf_with_forward_slashes() -> None:
+    node_id = "connector-query-windows-path"
+    connector = _QueryConnector(ConnectorResult(records=[{"path": PureWindowsPath("tickets", "rec-1")}]))
+    connector_fn = make_connector_fn(_query_node_def(node_id))
+    set_connector_hub(_Hub(connector))
+    try:
+        envelope = await connector_fn({"run_context": {"input": {}}})
+    finally:
+        set_connector_hub(None)
+
+    assert envelope["output"]["records"] == [{"path": "tickets/rec-1"}]
 
 
 @pytest.mark.asyncio

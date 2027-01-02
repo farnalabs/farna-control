@@ -192,7 +192,7 @@ async def _seed_parameter_schema(db_engine: AsyncEngine, org_id: uuid.UUID, acco
     schema_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO parameter_schemas (id, organisation_id, account_id, name, version, parameters) VALUES (:id, :oid, :aid, :name, 1, '[]'::jsonb)"),
+            text("INSERT INTO parameter_schemas (id, organisation_id, workspace_id, account_id, name, version, parameters) VALUES (:id, :oid, test_default_workspace(:oid), :aid, :name, 1, '[]'::jsonb)"),
             {"id": str(schema_id), "oid": str(org_id), "aid": str(account_id), "name": f"params-{schema_id.hex[:6]}"},
         )
     return schema_id
@@ -225,8 +225,9 @@ async def _seed_pipeline(
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
-                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, CAST(:graph AS json), 'manual_approval', 'org', :eid)"
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                "profile_id, workspace_id) VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, CAST(:graph AS json), 'manu"
+                "al_approval', 'org', :eid, test_default_workspace(:oid))"
             ),
             {
                 "id": str(pipeline_id),

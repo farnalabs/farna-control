@@ -68,7 +68,7 @@ def _settings() -> Settings:
 
 
 async def _extra_tables(engine: AsyncEngine) -> None:
-    extra = ("pipelines", "pipeline_edges", "library_primitives", "teams", "connector_instances")
+    extra = ("workspaces", "pipelines", "pipeline_edges", "library_primitives", "teams", "connector_instances")
     async with engine.begin() as conn:
         await conn.run_sync(
             lambda sync_conn: Base.metadata.create_all(

@@ -1,7 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { flushPromises, mount } from '@vue/test-utils'
-import { createI18n } from 'vue-i18n'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 const mockGet = vi.hoisted(() => vi.fn())
 const mockPost = vi.hoisted(() => vi.fn())
@@ -36,14 +35,14 @@ vi.mock('vue-router', () => ({
 import SystemMapDetailView from '../views/SystemMapDetailView.vue'
 import DiscoveryConfigPanel from '../components/system-maps/SystemMapDiscoveryConfigPanel.vue'
 import { useSystemMapsStore } from '../stores/systemMaps'
-import enUS from '../locales/en-US.js'
 
-const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })
+// Every test mounts the view; tear wrappers down after each test so pending
+// plan and revision requests cannot settle into a later spec.
+enableAutoUnmount(afterEach)
 
 function mountView() {
   return mount(SystemMapDetailView, {
     global: {
-      plugins: [i18n],
       stubs: {
         BackLink: true,
         HeaderBar: true,
@@ -172,7 +171,6 @@ describe('SystemMapDetailView authoring actions', () => {
   function mountWithStubs() {
     return mount(SystemMapDetailView, {
       global: {
-        plugins: [i18n],
         stubs: {
           BackLink: true,
           HeaderBar: HeaderStub,
@@ -887,7 +885,6 @@ describe('SystemMapDetailView guards and non-Error failures', () => {
   function mountWithStubs() {
     return mount(SystemMapDetailView, {
       global: {
-        plugins: [i18n],
         stubs: { BackLink: true, HeaderBar: HeaderStub, GraphEditor: GraphStub, RevisionSidebar: RevisionStub, DiscoveryPanel: DiscoveryStub },
       },
     })
@@ -1093,12 +1090,16 @@ describe('SystemMapDetailView loading and graph state lifecycle (STATE-1 / STATE
       if (path === '/api/v1/admin/feature-flags') {
         return Promise.resolve({ data: { flags: [{ name: 'system_maps', currently_active: true }] } })
       }
+      if (path === '/api/v1/system-maps/{map_id}/attribution-bindings') {
+        return Promise.resolve({ data: [] })
+      }
       if (path === '/api/v1/system-maps/{map_id}/revisions/{rev_id}') {
         return Promise.resolve({
           data: {
             revision: { id: 'rev-1', revision_number: 1, status: 'published' },
             nodes: [{ node_key: 'pipeline-1', node_type: 'pipeline', display_name: 'Pipeline 1', config_json: {}, position_x: '0', position_y: '0' }],
             relationships: [],
+            loop_configs: [],
           },
         })
       }
@@ -1121,6 +1122,9 @@ describe('SystemMapDetailView loading and graph state lifecycle (STATE-1 / STATE
     mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/feature-flags') {
         return Promise.resolve({ data: { flags: [{ name: 'system_maps', currently_active: true }] } })
+      }
+      if (path === '/api/v1/system-maps/{map_id}/attribution-bindings') {
+        return Promise.resolve({ data: [] })
       }
       return Promise.resolve({ data: { id: 'map-1', name: 'Map one', published_revision_id: null } })
     })

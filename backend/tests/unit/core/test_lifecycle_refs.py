@@ -24,6 +24,7 @@ from farna.db.lifecycle_refs import (
     canonical_work_item_id,
     canonicalise_kind,
     canonicalise_ref,
+    normalise_ref_entry,
     validate_ref_entry,
 )
 
@@ -95,6 +96,18 @@ class TestCanonicaliseRef:
             canonicalise_ref("github_issue", "   ")
 
 
+class TestNormaliseRefEntry:
+    def test_normalises_legacy_alias_into_new_dict(self) -> None:
+        entry = {"kind": "linear", "ref": "FAR-1", "source": "reported"}
+        result = normalise_ref_entry(entry)
+        assert result == {"kind": "linear", "ref": "FAR-1", "source": "agent"}
+        assert result is not entry
+
+    def test_unchanged_entry_is_returned_as_is(self) -> None:
+        entry = {"kind": "linear", "ref": "FAR-1", "source": "agent"}
+        assert normalise_ref_entry(entry) is entry
+
+
 class TestValidateRefEntry:
     def test_returns_canonicalised_entry(self) -> None:
         assert validate_ref_entry({"kind": "GitHub Issue", "ref": "https://github.com/a/b/pull/5"}) == {
@@ -103,11 +116,14 @@ class TestValidateRefEntry:
             "source": "derived",
         }
 
-    def test_rejects_legacy_reported_source(self) -> None:
-        """The legacy ``reported`` alias was dropped (FAR-795): the validator
-        rejects it on every path."""
-        with pytest.raises(ValueError, match="'source' must be one of"):
-            validate_ref_entry({"kind": "linear", "ref": "FAR-1", "source": "reported"})
+    def test_normalises_legacy_reported_source_to_agent(self) -> None:
+        """The legacy ``reported`` alias is accepted on read paths and
+        normalised to ``agent``."""
+        assert validate_ref_entry({"kind": "linear", "ref": "FAR-1", "source": "reported"}) == {
+            "kind": "linear",
+            "ref": "FAR-1",
+            "source": "agent",
+        }
 
     def test_preserves_optional_status(self) -> None:
         assert validate_ref_entry({"kind": "linear", "ref": "FAR-1", "source": "derived", "status": "done"}) == {

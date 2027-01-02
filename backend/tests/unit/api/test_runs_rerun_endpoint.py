@@ -61,6 +61,7 @@ def _make_pipeline() -> MagicMock:
     p.owner_team_id = None
     p.folder_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
@@ -83,6 +84,7 @@ def _make_source_run(
 ) -> MagicMock:
     r = MagicMock()
     r.id = _SOURCE_RUN_ID
+    r.queue_priority = 5
     r.pipeline_id = _PIPELINE_ID
     r.pipeline = None
     r.status = status
@@ -115,6 +117,7 @@ def _make_source_run(
 def _make_rerun_run() -> MagicMock:
     r = MagicMock()
     r.id = uuid.uuid4()
+    r.queue_priority = 5
     r.pipeline_id = _PIPELINE_ID
     r.pipeline = None
     r.status = "pending"
@@ -522,6 +525,61 @@ def test_rerun_deployment_drain_returns_typed_409(client: TestClient) -> None:
     assert "Deployment drain" in resp.json()["detail"]
 
 
+def test_rerun_budget_reservation_exceeded_returns_structured_409(client: TestClient) -> None:
+    from datetime import date
+
+    from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+    source_run = _make_source_run()
+    exc = BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=source_run),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.create_run", side_effect=exc),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.set_rls_user_context"),
+    ):
+        resp = client.post(f"/api/v1/runs/{_SOURCE_RUN_ID}/rerun", json={})
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["code"] == "budget.reservation_exceeded"
+    assert "scope=organisation" in body["detail"]
+    assert "limit=2.000000" in body["detail"]
+    assert "day=2026-12-28" in body["detail"]
+
+
+def test_rerun_work_item_refs_cap_exceeded_returns_422(client: TestClient) -> None:
+    from farna.db.crud.run import WorkItemRefsCapExceededError
+
+    source_run = _make_source_run()
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=source_run),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch(
+            "farna.api.services.run_application.create_run",
+            side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3),
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.set_rls_user_context"),
+    ):
+        resp = client.post(f"/api/v1/runs/{_SOURCE_RUN_ID}/rerun", json={})
+
+    assert resp.status_code == 422
+    assert "supplied 3" in resp.json()["detail"]
+    assert "cap is 2" in resp.json()["detail"]
+
+
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
@@ -538,3 +596,19 @@ def test_rerun_unauthenticated_rejected() -> None:
         assert resp.status_code in (401, 403)
     finally:
         app.dependency_overrides.clear()
+
+
+def test_rerun_with_foreign_snapshot_returns_409(client: TestClient) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=_make_source_run()),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.create_run", side_effect=SnapshotPipelineMismatchError(pipeline_id=_PIPELINE_ID)),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.set_rls_user_context"),
+    ):
+        resp = client.post(f"/api/v1/runs/{_SOURCE_RUN_ID}/rerun", json={})
+
+    assert resp.status_code == 409
+    assert "does not belong to this pipeline" in resp.json()["detail"]

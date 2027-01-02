@@ -291,7 +291,11 @@ const folderSchemaCounts = ref<Record<string, number>>({})
 
 async function loadSchemaCounts() {
   try {
-    const { data } = await api.GET('/api/v1/schemas/counts')
+    const { data, error } = await api.GET('/api/v1/schemas/counts')
+    if (error) {
+      console.warn('Failed to load schema counts', error)
+      return
+    }
     if (!data) return
     folderSchemaCounts.value = data.by_folder
       ? { ...data.by_folder, __all__: data.total }

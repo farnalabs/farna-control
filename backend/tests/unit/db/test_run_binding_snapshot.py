@@ -25,11 +25,13 @@ from farna.binding_snapshot import (
     BindingSnapshotMintRefusedError,
     ensure_run_binding_snapshot,
     ensure_run_binding_snapshot_in_session,
+    frozen_endpoint_profile,
     load_run_binding_snapshot_in_session,
     load_run_binding_snapshots_in_session,
     mint_run_binding_snapshot_in_session,
     validate_complete_slot_set,
 )
+from farna.binding_snapshot.onboarding_snapshot import verify_run_snapshot_digest
 from farna.binding_snapshot.schema import SlotBindingSnapshot
 from farna.catalogue_bundle_requirements import (
     CatalogueBundleCapabilityMissingError,
@@ -72,6 +74,7 @@ from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot, RunBindingSnapshotImmutableError
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
+from farna.endpoint_profiles import GATEWAY_ENDPOINT_BINDING, EndpointProfileConfigurationError
 from farna.port_contracts import Port
 from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, BindingDecision, BindingRefusedError, CapabilityProbeResult, UnboundSlotError
 from farna.ports.source_host import CAPABILITY_REPO_WRITE, SOURCE_HOST_REQUIRED_CAPABILITIES
@@ -137,10 +140,15 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
         yield s
 
 
-async def _seed(session: AsyncSession, *, environment_profile_id: uuid.UUID | None = _ENV_PROFILE) -> None:
+async def _seed(
+    session: AsyncSession,
+    *,
+    environment_profile_id: uuid.UUID | None = _ENV_PROFILE,
+    pipeline_config: dict[str, Any] | None = None,
+) -> None:
     session.add(Organisation(id=_ORG, name="snapshot org", slug="snapshot-org"))
     session.add(Account(id=_ACCOUNT, email="snapshot@example.com", display_name="snapshot"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="snapshot-pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="snapshot-pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     session.add(
         EnvironmentProfile(
             id=_ENV_PROFILE,
@@ -194,6 +202,7 @@ async def _seed(session: AsyncSession, *, environment_profile_id: uuid.UUID | No
             model_backend_pins_json=[{"agent_id": str(uuid.uuid4()), "model_backend_id": str(_BACKEND), "model_id": "planner-model"}],
             run_context_defaults={},
             environment_profile_id=environment_profile_id,
+            config_json=dict(pipeline_config or {}),
         )
     )
     await session.flush()
@@ -336,6 +345,117 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         "workspace.teardown",
     ]
     assert {delta["capability"] for delta in execution_row.capability_deltas} == {"egress.mediate"}
+
+
+async def test_mint_pins_the_endpoint_profile_frozen_in_the_pipeline_config(session: AsyncSession) -> None:
+    await _seed(
+        session,
+        pipeline_config={"endpoint_profile": {"profile": "gateway", "base_url": "http://127.0.0.1:8080/"}},
+    )
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    model_row = next(row for row in rows if row.slot == "model_endpoint")
+    model_snapshot = SlotBindingSnapshot.from_record(model_row)
+    assert model_row.adapter_identifier == GATEWAY_ENDPOINT_BINDING
+    assert frozen_endpoint_profile(model_snapshot) == {
+        "profile": "gateway",
+        "base_url": "http://127.0.0.1:8080",
+    }
+
+
+async def test_ensure_mints_the_endpoint_profile_from_the_frozen_snapshot_config(session: AsyncSession) -> None:
+    await _seed(
+        session,
+        pipeline_config={"endpoint_profile": {"profile": "direct_provider", "provider": "OpenAI", "timeout_seconds": 15}},
+    )
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=1,
+        input_hash="b" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+
+    snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=legacy_run.id)
+
+    assert snapshots is not None
+    model_snapshot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert model_snapshot.adapter_identifier == "direct-provider-endpoint"
+    assert frozen_endpoint_profile(model_snapshot) == {
+        "profile": "direct_provider",
+        "provider": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "timeout_seconds": 15.0,
+    }
+
+
+async def test_mint_rejects_an_invalid_endpoint_profile_in_the_frozen_pipeline_config(session: AsyncSession) -> None:
+    await _seed(
+        session,
+        pipeline_config={"endpoint_profile": {"profile": "gateway", "base_url": "http://example.com"}},
+    )
+    with pytest.raises(EndpointProfileConfigurationError, match=r"endpoint_profile\.invalid_endpoint"):
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+        )
+
+
+async def test_run_creation_captures_the_immutable_onboarding_run_snapshot(session: AsyncSession) -> None:
+    await _seed(session)
+    session.info["_onboarding_source"] = {
+        "provider": "github",
+        "repository": "org/repo",
+        "ref": "main",
+        "commit_sha": "abc123",
+    }
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    session.info.pop("_onboarding_source", None)
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    execution_row = next(row for row in rows if row.slot == "execution_environment")
+    stored = execution_row.binding_config["onboarding_run_snapshot"]
+    assert stored["source"]["state"] == "supplied"
+    assert stored["source"]["verified"] is False
+    assert stored["source"]["commit_sha"] == "abc123"
+    assert stored["environment"]["profile"]["state"] == "resolved"
+    assert stored["environment"]["runtime"]["state"] == "resolved"
+    assert stored["model"]["state"] == "resolved"
+    assert stored["workflow"] == {
+        "state": "resolved",
+        "pipeline_id": str(_PIPELINE),
+        "snapshot_id": str(_SNAPSHOT),
+        "snapshot_version": 1,
+    }
+    assert verify_run_snapshot_digest(stored)
+    stored_run = await session.get(Run, run.id)
+    assert stored_run is not None
+    assert "_onboarding_source" not in (stored_run.input_payload or {})
 
 
 async def test_mint_refuses_missing_required_tracker_capability_without_adding_rows(session: AsyncSession) -> None:

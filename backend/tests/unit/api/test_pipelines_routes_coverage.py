@@ -85,6 +85,7 @@ def _make_pipeline(**overrides: object) -> MagicMock:
     p.owner_team_id = overrides.get("owner_team_id")
     p.folder_id = overrides.get("folder_id")
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
@@ -336,10 +337,20 @@ def _edge_dict() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _operator_principal() -> AuthenticatedPrincipal:
+    return AuthenticatedPrincipal(
+        username="operator@test",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="operator",
+    )
+
+
 async def test_deny_hitl_review_audits_and_raises_403() -> None:
     from farna.api.routes.pipelines import _deny_hitl_review
 
     session = _make_session()
+    principal = _operator_principal()
     exc = HitlReviewWeakeningDenied(
         reason_code="gate-removal",
         correlation_keys=[("a", "b", "default")],
@@ -348,6 +359,7 @@ async def test_deny_hitl_review_audits_and_raises_403() -> None:
     )
     with (
         patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
+        patch(f"{_PREFIX}set_rls_credential_scope_for_principal", new_callable=AsyncMock) as set_scope,
         patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock) as audit,
         pytest.raises(HTTPException) as excinfo,
     ):
@@ -357,11 +369,13 @@ async def test_deny_hitl_review_audits_and_raises_403() -> None:
             account_id=_USER_ID,
             pipeline_id=_PIPELINE_ID,
             exc=exc,
+            principal=principal,
         )
 
     assert excinfo.value.status_code == denial_http_status("gate-removal")
     assert "Gate weakening denied (gate-removal)" in str(excinfo.value.detail)
     audit.assert_awaited_once()
+    set_scope.assert_awaited_once_with(session, principal)
 
 
 async def test_deny_hitl_review_audit_failure_still_raises() -> None:
@@ -380,6 +394,7 @@ async def test_deny_hitl_review_audit_failure_still_raises() -> None:
             account_id=_USER_ID,
             pipeline_id=_PIPELINE_ID,
             exc=exc,
+            principal=_operator_principal(),
         )
 
     assert excinfo.value.status_code == 403
@@ -1317,7 +1332,12 @@ def test_clone_viewer_denied(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
     _install_auth("viewer")
     try:
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
     finally:
         _install_auth("admin")
 
@@ -1331,7 +1351,12 @@ def test_clone_source_missing_returns_404(client: tuple[TestClient, AsyncMock]) 
     ):
         _rls_started = _start_rls()
         try:
-            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+            resp = http.post(
+                f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+                json={
+                    "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                },
+            )
         finally:
             _stop_all(_rls_started)
 
@@ -1347,7 +1372,7 @@ def test_clone_name_taken_returns_422(client: tuple[TestClient, AsyncMock]) -> N
     ):
         _rls_started = _start_rls()
         try:
-            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"name": "Dup"})
+            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Dup"})
         finally:
             _stop_all(_rls_started)
 
@@ -1365,7 +1390,12 @@ def test_clone_source_disappears_returns_404(client: tuple[TestClient, AsyncMock
     ):
         _rls_started = _start_rls()
         try:
-            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+            resp = http.post(
+                f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+                json={
+                    "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                },
+            )
         finally:
             _stop_all(_rls_started)
 
@@ -1384,7 +1414,12 @@ def test_clone_happy_path_returns_201(client: tuple[TestClient, AsyncMock]) -> N
     ):
         _rls_started = _start_rls()
         try:
-            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+            resp = http.post(
+                f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+                json={
+                    "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                },
+            )
         finally:
             _stop_all(_rls_started)
 

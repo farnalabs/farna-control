@@ -43,6 +43,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3{extra}
 """
@@ -67,14 +68,14 @@ def _names(report: dict, status: str) -> list[str]:
 
 class TestModel:
     def test_undeclared_binding_is_unmanaged(self) -> None:
-        entity = PipelineEntity(name="p")
+        entity = PipelineEntity(name="p", workspace="Default")
         assert entity.manages_environment_profile is False
         assert "environment_profile_id" not in entity.managed_view()
 
     def test_declared_id_is_managed(self) -> None:
         """Without the managed-view guard this FAILS: the key never enters
         the drift hash, so a wrong binding never shows as drift."""
-        entity = PipelineEntity(name="p", environment_profile_id=_PROFILE_ID)
+        entity = PipelineEntity(name="p", workspace="Default", environment_profile_id=_PROFILE_ID)
         assert entity.manages_environment_profile is True
         # Hashes as a UUID STRING (the id-space the API returns).
         assert entity.managed_view()["environment_profile_id"] == _PROFILE_ID
@@ -82,7 +83,7 @@ class TestModel:
     def test_declared_null_is_managed(self) -> None:
         """A declared null CLEARS — it must be hashed (drift is detectable),
         unlike an omitted key, which is never in the view at all."""
-        entity = PipelineEntity(name="p", environment_profile_id=None)
+        entity = PipelineEntity(name="p", workspace="Default", environment_profile_id=None)
         assert entity.manages_environment_profile is True
         assert entity.managed_view()["environment_profile_id"] is None
 

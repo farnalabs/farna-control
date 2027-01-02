@@ -118,6 +118,11 @@ class _MockSession:
             r.rowcount = len(ids)
             return r
         if "UPDATE runs SET" in s:
+            if "queue.expired" in s:
+                r = MagicMock()
+                r.all.return_value = []
+                r.rowcount = 0
+                return r
             ids = self.terminalizer_rows.get("dispatch_failed", [])
             if "stranded_age_minutes" in s:
                 # FAR-1862 stranded-pending backstop: empty by default.
@@ -173,6 +178,9 @@ def _run_row(
     heartbeat = datetime.now(UTC) - timedelta(minutes=30) if stale else datetime.now(UTC)
     return SimpleNamespace(
         id=run_id,
+        queue_priority=5,
+        created_at=datetime.now(UTC),
+        reconcile_admitted=True,
         pipeline_id=uuid.uuid4(),
         trigger_id=None,
         status=status,

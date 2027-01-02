@@ -51,6 +51,20 @@ def test_data_boundary_neutralises_spoofed_markers() -> None:
         assert wrapped_variant.count(DATA_END) == 1
 
 
+def test_mask_prompt_secrets_preserves_source_identifiers_and_masks_values() -> None:
+    from farna.core.onboarding_jobs.untrusted import mask_prompt_secrets
+
+    token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+    source = f"def connect(api_key: str) -> None:\n    items = sorted(items, key=lambda x: x.name)\n    token_budget = 1000\nmax_tokens: 4000\n    secret = '{token}'\n"
+    masked = mask_prompt_secrets(source)
+    assert "def connect(api_key: str) -> None:" in masked
+    assert "items = sorted(items, key=lambda x: x.name)" in masked
+    assert "token_budget = 1000" in masked
+    assert "max_tokens: 4000" in masked
+    assert token not in masked
+    assert "[REDACTED]" in masked
+
+
 def test_redact_secrets_removes_credentials_only() -> None:
     assert redact_secrets("safe text") == "safe text"
     assert redact_secrets("Bearer abc.def-123") == "Bearer [REDACTED]"

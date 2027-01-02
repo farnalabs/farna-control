@@ -37,7 +37,7 @@ from dataclasses import is_dataclass as _dc_is_dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
-from pathlib import Path
+from pathlib import PurePath
 from typing import Any, cast
 from uuid import UUID
 
@@ -256,15 +256,6 @@ def _dispatch_arg(
 
 
 def _dispatch_result_to_state(value: Any) -> Any:
-    """Convert a connector action result into plain, JSON-safe state values.
-
-    FAR-1141 / FAR-3489: ``dataclasses.asdict`` recurses ``CIRun`` / ``CIRunLog``
-    / ``ConnectorResult`` into dicts but leaves leaf values that ``json.dumps``
-    cannot encode. Normalise every such leaf so run state stays
-    JSON-serialisable: enum members -> their value (``CIRunStatus`` is a
-    StrEnum), ``datetime`` / ``date`` -> ISO-8601 string, ``UUID`` / ``Path`` /
-    ``Decimal`` -> ``str``, sets / tuples -> list. Never raises.
-    """
     if _dc_is_dataclass(value) and not isinstance(value, type):
         return _dispatch_result_to_state(_dc_asdict(value))
     if isinstance(value, dict):
@@ -275,7 +266,9 @@ def _dispatch_result_to_state(value: Any) -> Any:
         return _dispatch_result_to_state(value.value)
     if isinstance(value, (datetime, date)):
         return value.isoformat()
-    if isinstance(value, (UUID, Path, Decimal)):
+    if isinstance(value, PurePath):
+        return value.as_posix()
+    if isinstance(value, (UUID, Decimal)):
         return str(value)
     return value
 

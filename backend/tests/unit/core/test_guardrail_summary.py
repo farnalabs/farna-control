@@ -17,6 +17,7 @@ import pytest
 from farna.core import guardrails as guardrails_module
 from farna.core.check_engine import CheckDefinition, CheckResult, CheckType
 from farna.core.guardrails import (
+    GUARDRAIL_OUT_OF_SCOPE_MARKER,
     GuardrailSkip,
     GuardrailSummary,
     RedactionEntry,
@@ -154,6 +155,37 @@ def test_build_summary_errored_absorbs_no_clean_detection() -> None:
     summary = build_guardrail_summary(bound=5, definitions=[], results=[], skipped=[])
     assert summary.errored == 5
     assert summary.evaluated + summary.errored + summary.skipped == summary.bound
+
+
+def test_build_summary_counts_out_of_scope_inside_evaluated_and_holds_invariant() -> None:
+    command_def = _def("command-rule", "block")
+    no_match_def = _def("no-match-rule", "block")
+    out_of_scope_result = CheckResult(
+        run_id=_RUN,
+        node_id="",
+        check_id=command_def.id,
+        passed=False,
+        detail=f"{GUARDRAIL_OUT_OF_SCOPE_MARKER}guardrail does not cover tool webfetch",
+    )
+    results = [
+        out_of_scope_result,
+        _result(no_match_def, passed=False, detail="regex no match: /SECRET_[A-Z0-9]{8}/ on body"),
+    ]
+    summary = build_guardrail_summary(
+        bound=2,
+        definitions=[command_def, no_match_def],
+        results=results,
+    )
+    assert summary.bound == 2
+    assert summary.evaluated == 2
+    assert summary.out_of_scope == 1
+    assert summary.passed == 1
+    assert summary.violated == 0
+    assert summary.errored == 0
+    assert summary.skipped == 0
+    assert summary.evaluated + summary.errored + summary.skipped == summary.bound
+    assert summary.to_dict()["out_of_scope"] == 1
+    assert GuardrailSummary.from_mapping(summary.to_dict()) == summary
 
 
 # ---------------------------------------------------------------------------

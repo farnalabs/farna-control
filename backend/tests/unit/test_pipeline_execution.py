@@ -1104,6 +1104,9 @@ class TestStaleRunRecoverySweep:
                 if "SELECT id FROM organisations" in str(stmt):
                     r._is_org = True
                     r._rows = [org_row]
+                elif "queue.expired" in str(stmt):
+                    r._is_org = True
+                    r._rows = [(uuid.uuid4(),)]
                 else:
                     r._is_org = False
                     r._rows = []
@@ -1772,14 +1775,20 @@ class TestSaqWorkerSettings:
         #   legacy-shape agent-return rows in the system worker.
         # + demo_daily_refresh — daily refresh of the configured demo org's
         #   rolling sample window (disabled unless the demo flag is set).
+        # + autonomy_shadow_sweep (FAR-1176) — hourly shadow evaluation of the
+        #   autonomy-gating signals (shadow-only, no state change).
+        # + directory_check_cleanup — hourly sweep that fails stale runs and
+        #   purges expired directory-check runs.
         cron_names = {c.function.__name__ for c in settings["cron_jobs"]}
         assert cron_names == {
             "analytics_facts_maintenance",
             "demo_daily_refresh",
+            "directory_check_cleanup",
             "fire_due_triggers",
             "dispatcher_reconcile",
             "decision_record_reconcile",
             "claim_expiry",
+            "guardrail_evasion_sweep",
             "connector_health_checks",
             "hitl_overdue",
             "hitl_deadline_warning",
@@ -1802,6 +1811,7 @@ class TestSaqWorkerSettings:
             "key_lifecycle_automation",
             "run_kill_switch_drill",
             "legacy_agent_return_sweep",
+            "autonomy_shadow_sweep",
         }
         assert settings["after_process"] is not None
 

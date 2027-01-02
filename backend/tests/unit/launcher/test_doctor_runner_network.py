@@ -24,10 +24,10 @@ from farna.launcher.state import LauncherState
 from tests.unit.launcher.test_launcher_shared import all_pass_probes
 
 
-def _report(state: str, detail: str = "detail text") -> Any:
+def _report(state: str, detail: str = "detail text", gateway: str = "") -> Any:
     from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
 
-    return WorkspaceNetworkReport(network="modulo-runner-workspace", state=state, detail=detail)
+    return WorkspaceNetworkReport(network="modulo-runner-workspace", state=state, detail=detail, gateway=gateway)
 
 
 def _probes(**overrides: Any) -> DoctorProbes:
@@ -113,6 +113,202 @@ def test_probe_crash_fails_with_the_exception_type_only(tmp_path: Path) -> None:
     assert "user:pass" not in result.detail
 
 
+def test_native_running_mediator_health_is_checked_on_the_mediated_gateway(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda gateway: gateway == "172.29.0.1",
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert "egress mediator healthy on 172.29.0.1:3128" in result.detail
+
+
+def test_native_running_unhealthy_mediator_fails_the_runner_network_check(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda _gateway: False,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "not healthy on 172.29.0.1:3128" in result.detail
+
+
+def test_mediator_health_probe_rejects_an_invalid_gateway() -> None:
+    assert doctor_module._runner_mediator_health_probe("not-an-ip") is False
+
+
+def test_mediator_health_probe_checks_service_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+
+    class _Response:
+        def __init__(self, payload: Any, status_code: int = 200) -> None:
+            self.status = status_code
+            self._body = payload
+
+        def read(self) -> bytes:
+            return self._body
+
+    class _Connection:
+        def __init__(self, payload: Any, status_code: int = 200, error: BaseException | None = None) -> None:
+            self._response = _Response(payload, status_code)
+            self._error = error
+            self.closed = False
+
+        def request(self, _method: str, _path: str) -> None:
+            if self._error is not None:
+                raise self._error
+
+        def getresponse(self) -> _Response:
+            return self._response
+
+        def close(self) -> None:
+            self.closed = True
+
+    healthy = b'{"service": "farna-egress-mediator", "status": "ok"}'
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_args, **_kwargs: _Connection(healthy))
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is True
+
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_args, **_kwargs: _Connection(b'{"service": "other", "status": "ok"}'))
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
+
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_args, **_kwargs: _Connection(b"{}", error=OSError("refused")))
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
+
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_args, **_kwargs: _Connection(b"not-json"))
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
+
+
+def test_mediator_health_probe_uses_configured_probe_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+
+    calls: list[tuple[str, int, str]] = []
+
+    class _Connection:
+        def __init__(self) -> None:
+            self._status = 200
+
+        def request(self, _method: str, path: str) -> None:
+            calls[-1] = (*calls[-1][:2], path)
+
+        def getresponse(self) -> Any:
+            return type("_Response", (), {"status": self._status, "read": lambda self: b'{"service": "farna-egress-mediator", "status": "ok"}'})()
+
+        def close(self) -> None:
+            return None
+
+    def _connect(host: str, port: int, timeout: float) -> _Connection:
+        calls.append((host, port, ""))
+        return _Connection()
+
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL", "http://mediator.remote:4128/base")
+    monkeypatch.setattr(http.client, "HTTPConnection", _connect)
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is True
+    assert calls == [("mediator.remote", 4128, "/base/health")]
+
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL", "ftp://mediator.remote")
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
+
+
+def test_mediator_health_probe_exception_is_reported_as_unhealthy(tmp_path: Path) -> None:
+    def _explode(_gateway: str) -> bool:
+        raise RuntimeError("probe socket failed")
+
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=_explode,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "not healthy" in result.detail
+
+
+def test_native_running_without_health_probe_does_not_add_a_failing_mediator_row(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=None,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert "mediator" not in result.detail
+
+
+def test_native_running_mediator_without_gateway_fails_the_runner_network_check(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present"),
+        runner_mediator_health=lambda _gateway: True,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "no bridge gateway" in result.detail
+
+
+def test_unmediated_mode_does_not_require_a_gateway_or_mediator_health(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present"),
+        runner_mediator_health=lambda _gateway: False,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert "mediator" not in result.detail
+
+
+def test_malformed_mediation_mode_fails_closed_to_requiring_the_mediator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import egress_mediation
+
+    def _misconfigured() -> Any:
+        raise egress_mediation.EgressMediationMisconfiguredError("malformed mode")
+
+    monkeypatch.setattr(egress_mediation, "egress_mediation_mode", _misconfigured)
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda _gateway: False,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "not healthy" in result.detail
+
+
+def test_mediator_health_is_not_probed_while_the_native_launcher_is_stopped(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda _gateway: False,
+        launcher_running=lambda: False,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert "not healthy" not in result.detail
+
+
 def test_check_is_registered_and_has_a_crash_name() -> None:
     """A crash in this check must be reported under its own row name."""
     assert check_runner_workspace_network in doctor_module._CHECKS
@@ -123,6 +319,89 @@ def test_default_probes_wires_the_inspect_probe(tmp_path: Path) -> None:
     probes = doctor_module.default_probes(tmp_path, LauncherState(postgres_port=1, redis_port=2, api_port=3))
 
     assert probes.runner_workspace_network is not None
+    assert probes.runner_mediated_network is not None
+    assert probes.runner_mediator_health is not None
+
+
+def test_both_networks_present_pass_the_runner_network_check(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda _gateway: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert result.warning is False
+    assert "workspace present" in result.detail
+    assert "mediated present" in result.detail
+
+
+def test_mediated_network_probe_wrapper_calls_the_read_only_inspector(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.bundled_runner import workspace_network as workspace_network_module
+
+    monkeypatch.setattr(workspace_network_module, "inspect_mediated_network", lambda: _report("present", "mediated present"))
+
+    result = doctor_module._runner_mediated_network_probe()
+
+    assert result.state == "present"
+    assert result.detail == "mediated present"
+
+
+def test_missing_mediated_network_fails_even_when_workspace_network_is_present(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("missing", "mediated MISSING"),
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert result.warning is False
+    assert "mediated" in result.detail
+    assert "MISSING" in result.detail
+
+
+def test_non_internal_mediated_network_fails(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("misconfigured", "mediated is NOT internal"),
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "NOT internal" in result.detail
+
+
+def test_mediated_network_unreachable_keeps_the_warning_posture(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("unreachable", "engine unreachable"),
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert result.warning is True
+    assert "could not verify" in result.detail
+
+
+def test_mediated_network_probe_crash_fails_without_echoing_endpoint(tmp_path: Path) -> None:
+    def _explode() -> Any:
+        raise RuntimeError("engine blew up with tcp://user:pass@host")
+
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=_explode,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "RuntimeError" in result.detail
+    assert "user:pass" not in result.detail
 
 
 def test_run_doctor_reports_a_missing_network_as_unhealthy(tmp_path: Path) -> None:
@@ -169,13 +448,13 @@ def test_probe_maps_an_unwired_state_to_the_skip_detail(tmp_path: Path) -> None:
     assert check_runner_workspace_network(tmp_path, None, probes).ok is True
 
 
-@pytest.mark.parametrize("state", ["present", "missing", "not_applicable", "unreachable", "failed", "created"])
+@pytest.mark.parametrize("state", ["present", "missing", "misconfigured", "not_applicable", "unreachable", "failed", "created"])
 def test_every_state_maps_to_a_defined_result(state: str) -> None:
     """No report state falls through to an undefined result."""
     result = doctor_module._runner_network_result(_report(state))
 
     assert result.name == "runner-network"
-    if state in {"missing", "failed"}:
+    if state in {"missing", "misconfigured", "failed"}:
         assert result.ok is False
 
 

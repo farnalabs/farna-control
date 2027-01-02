@@ -773,10 +773,16 @@ def _reserved_orgs_hidden(request):
     assert str(uuid.UUID("00000000-0000-0000-0000-000000000001")) not in ids, "modulo registry org leaked"
 
 
+def _assert_config_endpoint_not_deprecated(resp):
+    assert resp.headers.get("Deprecation") is None, f"config endpoint must not be deprecated, got {resp.headers}"
+    assert resp.headers.get("Sunset") is None, f"config endpoint must not carry a sunset header, got {resp.headers}"
+
+
 @then("the config value is saved")
 def _config_saved(request):
     resp = request.node._resp
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text[:200]}"
+    _assert_config_endpoint_not_deprecated(resp)
     body = resp.json()
     assert "key" in body
     assert "value" in body
@@ -786,12 +792,14 @@ def _config_saved(request):
 def _config_deleted(request):
     resp = request.node._resp
     assert resp.status_code == 204, f"Expected 204, got {resp.status_code}: {resp.text[:200]}"
+    _assert_config_endpoint_not_deprecated(resp)
 
 
 @then("I see all configured keys and values")
 def _config_listed(request):
     resp = request.node._resp
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text[:200]}"
+    _assert_config_endpoint_not_deprecated(resp)
     body = resp.json()
     assert isinstance(body, list), f"Expected list, got {type(body)}"
     assert len(body) >= 2

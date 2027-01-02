@@ -19,7 +19,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable, Sequence
-from typing import Any, Self, cast
+from typing import Any, Self, TypedDict, cast
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
@@ -62,12 +62,19 @@ from farna.connectors.code_source import (
 )
 from farna.connectors.codeclimate import CodeClimateConnector
 from farna.connectors.confluence import ConfluenceConnector
+from farna.connectors.credential_issuance import (
+    AgentIdentity,
+    ConnectorCredentialRequest,
+    IssuedConnectorCredential,
+)
 from farna.connectors.datadog import DatadogConnector
 from farna.connectors.discord import DiscordConnector
 from farna.connectors.dropbox_paper import DropboxPaperConnector
 from farna.connectors.filesystem import FilesystemConnector
+from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
+from farna.connectors.github.app_auth import github_app_credentials_from_config
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.grafana import GrafanaConnector
 from farna.connectors.jenkins import JenkinsConnector
@@ -105,6 +112,7 @@ logger = logging.getLogger(__name__)
 _SAMPLE_LIMIT: int = 200
 _SKIP_SUMMARY_LIMIT: int = 2000
 _OTEL_ATTR_CONNECTOR_RESOURCE = "connector.resource"
+_OTEL_ATTR_CONNECTOR_ORG_ID = "connector.org_id"
 
 
 def _code_source_list_payload(result: CodeSourceList) -> dict[str, Any]:
@@ -923,9 +931,10 @@ class _TracedConnector(ConnectorBase):
         self._inner = inner
         self._tracer = tracer
         self._acl = acl
+        self.credential_class = getattr(inner, "credential_class", ConnectorBase.credential_class)
         self._base_attrs: dict[str, str] = {}
         if org_id is not None:
-            self._base_attrs["connector.org_id"] = org_id
+            self._base_attrs[_OTEL_ATTR_CONNECTOR_ORG_ID] = org_id
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -988,7 +997,7 @@ class _TracedConnector(ConnectorBase):
         )
 
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
-        return cast(
+        result = cast(
             "ConnectorResult",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.query",
@@ -1000,6 +1009,7 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["query"],
             ),
         )
+        return self._redact_traced_ci_result(result)
 
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         payload = copy.deepcopy(payload)
@@ -1031,6 +1041,18 @@ class _TracedConnector(ConnectorBase):
             ),
         )
 
+    def _redact_traced_ci_run(self, run: CIRun) -> CIRun:
+        return self._inner._redact_retrieved_run(run)
+
+    def _redact_traced_ci_log(self, log: CIRunLog) -> CIRunLog:
+        return self._inner._redact_retrieved_log(log)
+
+    def _redact_traced_ci_runs(self, runs: list[CIRun]) -> list[CIRun]:
+        return self._inner._redact_retrieved_runs(runs)
+
+    def _redact_traced_ci_result(self, result: ConnectorResult) -> ConnectorResult:
+        return self._inner._redact_retrieved_result(result)
+
     async def trigger_run(
         self,
         pipeline_id: str,
@@ -1045,7 +1067,7 @@ class _TracedConnector(ConnectorBase):
         ``variables`` payload.
         """
         ci = cast("CIRunnerBase", self._inner)
-        return cast(
+        result = cast(
             "CIRun",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.trigger_run",
@@ -1058,11 +1080,12 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["trigger_run"],
             ),
         )
+        return self._redact_traced_ci_run(result)
 
     async def get_run_status(self, run_id: str) -> CIRun:
         """FAR-1141: traced + ACL-gated CI status read."""
         ci = cast("CIRunnerBase", self._inner)
-        return cast(
+        result = cast(
             "CIRun",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.get_run_status",
@@ -1073,6 +1096,7 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_run_status"],
             ),
         )
+        return self._redact_traced_ci_run(result)
 
     async def get_run_logs(self, run_id: str, cursor: str | None = None) -> CIRunLog:
         """FAR-1141: traced + ACL-gated CI log read.
@@ -1080,7 +1104,7 @@ class _TracedConnector(ConnectorBase):
         The span never carries log body content — only the run id.
         """
         ci = cast("CIRunnerBase", self._inner)
-        return cast(
+        result = cast(
             "CIRunLog",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.get_run_logs",
@@ -1092,6 +1116,7 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_run_logs"],
             ),
         )
+        return self._redact_traced_ci_log(result)
 
     async def list_runs(
         self,
@@ -1104,7 +1129,7 @@ class _TracedConnector(ConnectorBase):
         if pipeline_id is not None:
             extra_attrs["connector.pipeline_id"] = pipeline_id
         ci = cast("CIRunnerBase", self._inner)
-        return cast(
+        result = cast(
             "list[CIRun]",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.list_runs",
@@ -1117,6 +1142,7 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["list_runs"],
             ),
         )
+        return self._redact_traced_ci_runs(result)
 
     async def resolve(self, issue_ref: str) -> dict[str, Any]:
         """Traced + ACL-gated tracker issue resolution."""
@@ -1226,6 +1252,40 @@ class _TracedConnector(ConnectorBase):
             ),
         )
 
+    def with_agent_identity(self, identity: AgentIdentity) -> ConnectorBase:
+        wrapped = self._inner.with_agent_identity(identity)
+        if wrapped is self._inner:
+            return self
+        return _TracedConnector(
+            wrapped,
+            tracer=self._tracer,
+            org_id=self._base_attrs.get(_OTEL_ATTR_CONNECTOR_ORG_ID),
+            acl=self._acl,
+        )
+
+    def with_issued_credential(self, credential: IssuedConnectorCredential) -> ConnectorBase:
+        wrapped = self._inner.with_issued_credential(credential)
+        if wrapped is self._inner:
+            return self
+        return _TracedConnector(
+            wrapped,
+            tracer=self._tracer,
+            org_id=self._base_attrs.get(_OTEL_ATTR_CONNECTOR_ORG_ID),
+            acl=self._acl,
+        )
+
+    async def issue_connector_credential(  # NOSONAR python:S7503 — async connector credential issuance capability contract
+        self,
+        request: ConnectorCredentialRequest,
+    ) -> IssuedConnectorCredential | None:
+        return await self._inner.issue_connector_credential(request)
+
+    async def revoke_connector_credential(  # NOSONAR python:S7503 — async connector credential issuance capability contract
+        self,
+        credential: IssuedConnectorCredential,
+    ) -> bool:
+        return await self._inner.revoke_connector_credential(credential)
+
     async def compensate(
         self,
         operation: CompensationOperation,
@@ -1331,6 +1391,7 @@ def _definition_single_credential_types() -> tuple[frozenset[str], dict[str, str
 _HUB_NATIVE_TOKEN_TYPES: frozenset[str] = frozenset(
     {
         "gitea",
+        "forgejo",
         "azure_repos",
         "github",
         "github_actions_ci",
@@ -1407,6 +1468,25 @@ def _require_config(config: dict[str, Any] | None, key: str, label: str) -> str:
     return value
 
 
+def _build_github_connector(config: dict[str, Any], creds: dict[str, Any]) -> GitHubConnector:
+    base_url = _optional_base_url(config, "GitHubConnector")
+    app = _github_app_credentials(config, creds)
+    if app is None:
+        token = _get_cred(creds, "token", "github")
+        if base_url is None:
+            return GitHubConnector(token=token)
+        return GitHubConnector(token=token, base_url=base_url)
+    raw_token = creds.get("token")
+    fallback_token = raw_token if isinstance(raw_token, str) and raw_token else None
+    if base_url is None:
+        return GitHubConnector(token=fallback_token, app=app)
+    return GitHubConnector(token=fallback_token, base_url=base_url, app=app)
+
+
+def _github_app_credentials(config: dict[str, Any] | None, creds: dict[str, Any]) -> Any:
+    return github_app_credentials_from_config(config, creds)
+
+
 def _optional_base_url(config: dict[str, Any], label: str) -> str | None:
     """Optional ``base_url`` config (GHES / self-hosted instances), FAR-1762.
 
@@ -1424,6 +1504,24 @@ def _optional_base_url(config: dict[str, Any], label: str) -> str | None:
     if not isinstance(value, str):
         raise TypeError(f"{label} config key 'base_url' must be a string, got {type(value).__name__}")
     return value.strip() or None
+
+
+class _GitHubBaseUrlKwargs(TypedDict, total=False):
+    """Optional keyword arguments for a GitHub connector's ``base_url``."""
+
+    base_url: str
+
+
+def _github_base_url_kwargs(config: dict[str, Any], label: str) -> _GitHubBaseUrlKwargs:
+    """Return the optional ``base_url`` kwarg for a GitHub connector.
+
+    Omitting the kwarg when unset lets the connector apply its own github.com
+    default; *label* names the connector in the ``_optional_base_url`` error.
+    """
+    base_url = _optional_base_url(config, label)
+    if base_url is None:
+        return {}
+    return {"base_url": base_url}
 
 
 def _core_security_guard() -> SecurityGuard:
@@ -1467,6 +1565,7 @@ _HUB_BUILT_TYPE_IDS: frozenset[str] = frozenset(
     {
         "filesystem",
         "gitea",
+        "forgejo",
         "azure_repos",
         "bitbucket",
         "github",
@@ -1545,23 +1644,21 @@ def _build_connector(
         case "gitea":
             base_url = config.get("base_url", "https://codeberg.org")
             return GiteaConnector(token=_get_cred(creds, "token", type_id), base_url=base_url)
+        case "forgejo":
+            base_url = config.get("base_url", "https://codeberg.org")
+            return ForgejoConnector(token=_get_cred(creds, "token", type_id), base_url=base_url)
         case "azure_repos":
             organization = _require_config(config, "organization", "AzureReposConnector")
             return AzureReposConnector(token=_get_cred(creds, "token", type_id), organization=organization)
         case "bitbucket":
             return BitbucketConnector(token=_get_cred(creds, "token", type_id))
         case "github":
-            token = _get_cred(creds, "token", type_id)
-            ghes_base_url = _optional_base_url(config, "GitHubConnector")
-            if ghes_base_url is not None:
-                return GitHubConnector(token=token, base_url=ghes_base_url)
-            return GitHubConnector(token=token)
+            return _build_github_connector(config, creds)
         case "github_actions_ci":
-            token = _get_cred(creds, "token", type_id)
-            ghes_base_url = _optional_base_url(config, "GitHubActionsCIRunner")
-            if ghes_base_url is not None:
-                return GitHubActionsCIRunner(token=token, base_url=ghes_base_url)
-            return GitHubActionsCIRunner(token=token)
+            return GitHubActionsCIRunner(
+                token=_get_cred(creds, "token", type_id),
+                **_github_base_url_kwargs(config, "GitHubActionsCIRunner"),
+            )
         case "gitlab_ci":
             base_url = config.get("base_url", "https://gitlab.com/api/v4")
             return GitLabCIRunner(token=_get_cred(creds, "token", type_id), base_url=base_url)

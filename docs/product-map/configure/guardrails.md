@@ -7,9 +7,14 @@ code:
   - backend/src/farna/core/guardrails/output_intercept.py
   - backend/src/farna/core/guardrails/redaction_mode.py
   - backend/src/farna/core/guardrails/config.py
+  - backend/src/farna/core/guardrails/action_descriptor.py
+  - backend/src/farna/core/guardrails/runtime_adapters.py
   - backend/src/farna/core/guardrails/loop_intercept.py
   - backend/src/farna/core/guardrails/compensation.py
   - backend/src/farna/core/guardrails/correction.py
+  - backend/src/farna/core/check_engine/policy_gate_escalation.py
+  - backend/src/farna/core/pipeline_engine/policy_gate_escalation.py
+  - backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py
   - backend/src/farna/api/routes/guardrail_config.py
   - frontend/src/views/SettingsGuardrailsView.vue
 unit-tests:
@@ -17,10 +22,16 @@ unit-tests:
   - backend/tests/unit/core/test_guardrails_output_intercept.py
   - backend/tests/unit/core/test_guardrails_contract.py
   - backend/tests/unit/test_guardrail_loop_intercept.py
+  - backend/tests/unit/core/guardrails/test_loop_action_descriptor.py
   - backend/tests/unit/pipeline_engine/test_node_runner_residual.py
   - backend/tests/unit/test_guardrail_compensation.py
   - backend/tests/unit/test_guardrail_correction.py
+  - backend/tests/unit/test_guardrail_config_autonomy_policy.py
   - backend/tests/unit/test_guardrails_kill_switch.py
+  - backend/tests/unit/core/guardrails/test_loop_interception_escalation.py
+  - backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py
+  - backend/tests/unit/core/check_engine/test_policy_gate_escalation.py
+  - backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py
   - backend/tests/unit/db/test_guardrail_override_e2e.py
   - backend/tests/integration/test_guardrail_loop_intercept.py
   - backend/tests/integration/test_guardrail_compensation.py
@@ -41,8 +52,13 @@ status: partial
 Structured-credential boundary data-safety at the run's ingestion edge. A
 guardrail is a `Check` row with `check_type="guardrail"` whose
 detection is deterministic and pure – only `regex` and `json_schema` check
-types may be bound as guardrails – and which acts on a run with one of four
-actions: **observe**, **warn**, **block**, or **redact**. Guardrails wrap the
+types may be bound as guardrails – and which acts on a run with one of five
+actions: **observe**, **warn**, **escalate**, **block**, or **redact**. In the
+hosted `sandbox_agent` loop an **escalate** guardrail refuses the `before` tool
+call and suspends the run for a human decision (`awaiting_human`); an
+`after`-direction escalate is downgraded to `warn`, and at a synchronous seam
+with no suspension primitive (ingestion / output capture) a direct `escalate`
+fails closed like `block`. Guardrails wrap the
 configuration surface under `/settings/guardrails`, the git-style config-as-code
 workflow, the sandbox agent-loop interception bridge, run-termination
 compensation, and single-node self-correction. Built on the check engine
@@ -122,6 +138,31 @@ compensation, and single-node self-correction. Built on the check engine
       and each tool result before it re-enters model context, REUSING the T1
       guardrail rows + engine – detection is never reimplemented
       <!-- behaviour: guardrails-09 | tests: none -->
+- [x] The loop seam evaluates one canonical action descriptor produced at the
+      loop edge (`seam: "loop"`, `runtime: "opencode@<version>"`, `tool`,
+      `kind: "command" | "tool"`, `subject`, bounded `args`, `direction`) via a
+      Farna Control-owned runtime-adapter table (`bash` carries a command in
+      `args.command`; unknown runtime or tool degrades to `kind: "tool"` with
+      the verbatim tool id, never a silent skip); commands are split on
+      top-level unquoted/unescaped `&&`, `||`, `|`, `&`, `;` and newline and matched per
+      segment so `cd x && git push` matches a `^git\s+push\b` rule on
+      `field: subject`. Guardrail scope lives on the row:
+      `interception_point: "loop"` plus an optional
+      `selector: {kind, tool}`; the node's `loop_intercept` config carries no
+      tool-pattern list. Each bound loop guardrail gets one of four per-event
+      outcomes – `out_of_scope`, `evaluated_no_match`, `evaluated_match` or
+      `errored` – and the guardrail summary carries an `out_of_scope` bucket
+      with `evaluated + errored + skipped == bound`. Every evaluated loop
+      event emits a summary-only `guardrail.loop_outcomes` audit record
+      carrying the per-outcome counts (bound, evaluated, out_of_scope,
+      evaluated_no_match, evaluated_match, errored, skipped) so `out_of_scope`
+      is surfaced and counted separately in production; a malformed selector
+      counts as `errored`, and out-of-scope rows stay `out_of_scope` on a
+      timeout or bridge-error failure path. Rows authored against the removed
+      shell globs must be re-expressed as anchored regexes (for example
+      `^git\s+push\b` on `field: subject`)
+      (`backend/tests/unit/core/guardrails/test_loop_action_descriptor.py`)
+      <!-- behaviour: guardrails-19 | tests: backend/tests/unit/core/guardrails/test_loop_action_descriptor.py::test_bash_git_push_reaches_anchored_subject_rule_and_fires -->
 - [x] The bridge handoff is newline-safe (FAR-664): the rendered agent command
       is written to a command FILE (`/home/user/.modulo_bridge_cmd.sh`) and the
       wrapped command invokes `bash <file>` after `--` – never the command
@@ -206,6 +247,65 @@ compensation, and single-node self-correction. Built on the check engine
       unredacted persist
       (`backend/src/farna/core/guardrails/redaction_mode.py`)
       <!-- behaviour: guardrails-17 | tests: none -->
+- [x] The applied guardrail config-as-code YAML carries an optional
+      `autonomy_policy` block (ADR 062, FAR-1176): rolling/baseline window
+      days, the four signal thresholds, the per-signal sample minimums, a
+      cooldown and hysteresis gate count; it is validated/normalised, dumped
+      in round-trip, excluded from the content hash while default (so
+      pre-existing pins do not read as drift) and included once non-default,
+      diffed as its own `autonomy_policy` change, pinned into the applied
+      snapshot and restored by the drift-check hash so a pinned policy is not
+      reported as drift
+      <!-- behaviour: guardrails-18 | tests: backend/tests/unit/test_guardrail_config_autonomy_policy.py::test_autonomy_policy_is_part_of_the_pinned_snapshot_round_trip -->
+In-loop guardrail escalation (FAR-1694 S3/S4): in the hosted
+      `sandbox_agent` loop-intercept bridge a `before`-direction `escalate`
+      verdict refuses the tool call, emits the typed
+      `FARNA_CONTROL_BRIDGE_ESCALATED:` marker with dedicated exit code 4 and
+      stops the loop; the host suspends ONLY on its own
+      `LoopInterceptCallbackServer`-recorded `HostEscalation` (a forged stdout
+      marker without a host record fails the node as an ordinary command
+      failure and never suspends). The node stamps a summary-only pending
+      escalation (tool, guardrail, direction, reason, args SHA-256), raises
+      LangGraph `interrupt()`, parks the run in `awaiting_human` through the
+      existing HITL gate machinery, and tears down the sandbox and bridge. An
+      approval re-executes the node from its top in a fresh sandbox with a
+      one-shot run-scoped capability exemption keyed to review id + run +
+      guardrail + tool (the args hash is recorded as evidence, not required to
+      match, and the re-run may never re-issue the call; the honesty boundary
+      is stated on the review and the node envelope); a rejection fails closed
+      as `check_failed` / `check.blocked`; an undecided gate expires through
+      the standard HITL review-window deadline. An `after`-direction escalate
+      is downgraded to `warn` + audit, a muted guardrail records evidence only
+      (`guardrail.loop_detected`), a `block` guardrail wins over an `escalate`
+      guardrail, and the `/settings/guardrails` create form offers `escalate`
+      alongside observe/warn/block/redact with its disclosure text
+      (`backend/src/farna/core/guardrails/loop_intercept.py`,
+      `backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py`)
+Policy-gate `escalate` (FAR-1694 S5): a policy gate accepts `escalate`;
+      a failing escalate check suspends the run to `awaiting_human` through the
+      same HITL escalation path, at the gate node
+      (a check evaluated by the HITL gate node interrupts with a stamped
+      pending escalation) or post-node (a standalone post-node check routes
+      through the shared graph-interrupt handler with its context stamped on
+      the claim's `gate_config_json`). Approval records the decision on
+      Evidence + `policy_gate.escalation_approved` audit and grants a one-shot
+      exemption keyed to run + node + policy gate + check so the re-check is
+      skipped; rejection records `policy_gate.escalation_rejected` and fails
+      closed (`check.blocked`); a human-evaluation-mode escalate gate's
+      rejection routes to a second human escalation review instead of a
+      terminal block. `resolved_action='escalate'` is a routing transition,
+      never a terminal resolution: decision reconciliation flags routing vs
+      terminal and the evidence severity fold ignores routing rows while still
+      listing escalate rows. The check editor exposes `Escalate` between `Warn`
+      and `Block`; enforcement order is `warn < escalate < block`, where
+      raising needs `gate.enforcement.raise` and lowering (`block` -> `escalate`
+      or `warn`, `escalate` -> `warn`) needs `gate.enforcement.weaken` plus a
+      non-blank reason. The REST/MCP check writers, graph
+      `policy_gate.action` and `farna-control apply` accept the widened
+      action, and the baseline schema's CHECK constraints already carry it
+      without a new migration
+- [x] Authenticated tool-event ingest (FAR-2086): `POST /api/v1/runs/{run_id}/tool-events` accepts a plugin-reported event on the existing run-scoped runner API key (no new secret, listener or HMAC), records every accepted row with `provenance='reported'` and `witnessed_via=<runtime>/plugin@<plugin_hash>`, and never feeds enforcement, coverage or any observed/derived verdict; a duplicate `(call_id, direction)` is an idempotent 200, a stale `seq` or terminal run is a 409, and a forged/wrong-run/non-run-scoped credential is refused and audited; rejected events fail closed on the event, never the run; a forged/unauthenticated or cross-org credential is refused with no write into the target run, a same-org authenticated credential that passes the permission floor but fails the run-scoped-runner binding or targets another run is refused and its rejection counted/audited, a permission-floor failure keeps the existing permission-denial path, and a rejection threshold or absence window marks an existing stream `unavailable` as a reported fact with audit + notification events while the node keeps running (a stream exists only once a run first contacts ingest; a run whose plugin never contacts ingest has no stream row and is never swept or marked); FAR-3795 hardening: the absence window is the bounded TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS setting (default 1800s, bounds 1-604800), the route uses a dedicated tool_event.ingest runner-floor permission decoupled from run.trigger (viewer still refused), a per-IP/JWT middleware budget plus a 120/min per-run route guard with a 256 KiB body limit and 16,384-character subject bound rejects abusive ingest, an unauthenticated or invalid-credential rejection persists a throttled system-level unattributed record with no target-org write, and an unavailable stream recovers on the next accepted event with one audit record per transition so a later quiet spell can transition again (backend/tests/unit/core/guardrails/test_tool_event_ingest.py::test_ingest_accepts_event_and_recovers_unavailable_stream, backend/tests/integration/test_tool_event_ingest.py::test_unavailable_stream_recovers_on_next_accepted_event_and_can_transition_again)
+      <!-- behaviour: guardrails-20 | tests: backend/tests/integration/test_tool_event_ingest.py::test_accepted_event_is_reported_and_never_raises_coverage_to_enforced -->
 
 ## Known Gaps
 

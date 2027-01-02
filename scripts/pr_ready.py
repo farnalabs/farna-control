@@ -24,7 +24,12 @@ Usage::
     python scripts/pr_ready.py --json
     python scripts/pr_ready.py --pr-body /tmp/pr-body.md
     python scripts/pr_ready.py --history /tmp/test-history.json
+    python scripts/pr_ready.py --pr-base dist/far-3529-base
     python scripts/pr_ready.py --verify --max-files 20 --time-budget-seconds 900
+
+A non-main ``--pr-base`` queries GitHub for open pull requests through
+``scripts/run_check_pr_base.py`` and must be the head branch of an open PR;
+``main`` (the default) is allowed without any network call.
 """
 
 from __future__ import annotations
@@ -55,6 +60,25 @@ DEFAULT_MAX_FILES = 40
 DEFAULT_TIME_BUDGET_SECONDS = 600
 DEFAULT_PER_FILE_TIMEOUT = 120
 DEFAULT_STATIC_TOOL_TIMEOUT = 60
+DEFAULT_PR_BASE = "main"
+PR_BASE_CHECKER = "run_check_pr_base.py"
+_GITHUB_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
+_GITHUB_REMOTE_RE = re.compile(r"github\.com[/:](?P<owner>[A-Za-z0-9][A-Za-z0-9._-]*)/(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?/?$", re.ASCII)
+CHECK_PR_BASE = "pr-base"
+_CHECK_AFFECTED_TESTS = "affected-tests"
+_CHECK_SHARED_STATE = "shared-state"
+_CHECK_GENERATED_SCHEMA = "generated-schema"
+_CHECK_MIGRATION_GATE = "migration-gate"
+_CHECK_RATCHET_BASELINES = "ratchet-baselines"
+_CHECK_TEST_STYLE = "test-style"
+_CHECK_SLOW_SUITES = "slow-suites"
+_FLAG_NAME_ONLY = "--name-only"
+_FLAG_BASE = "--base"
+_FLAG_PR_BODY = "--pr-body"
+_FLAG_HISTORY = "--history"
+_FLAG_PER_FILE_TIMEOUT = "--per-file-timeout"
+_WORKFLOW_WORKING_DIRECTORY = "working-directory"
+_PR_BASE_SUGGESTION = "Retarget the PR at main, or stack it on the head branch of an open PR; never target a synthetic integration branch."
 
 BACKEND_SRC_PREFIX = "backend/src/"
 API_SRC_PREFIX = "backend/src/farna/api/"
@@ -264,7 +288,7 @@ def resolve_scope(repo: Path, base: str) -> Scope | None:
     merge_base = _run_git(repo, "merge-base", safe_base, "HEAD")
     if not merge_base:
         return None
-    committed = _run_git(repo, "diff", "--name-only", f"{merge_base}...HEAD")
+    committed = _run_git(repo, "diff", _FLAG_NAME_ONLY, f"{merge_base}...HEAD")
     status = _run_git(repo, "status", "--porcelain", "-z", "--untracked-files=all", strip=False)
     if committed is None or status is None:
         return None
@@ -350,7 +374,7 @@ def _sanitize_input_file(raw: str | Path, label: str, repo: Path) -> Path:
     return resolved
 
 
-def _sanitize_git_ref(value: str, label: str = "--base") -> str:
+def _sanitize_git_ref(value: str, label: str = _FLAG_BASE) -> str:
     """Return a fresh, argv-safe git revision name or raise ``ValueError``."""
     matched = _SAFE_REF_RE.fullmatch(value or "")
     if matched is None or matched.group(0).startswith("-"):
@@ -585,14 +609,14 @@ def _tests_mentioning_name(repo: Path, name: str) -> set[str]:
 def _affected_test_files(repo: Path, changed: list[str], report: Report) -> set[str]:
     affected = _load_affected(repo)
     if affected is None:
-        report.advise("affected-tests", "scripts/run_affected_tests.py is missing; affected discovery was not applied")
+        report.advise(_CHECK_AFFECTED_TESTS, "scripts/run_affected_tests.py is missing; affected discovery was not applied")
         return set()
     previous = Path.cwd()
     try:
         os.chdir(repo)
         return set(affected._select_test_files(changed))
     except (OSError, ValueError, AttributeError) as exc:
-        report.advise("affected-tests", f"affected-tests discovery could not run ({exc}); run scripts/run_affected_tests.py by hand")
+        report.advise(_CHECK_AFFECTED_TESTS, f"affected-tests discovery could not run ({exc}); run scripts/run_affected_tests.py by hand")
         return set()
     finally:
         os.chdir(previous)
@@ -621,7 +645,7 @@ def _defer_support_modules(changed: list[str], report: Report) -> None:
     for rel in changed:
         if rel.startswith(BACKEND_TESTS_PREFIX) and Path(rel).name in {"conftest.py", "__init__.py"}:
             report.defer(
-                "affected-tests",
+                _CHECK_AFFECTED_TESTS,
                 f"{rel} is a conftest/support module; pytest collects no tests from it directly and auto-loads it into selected suites",
                 [rel],
                 "Run the suite whose conftest changed (or the affected tests); do not pass conftest.py as a pytest target.",
@@ -642,7 +666,7 @@ def select_static_tests(repo: Path, changed: list[str], report: Report) -> list[
     surviving = sorted(path for path in selected if (repo / path).is_file())
     missing = sorted(path for path in selected if not (repo / path).is_file())
     if missing:
-        report.advise("affected-tests", "some selected test files no longer exist", missing)
+        report.advise(_CHECK_AFFECTED_TESTS, "some selected test files no longer exist", missing)
     return surviving
 
 
@@ -659,12 +683,12 @@ def scan_shared_state(repo: Path, changed: list[str], report: Report) -> None:
     for rel in _changed_test_sources(changed):
         text = _read_text(repo, rel)
         if text is None:
-            report.advise("shared-state", f"{rel} could not be read for shared-state analysis", [rel])
+            report.advise(_CHECK_SHARED_STATE, f"{rel} could not be read for shared-state analysis", [rel])
             continue
         try:
             tree = ast.parse(text)
         except SyntaxError:
-            report.defer("shared-state", f"{rel} could not be parsed; shared-state analysis deferred", [rel])
+            report.defer(_CHECK_SHARED_STATE, f"{rel} could not be parsed; shared-state analysis deferred", [rel])
             continue
         _scan_shared_state_tree(rel, tree, report)
 
@@ -701,21 +725,21 @@ def _scan_shared_state_tree(rel: str, tree: ast.Module, report: Report) -> None:
     if module_env_writes:
         message = f"{rel} mutates os.environ at import time; the change can leak into later tests in the same worker"
         if rel.startswith("backend/tests/unit/"):
-            report.blocker("shared-state", message, [rel], "Use monkeypatch.setenv/delenv inside the test, or a fixture with yield teardown; never write os.environ at module scope.")
+            report.blocker(_CHECK_SHARED_STATE, message, [rel], "Use monkeypatch.setenv/delenv inside the test, or a fixture with yield teardown; never write os.environ at module scope.")
         else:
-            report.advise("shared-state", f"{message} (this suite may run in its own process; verify the writes are restored)", [rel], "If the suite shares a worker, replace the module-scope writes with a fixture that restores them.")
+            report.advise(_CHECK_SHARED_STATE, f"{message} (this suite may run in its own process; verify the writes are restored)", [rel], "If the suite shares a worker, replace the module-scope writes with a fixture that restores them.")
     if module_chdir:
         message = f"{rel} calls os.chdir at import time; the working directory can leak into later tests"
         if rel.startswith("backend/tests/unit/"):
-            report.blocker("shared-state", message, [rel], "Use monkeypatch.chdir(tmp_path) inside the test instead of chdir at module scope.")
+            report.blocker(_CHECK_SHARED_STATE, message, [rel], "Use monkeypatch.chdir(tmp_path) inside the test instead of chdir at module scope.")
         else:
-            report.advise("shared-state", f"{message} (verify this suite runs in its own process)", [rel], "Use monkeypatch.chdir or save and restore the directory in a fixture.")
+            report.advise(_CHECK_SHARED_STATE, f"{message} (verify this suite runs in its own process)", [rel], "Use monkeypatch.chdir or save and restore the directory in a fixture.")
     if module_sys_path:
-        report.advise("shared-state", f"{rel} edits sys.path at import time; the entry leaks across tests in the same worker", [rel], "Prefer importing the module through importlib in the test, or save and restore sys.path in a fixture.")
+        report.advise(_CHECK_SHARED_STATE, f"{rel} edits sys.path at import time; the entry leaks across tests in the same worker", [rel], "Prefer importing the module through importlib in the test, or save and restore sys.path in a fixture.")
 
     feature_flag_note = "FeatureFlagRegistry._overrides is process-global. Central per-test isolation is being added in PR #4362; rely on that fixture instead of adding a second per-file cleanup."
     if any(_is_feature_flag_override(node) for node in ast.walk(tree)):
-        report.defer("shared-state", f"{rel} writes FeatureFlagRegistry state without an in-file teardown", [rel], feature_flag_note)
+        report.defer(_CHECK_SHARED_STATE, f"{rel} writes FeatureFlagRegistry state without an in-file teardown", [rel], feature_flag_note)
 
     seen_function_findings: set[str] = set()
     for node in ast.walk(tree):
@@ -745,7 +769,7 @@ def _scan_function_shared_state(rel: str, node: ast.FunctionDef | ast.AsyncFunct
         if _is_env_write(child) and _unprotected_write(node, child, _is_env_write) and "env" not in seen:
             seen.add("env")
             report.advise(
-                "shared-state",
+                _CHECK_SHARED_STATE,
                 f"{rel} writes os.environ inside {node.name} without a try/finally restore",
                 [rel],
                 "Use monkeypatch.setenv/delenv so teardown is automatic, or restore the previous value in a finally block.",
@@ -753,7 +777,7 @@ def _scan_function_shared_state(rel: str, node: ast.FunctionDef | ast.AsyncFunct
         if _is_chdir_call(child) and _unprotected_write(node, child, _is_chdir_call) and "chdir" not in seen:
             seen.add("chdir")
             report.advise(
-                "shared-state",
+                _CHECK_SHARED_STATE,
                 f"{rel} calls os.chdir inside {node.name} without a try/finally restore",
                 [rel],
                 "Use monkeypatch.chdir(tmp_path) so the previous working directory is restored on teardown.",
@@ -867,7 +891,7 @@ def run_proof_checker(repo: Path, changed: list[str], pr_body: str, base: str) -
     if not script.is_file():
         return 2, "scripts/run_check_prove_the_fix.py is missing"
     try:
-        safe_body_path = _sanitize_input_file(pr_body, "--pr-body", repo)
+        safe_body_path = _sanitize_input_file(pr_body, _FLAG_PR_BODY, repo)
         safe_base = _sanitize_git_ref(base)
         safe_script = _sanitize_argv_path(script, "prove-the-fix script")
         safe_repo = _sanitize_argv_path(repo, "--repo-root")
@@ -889,7 +913,7 @@ def run_proof_checker(repo: Path, changed: list[str], pr_body: str, base: str) -
             [
                 sys.executable,
                 safe_script,
-                "--pr-body",
+                _FLAG_PR_BODY,
                 body_copy_path,
                 "--changed-files",
                 changed_path,
@@ -919,7 +943,7 @@ def check_metadata(report: Report, changed: list[str], pr_body: str | None) -> N
         return
     if pr_body:
         try:
-            safe_body = _sanitize_input_file(pr_body, "--pr-body", report.repo)
+            safe_body = _sanitize_input_file(pr_body, _FLAG_PR_BODY, report.repo)
         except ValueError as exc:
             report.blocker("metadata", f"invalid --pr-body input: {exc}", suggestion="Pass a PR body file under the repository or the system temp directory.")
             report.check("metadata", "blocker", "invalid input")
@@ -938,23 +962,84 @@ def check_metadata(report: Report, changed: list[str], pr_body: str | None) -> N
     report.check("metadata", "deferred", "PR title/label applied at creation")
 
 
+def _resolve_github_repository(repo: Path, explicit: str | None) -> str | None:
+    """Resolve an owner/name slug for the GitHub open-PR lookup."""
+    if explicit is not None:
+        matched = _GITHUB_SLUG_RE.fullmatch(explicit.strip())
+        return matched.group(0) if matched else None
+    matched = _GITHUB_SLUG_RE.fullmatch(os.environ.get("GITHUB_REPOSITORY", "").strip())
+    if matched:
+        return matched.group(0)
+    remote = _run_git(repo, "remote", "get-url", "origin")
+    if not remote:
+        return None
+    parsed = _GITHUB_REMOTE_RE.search(remote.strip())
+    if parsed is None:
+        return None
+    matched = _GITHUB_SLUG_RE.fullmatch(f"{parsed.group('owner')}/{parsed.group('name')}")
+    return matched.group(0) if matched else None
+
+
+def _current_branch(repo: Path) -> str:
+    branch = _run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    if not branch or branch == "HEAD":
+        return ""
+    return branch
+
+
+def check_pr_base_branch(repo: Path, pr_base: str, pr_head: str | None, pr_repository: str | None, report: Report) -> None:
+    """Reject a PR base branch that is neither main nor an open PR head."""
+    try:
+        base = _sanitize_git_ref(pr_base, "--pr-base")
+    except ValueError as exc:
+        report.blocker(CHECK_PR_BASE, str(exc), suggestion=_PR_BASE_SUGGESTION)
+        report.check(CHECK_PR_BASE, "blocker", "invalid PR base branch")
+        return
+    if base == DEFAULT_PR_BASE:
+        report.check(CHECK_PR_BASE, "pass", f"PR base branch '{base}' is allowed")
+        return
+    slug = _resolve_github_repository(repo, pr_repository)
+    if slug is None:
+        detail = f"invalid --pr-repository {pr_repository!r}" if pr_repository else "no GitHub repository could be resolved (pass --pr-repository OWNER/NAME, set GITHUB_REPOSITORY, or use a github.com origin remote)"
+        report.blocker(CHECK_PR_BASE, f"cannot verify non-main PR base branch {base!r}: {detail}", suggestion=_PR_BASE_SUGGESTION)
+        report.check(CHECK_PR_BASE, "blocker", "GitHub repository unresolved")
+        return
+    checker = _load_script(repo, PR_BASE_CHECKER, "pr_ready_pr_base_guard")
+    if checker is None:
+        report.blocker(CHECK_PR_BASE, f"cannot verify non-main PR base branch {base!r}: scripts/{PR_BASE_CHECKER} is missing", suggestion=_PR_BASE_SUGGESTION)
+        report.check(CHECK_PR_BASE, "blocker", "guard script missing")
+        return
+    head = pr_head if pr_head is not None else _current_branch(repo)
+    try:
+        verdict = checker.check_pr_base(base, repo=slug, head=head)
+    except checker.PrBaseGuardError as exc:
+        report.blocker(CHECK_PR_BASE, f"could not verify non-main PR base branch {base!r} against open pull requests: {exc}", suggestion=_PR_BASE_SUGGESTION)
+        report.check(CHECK_PR_BASE, "blocker", "base verification failed")
+        return
+    if verdict.allowed:
+        report.check(CHECK_PR_BASE, "pass", verdict.message)
+        return
+    report.blocker(CHECK_PR_BASE, verdict.message, suggestion=_PR_BASE_SUGGESTION)
+    report.check(CHECK_PR_BASE, "blocker", verdict.message)
+
+
 def check_generated_schema(report: Report, changed: list[str]) -> None:
     api_changed = [path for path in changed if path.startswith(API_SRC_PREFIX) and path.endswith(".py")]
     if not api_changed:
-        report.check("generated-schema", "pass", "no backend API source changed")
+        report.check(_CHECK_GENERATED_SCHEMA, "pass", "no backend API source changed")
         return
     if SCHEMA_TS in changed:
-        report.defer("generated-schema", "schema.ts changed with the API; CI owns the authoritative freshness check")
-        report.check("generated-schema", "pass", "schema.ts changed with the API")
+        report.defer(_CHECK_GENERATED_SCHEMA, "schema.ts changed with the API; CI owns the authoritative freshness check")
+        report.check(_CHECK_GENERATED_SCHEMA, "pass", "schema.ts changed with the API")
         return
     report.advise(
-        "generated-schema",
+        _CHECK_GENERATED_SCHEMA,
         "backend API source changed without frontend/src/lib/api/schema.ts; the schema-freshness job may fail",
         api_changed,
         "If the OpenAPI surface changed, regenerate schema.ts with pnpm dlx openapi-typescript@7.13.0 (never the worktree-broken wrapper).",
     )
-    report.defer("generated-schema", "schema freshness needs the generated diff; CI owns the authoritative check")
-    report.check("generated-schema", "advice", "verify generated schema")
+    report.defer(_CHECK_GENERATED_SCHEMA, "schema freshness needs the generated diff; CI owns the authoritative check")
+    report.check(_CHECK_GENERATED_SCHEMA, "advice", "verify generated schema")
 
 
 class _LocaleParser:
@@ -1421,25 +1506,25 @@ def _classify_changed_migrations(repo: Path, migrating: list[str], changed_infos
     candidates = [rel for rel in migrating if rel in changed_infos and changed_infos[rel].get("has_upgrade")]
     if not candidates:
         reason = "no changed migration defines upgrade() to classify"
-        report.defer("migration-gate", reason, migrating, reason=reason)
-        report.check("migration-gate", "deferred", reason, reason=reason)
+        report.defer(_CHECK_MIGRATION_GATE, reason, migrating, reason=reason)
+        report.check(_CHECK_MIGRATION_GATE, "deferred", reason, reason=reason)
         return
     if not _migration_gate_dependencies_available():
         reason = "backend dependencies (alembic/sqlalchemy) are unavailable in this interpreter"
         report.defer(
-            "migration-gate",
+            _CHECK_MIGRATION_GATE,
             f"changed migration expand-only classification deferred: {reason}",
             candidates,
             "Run pr_ready under the backend environment (uv run --project backend) or let CI run scripts/migration_gate.py.",
             reason=reason,
         )
-        report.check("migration-gate", "deferred", "classifier dependencies unavailable", reason=reason)
+        report.check(_CHECK_MIGRATION_GATE, "deferred", "classifier dependencies unavailable", reason=reason)
         return
     classifier = _load_migration_gate(repo)
     if classifier is None:
         reason = "scripts/migration_gate.py could not be loaded"
-        report.defer("migration-gate", f"migration-gate classification deferred: {reason}", candidates, reason=reason)
-        report.check("migration-gate", "deferred", reason, reason=reason)
+        report.defer(_CHECK_MIGRATION_GATE, f"migration-gate classification deferred: {reason}", candidates, reason=reason)
+        report.check(_CHECK_MIGRATION_GATE, "deferred", reason, reason=reason)
         return
     violations: list[tuple[str, str]] = []
     deferred: list[tuple[str, str]] = []
@@ -1453,11 +1538,11 @@ def _classify_changed_migrations(repo: Path, migrating: list[str], changed_infos
             continue
         violations.extend((rel, violation.render().strip()) for violation in file_violations)
     for rel, reason in deferred:
-        report.defer("migration-gate", reason, [rel], reason=reason)
+        report.defer(_CHECK_MIGRATION_GATE, reason, [rel], reason=reason)
     if violations:
         for rel, rendered in violations:
             report.blocker(
-                "migration-gate",
+                _CHECK_MIGRATION_GATE,
                 f"{rel}: {rendered}",
                 [rel],
                 "Keep changed migrations expand-only (additive only); contraction belongs behind a declared upgrade stop. Run scripts/migration_gate.py for the full verdict.",
@@ -1465,12 +1550,12 @@ def _classify_changed_migrations(repo: Path, migrating: list[str], changed_infos
         detail = f"{len(violations)} expand-only violation(s)"
         if deferred:
             detail += f"; {len(deferred)} migration(s) deferred"
-        report.check("migration-gate", "blocker", detail)
+        report.check(_CHECK_MIGRATION_GATE, "blocker", detail)
         return
     if deferred:
-        report.check("migration-gate", "deferred", f"{len(deferred)} changed migration(s) deferred", reason=deferred[0][1])
+        report.check(_CHECK_MIGRATION_GATE, "deferred", f"{len(deferred)} changed migration(s) deferred", reason=deferred[0][1])
         return
-    report.check("migration-gate", "pass", f"{len(candidates)} changed migration(s) are expand-only")
+    report.check(_CHECK_MIGRATION_GATE, "pass", f"{len(candidates)} changed migration(s) are expand-only")
 
 
 def check_migration(repo: Path, changed: list[str], report: Report) -> None:
@@ -1485,7 +1570,7 @@ def check_migration(repo: Path, changed: list[str], report: Report) -> None:
     migrating = [path for path in changed if path.startswith(MIGRATIONS_PREFIX) and path.endswith(".py")]
     if not migrating:
         report.check("migration", "pass", "no migration changed")
-        report.check("migration-gate", "pass", "no migration changed")
+        report.check(_CHECK_MIGRATION_GATE, "pass", "no migration changed")
         return
     checker = _load_script(repo, "run_check_migration_heads.py", "pr_ready_migration_heads")
     existing = _load_existing_migrations(repo)
@@ -1580,7 +1665,7 @@ def _default_working_directory(defaults: object) -> str | None:
     run = defaults.get("run")
     if not isinstance(run, dict):
         return ""
-    value = run.get("working-directory")
+    value = run.get(_WORKFLOW_WORKING_DIRECTORY)
     if not isinstance(value, str) or not value.strip():
         return ""
     normalized = value.strip().replace("\\", "/")
@@ -1590,9 +1675,9 @@ def _default_working_directory(defaults: object) -> str | None:
 
 
 def _step_working_directory(step: dict[str, Any], job_cwd: str | None) -> str | None:
-    value = step.get("working-directory")
+    value = step.get(_WORKFLOW_WORKING_DIRECTORY)
     if isinstance(value, str) and value.strip():
-        return _default_working_directory({"run": {"working-directory": value}})
+        return _default_working_directory({"run": {_WORKFLOW_WORKING_DIRECTORY: value}})
     return job_cwd
 
 
@@ -1820,29 +1905,29 @@ def check_ratchet_baselines(repo: Path, base: str, report: Report) -> None:
     try:
         safe_base = _sanitize_git_ref(base)
     except ValueError as exc:
-        report.defer("ratchet-baselines", f"ratchet guard not run: {exc}", reason=str(exc))
-        report.check("ratchet-baselines", "deferred", str(exc), reason=str(exc))
+        report.defer(_CHECK_RATCHET_BASELINES, f"ratchet guard not run: {exc}", reason=str(exc))
+        report.check(_CHECK_RATCHET_BASELINES, "deferred", str(exc), reason=str(exc))
         return
-    status, detail = _run_repo_script(repo, "scripts/run_check_ratchet_baseline.py", ["--base", safe_base], timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
+    status, detail = _run_repo_script(repo, "scripts/run_check_ratchet_baseline.py", [_FLAG_BASE, safe_base], timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
     if status == "pass":
-        report.check("ratchet-baselines", "pass", f"no ratchet loosened against {safe_base}")
+        report.check(_CHECK_RATCHET_BASELINES, "pass", f"no ratchet loosened against {safe_base}")
         return
     if status == "deferred":
         report.defer(
-            "ratchet-baselines",
+            _CHECK_RATCHET_BASELINES,
             f"ratchet baseline guard not run locally: {detail}",
             reason=detail,
             suggestion="Run python scripts/run_check_ratchet_baseline.py --base <base> under the backend environment or let CI's workflow-contract job run it.",
         )
-        report.check("ratchet-baselines", "deferred", detail, reason=detail)
+        report.check(_CHECK_RATCHET_BASELINES, "deferred", detail, reason=detail)
         return
     excerpt = _ratchet_failure_excerpt(detail)
     report.blocker(
-        "ratchet-baselines",
+        _CHECK_RATCHET_BASELINES,
         f"the real ratchet guard reports a loosening against {safe_base}: {excerpt}",
         suggestion="A shrink-only ratchet may only tighten. Fix the drift or get a human decision; run python scripts/run_check_ratchet_baseline.py --base <base> for details.",
     )
-    report.check("ratchet-baselines", "blocker", f"ratchet loosened against {safe_base}")
+    report.check(_CHECK_RATCHET_BASELINES, "blocker", f"ratchet loosened against {safe_base}")
 
 
 def _ratchet_failure_excerpt(output: str) -> str:
@@ -1988,8 +2073,8 @@ def _scanner_changed_test_files(repo: Path, base: str) -> set[str]:
     """Mirror the A/C/M/R test-file collection the scanner performs."""
     files: set[str] = set()
     for diff_args in (
-        ("diff", "--name-only", "--diff-filter=ACMR", f"{base}...HEAD"),
-        ("diff", "--name-only", "--diff-filter=ACMR", "HEAD"),
+        ("diff", _FLAG_NAME_ONLY, "--diff-filter=ACMR", f"{base}...HEAD"),
+        ("diff", _FLAG_NAME_ONLY, "--diff-filter=ACMR", "HEAD"),
     ):
         output = _run_git(repo, *diff_args)
         if output:
@@ -2008,16 +2093,16 @@ def _defer_untracked_test_files(report: Report, untracked: list[str], *, only_ch
     if only_changes:
         reason = "changed test files are untracked or not visible to the git diff the scanner reads"
         report.defer(
-            "test-style",
+            _CHECK_TEST_STYLE,
             f"changed test-style scanner deferred: {reason}",
             untracked,
             "Commit or stage the test files, or run python scripts/run_test_suite_quality.py --changed-files <base> after staging.",
             reason=reason,
         )
-        report.check("test-style", "deferred", reason, reason=reason)
+        report.check(_CHECK_TEST_STYLE, "deferred", reason, reason=reason)
         return
     reason = "untracked test files are outside the git diff the scanner reads"
-    report.defer("test-style", f"some changed test files were not scanned: {reason}", untracked, "Commit or stage them before relying on the scanner.", reason=reason)
+    report.defer(_CHECK_TEST_STYLE, f"some changed test files were not scanned: {reason}", untracked, "Commit or stage them before relying on the scanner.", reason=reason)
 
 
 def _load_test_style_scanner(repo: Path, scannable: list[str]) -> tuple[ModuleType | None, str | None]:
@@ -2063,11 +2148,11 @@ def _run_test_style_lenses(scanner: ModuleType, scannable: list[str], report: Re
         except Exception as exc:  # tool failure must defer, never fail silently
             lens_errors.append((name, f"{type(exc).__name__}: {exc}"))
     for name, reason in lens_errors:
-        report.defer("test-style", f"AST lens {name} could not run: {reason}", scannable, reason=reason)
+        report.defer(_CHECK_TEST_STYLE, f"AST lens {name} could not run: {reason}", scannable, reason=reason)
     if violations:
         for name, message in violations:
             report.blocker(
-                "test-style",
+                _CHECK_TEST_STYLE,
                 f"{name}: {message[:4000]}",
                 scannable,
                 "Fix the reported test-style violations in place (never suppress or delete tests); run the changed-test scanner via pytest in CI.",
@@ -2075,13 +2160,13 @@ def _run_test_style_lenses(scanner: ModuleType, scannable: list[str], report: Re
         detail = f"{len(violations)} AST lens(es) reported violations"
         if lens_errors:
             detail += f"; {len(lens_errors)} lens error(s)"
-        report.check("test-style", "blocker", detail)
+        report.check(_CHECK_TEST_STYLE, "blocker", detail)
         return
     if lens_errors:
         reason = "; ".join(f"{name}: {message}" for name, message in lens_errors)
-        report.check("test-style", "deferred", reason, reason=reason)
+        report.check(_CHECK_TEST_STYLE, "deferred", reason, reason=reason)
         return
-    report.check("test-style", "pass", f"{len(scannable)} changed test file(s) scanned by {len(_TEST_STYLE_LENS_NAMES)} AST lens(es)")
+    report.check(_CHECK_TEST_STYLE, "pass", f"{len(scannable)} changed test file(s) scanned by {len(_TEST_STYLE_LENS_NAMES)} AST lens(es)")
 
 
 def check_test_style(repo: Path, changed: list[str], base: str, report: Report) -> None:
@@ -2094,33 +2179,33 @@ def check_test_style(repo: Path, changed: list[str], base: str, report: Report) 
     """
     test_files = [path for path in changed if path.startswith(BACKEND_TESTS_PREFIX) and path.endswith(".py")]
     if not test_files:
-        report.check("test-style", "skipped", "no changed backend test files", reason="no changed backend test files")
+        report.check(_CHECK_TEST_STYLE, "skipped", "no changed backend test files", reason="no changed backend test files")
         return
     try:
         safe_base = _sanitize_git_ref(base)
     except ValueError as exc:
-        report.defer("test-style", f"changed test-style scanner deferred: {exc}", test_files, reason=str(exc))
-        report.check("test-style", "deferred", str(exc), reason=str(exc))
+        report.defer(_CHECK_TEST_STYLE, f"changed test-style scanner deferred: {exc}", test_files, reason=str(exc))
+        report.check(_CHECK_TEST_STYLE, "deferred", str(exc), reason=str(exc))
         return
     existing_tracked, untracked = _classify_test_style_targets(repo, test_files)
     if not existing_tracked:
         if untracked:
             _defer_untracked_test_files(report, untracked, only_changes=True)
             return
-        report.check("test-style", "pass", "0 changed test file(s) scanned")
+        report.check(_CHECK_TEST_STYLE, "pass", "0 changed test file(s) scanned")
         return
     acmr = _scanner_changed_test_files(repo, safe_base)
     scannable = [path for path in existing_tracked if path in acmr]
     if untracked:
         _defer_untracked_test_files(report, untracked, only_changes=False)
     if not scannable:
-        report.check("test-style", "pass", "0 changed test file(s) scanned")
+        report.check(_CHECK_TEST_STYLE, "pass", "0 changed test file(s) scanned")
         return
     scanner, load_error = _load_test_style_scanner(repo, scannable)
     if scanner is None:
         reason = load_error or "test-style scanner could not be loaded"
-        report.defer("test-style", f"changed test-style scanner deferred: {reason}", scannable, reason=reason)
-        report.check("test-style", "deferred", reason, reason=reason)
+        report.defer(_CHECK_TEST_STYLE, f"changed test-style scanner deferred: {reason}", scannable, reason=reason)
+        report.check(_CHECK_TEST_STYLE, "deferred", reason, reason=reason)
         return
     _run_test_style_lenses(scanner, scannable, report)
 
@@ -2137,11 +2222,11 @@ def record_static_deferrals(report: Report) -> None:
             reason=coverage_reason,
             suggestion="CI runs the changed-lines coverage gate; run scripts/check_changed_coverage.py manually if needed.",
         )
-    if "slow-suites" not in names:
+    if _CHECK_SLOW_SUITES not in names:
         slow_reason = "slow or environment-dependent suites are intentionally not run locally by static preflight"
-        report.check("slow-suites", "deferred", "unit, integration, BDD, E2E, mutation and Docker suites deferred to CI", reason=slow_reason)
+        report.check(_CHECK_SLOW_SUITES, "deferred", "unit, integration, BDD, E2E, mutation and Docker suites deferred to CI", reason=slow_reason)
         report.defer(
-            "slow-suites",
+            _CHECK_SLOW_SUITES,
             "backend unit/integration/BDD, frontend Vitest/Playwright, mutation and Docker suites are intentionally not run locally",
             reason=slow_reason,
             suggestion="CI runs the merge-train suites; --verify only runs bounded selected backend files when explicitly requested.",
@@ -2193,7 +2278,7 @@ def load_history(path: str, repo: Path) -> list[dict[str, Any]]:
     Raises ``ValueError`` on malformed input.  Every path is confined to a test
     root and checked for traversal before it is accepted; nothing is executed.
     """
-    safe_path = _sanitize_input_file(path, "--history", repo)
+    safe_path = _sanitize_input_file(path, _FLAG_HISTORY, repo)
     try:
         raw = safe_path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -2450,7 +2535,7 @@ def _run_verify_file(repo: Path, rel: str, per_test_timeout: int, wall_timeout: 
         return 2, f"invalid verify test path: {rel!r} must be a backend/tests/*.py repo-relative path"
     try:
         safe_test_arg = matched.group(1)
-        safe_timeout = _positive_int_token(per_test_timeout, "--per-file-timeout")
+        safe_timeout = _positive_int_token(per_test_timeout, _FLAG_PER_FILE_TIMEOUT)
     except ValueError as exc:
         return 2, str(exc)
     if not isinstance(wall_timeout, int) or isinstance(wall_timeout, bool) or wall_timeout <= 0:
@@ -2525,7 +2610,21 @@ def _apply_history(report: Report, history_path: str | None, repo: Path, changed
     report.check("history", "pass", f"{len(report.history_recommendations)} recommendation(s)")
 
 
-def build_report(repo: Path, base: str, pr_body: str | None, history_path: str | None, verify_requested: bool, allow_dirty: bool, max_files: int, time_budget: float, per_file_timeout: int) -> tuple[Report, int | None]:
+def build_report(
+    repo: Path,
+    base: str,
+    pr_body: str | None,
+    history_path: str | None,
+    verify_requested: bool,
+    allow_dirty: bool,
+    max_files: int,
+    time_budget: float,
+    per_file_timeout: int,
+    *,
+    pr_base: str = DEFAULT_PR_BASE,
+    pr_head: str | None = None,
+    pr_repository: str | None = None,
+) -> tuple[Report, int | None]:
     """Build the report; a non-None exit code means the run must stop."""
     report = Report(base, repo)
     safe_base = _validated_base(report, base)
@@ -2546,6 +2645,7 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
     report.dirty = scope.dirty
     report.check("scope", "pass", f"{len(scope.changed)} changed file(s); merge-base {scope.merge_base[:12]}")
     record_static_deferrals(report)
+    check_pr_base_branch(repo, pr_base, pr_head, pr_repository, report)
     if scope.dirty and not allow_dirty:
         report.blocker("scope", "the worktree is dirty; uncommitted work would be left out of the PR", suggestion="Commit or stash the work, or pass --allow-dirty to analyse it deliberately.")
     elif scope.dirty:
@@ -2565,7 +2665,7 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
     verify_extra_deferred: list[dict[str, Any]] = []
     if backend_product and not selected_backend:
         report.defer(
-            "affected-tests",
+            _CHECK_AFFECTED_TESTS,
             "no backend test file maps to the changed backend source; verify manually, run --history for advisory candidates, or let CI run the suite",
             backend_product,
             "Add or update a backend test for the changed source, or rely on CI's affected-test gate.",
@@ -2573,7 +2673,7 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
         verify_extra_deferred.extend({"file": path, "reason": "no mapped backend test; backend tests are deferred to CI"} for path in backend_product)
     if frontend_product and not selected_frontend:
         report.defer(
-            "affected-tests",
+            _CHECK_AFFECTED_TESTS,
             "no frontend test file maps to the changed frontend source; frontend tests are deferred to CI (run pnpm --dir frontend exec vitest run)",
             frontend_product,
             "Add or update a Vitest spec for the changed frontend file, or let CI run the frontend unit suite.",
@@ -2693,16 +2793,19 @@ class _Parser(argparse.ArgumentParser):
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = _Parser(description="Static PR-readiness report; --verify adds a bounded serial test run.")
-    parser.add_argument("--base", default=DEFAULT_BASE, help="Diff base ref (default: origin/main).")
+    parser.add_argument(_FLAG_BASE, default=DEFAULT_BASE, help="Diff base ref (default: origin/main).")
     parser.add_argument("--repo", default=None, help="Repository root (default: this script's repository).")
     parser.add_argument("--json", action="store_true", help="Emit the report as JSON.")
-    parser.add_argument("--pr-body", default=None, help="PR body file; invokes the real prove-the-fix checker.")
-    parser.add_argument("--history", default=None, help="Optional test-association JSON for advisory recommendations.")
+    parser.add_argument(_FLAG_PR_BODY, default=None, help="PR body file; invokes the real prove-the-fix checker.")
+    parser.add_argument(_FLAG_HISTORY, default=None, help="Optional test-association JSON for advisory recommendations.")
     parser.add_argument("--verify", action="store_true", help="Run the selected whole test files serially (bounded).")
     parser.add_argument("--max-files", type=lambda value: _positive_int(value, "--max-files"), default=DEFAULT_MAX_FILES)
     parser.add_argument("--time-budget-seconds", type=lambda value: _positive_int(value, "--time-budget-seconds"), default=DEFAULT_TIME_BUDGET_SECONDS)
-    parser.add_argument("--per-file-timeout", type=lambda value: _positive_int(value, "--per-file-timeout"), default=DEFAULT_PER_FILE_TIMEOUT)
+    parser.add_argument(_FLAG_PER_FILE_TIMEOUT, type=lambda value: _positive_int(value, _FLAG_PER_FILE_TIMEOUT), default=DEFAULT_PER_FILE_TIMEOUT)
     parser.add_argument("--allow-dirty", action="store_true", help="Downgrade the dirty-worktree blocker to advice.")
+    parser.add_argument("--pr-base", default=DEFAULT_PR_BASE, help="Target branch of the PR being opened or updated (default: main). A non-main base must be the head branch of an open PR; a synthetic integration branch is rejected.")
+    parser.add_argument("--pr-head", default=None, help="Head branch of the PR being opened (default: the current git branch).")
+    parser.add_argument("--pr-repository", default=None, help="GitHub owner/name for the open-PR base lookup (default: $GITHUB_REPOSITORY or the origin remote).")
     return parser.parse_args(argv)
 
 
@@ -2710,14 +2813,14 @@ def _cli_input_error(args: argparse.Namespace, repo: Path) -> str | None:
     """Validate CLI-supplied file paths; return a clear error message or None."""
     if args.pr_body is not None:
         try:
-            safe_pr_body = _sanitize_input_file(args.pr_body, "--pr-body", repo)
+            safe_pr_body = _sanitize_input_file(args.pr_body, _FLAG_PR_BODY, repo)
         except ValueError as exc:
             return str(exc)
         if not safe_pr_body.is_file():
-            return f"--pr-body file does not exist: {args.pr_body}"
+            return f"{_FLAG_PR_BODY} file does not exist: {args.pr_body}"
     if args.history is not None:
         try:
-            _sanitize_input_file(args.history, "--history", repo)
+            _sanitize_input_file(args.history, _FLAG_HISTORY, repo)
         except ValueError as exc:
             return str(exc)
     return None
@@ -2748,6 +2851,9 @@ def main(argv: list[str] | None = None) -> int:
         args.max_files,
         float(args.time_budget_seconds),
         args.per_file_timeout,
+        pr_base=args.pr_base,
+        pr_head=args.pr_head,
+        pr_repository=args.pr_repository,
     )
     status = _status(report)
     if args.json:

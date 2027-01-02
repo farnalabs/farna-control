@@ -1434,6 +1434,24 @@ async def _persist_suite_run_execution_failure(factory: Any, suite_run_id: uuid.
 # ---------------------------------------------------------------------------
 
 
+async def execute_directory_check(_ctx: dict[str, Any], *, run_id: str, org_id: str) -> dict[str, Any]:
+    """SAQ job — one report-only directory membership check."""
+    from farna.core.directory_check.runner import execute_check
+
+    status = await execute_check(_make_session_factory(), uuid.UUID(run_id), uuid.UUID(org_id), fernet_key=get_settings().fernet_key)
+    return {"status": status}
+
+
+async def directory_check_cleanup(_ctx: dict[str, Any]) -> dict[str, Any]:
+    """System cron — fail lost directory checks and purge runs past retention."""
+    from farna.db.crud import directory_check as crud
+
+    async with _cleanup_session_factory()() as session, session.begin():
+        await crud.fail_stale_runs(session)
+        await crud.purge_expired_runs(session)
+    return {"status": "ok"}
+
+
 async def demo_daily_refresh(_ctx: dict[str, Any]) -> dict[str, Any]:
     """System cron — refresh the configured demo org's rolling sample window.
 
@@ -1502,6 +1520,42 @@ async def legacy_agent_return_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
         stats,
         LEGACY_AGENT_RETURN_SWEEP_STATS_TTL_SECONDS,
     )
+    return stats
+
+
+async def autonomy_shadow_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
+    """System cron — periodic evaluation of earned-autonomy signals (ADR 062 S2/S3).
+
+    Computes the four autonomy-gating signals per pipeline (each gated on the
+    default-off ``autonomy_gating`` flag inside the evaluator). With the flag on
+    a tripped demotion rule ENFORCES a one-step demotion (idempotent for
+    incidents already covered by the latest automatic demotion,
+    ``pipeline.autonomy_demoted`` audit event, owner notification); promotion
+    remains a shadow proposal. With the flag off
+    nothing is evaluated. Runs the cross-org sweep on the system session
+    factory; one pipeline's failure never aborts the tick. ``unique=True`` on
+    the cron keeps multi-replica HA from double-sweeping a slot.
+    """
+    from farna.core.run_context.autonomy_signals import sweep_autonomy_shadow_evaluations
+
+    stats = await sweep_autonomy_shadow_evaluations(_make_system_session_factory())
+    _log.info("saq.autonomy_shadow_sweep", extra=stats)
+    return stats
+
+
+async def guardrail_evasion_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
+    """System cron — hourly adversarial-evasion measurement for guardrails.
+
+    Measures every active pipeline's configured guardrails against the
+    deterministic adversarial envelope and versioned corpus, persisting one
+    org/pipeline-scoped measurement row per pipeline with value-free details.
+    One pipeline's failure never aborts the tick; ``unique=True`` on the cron
+    keeps multi-replica HA from double-sweeping a slot.
+    """
+    from farna.core.guardrails.evasion import sweep_guardrail_evasion_measurements
+
+    stats = await sweep_guardrail_evasion_measurements(_make_system_session_factory())
+    _log.info("saq.guardrail_evasion_sweep", extra=stats)
     return stats
 
 
@@ -2649,8 +2703,7 @@ async def _before_process_hook(ctx: dict[str, Any]) -> None:  # NOSONAR S7503 - 
     System crons carry none; they bind ``None`` EXPLICITLY rather than leaving
     whatever was there, so a job can never inherit a previous job's
     organisation. Residual (no org to bind): those system-cron ERROR records
-    are stdout-only — persisting them would need a system/unknown organisation
-    (schema decision, reported under FAR-1417).
+    are retained with absent attribution, never guessed to a tenant organisation.
     """
     job = ctx.get("job")
     kwargs = getattr(job, "kwargs", None) or {}
@@ -3158,6 +3211,7 @@ def _runs_functions() -> list[tuple[str, Any]]:
         ("farna.core.saq_worker.execute_run", execute_run),
         ("farna.core.saq_worker.resume_run", resume_run),
         ("farna.core.saq_worker.execute_suite_run", execute_suite_run),
+        ("farna.core.saq_worker.execute_directory_check", execute_directory_check),
         ("farna.core.saq_worker.fire_cron_trigger", fire_cron_trigger),
         ("farna.core.saq_worker.fire_polling_trigger", fire_polling_trigger),
         ("farna.core.saq_worker.fire_report_trigger", fire_report_trigger),
@@ -3202,6 +3256,9 @@ def _system_functions() -> list[Any]:
         memory_monitor_cron,
         run_kill_switch_drill,
         legacy_agent_return_sweep,
+        autonomy_shadow_sweep,
+        guardrail_evasion_sweep,
+        directory_check_cleanup,
     ]
 
 
@@ -3593,6 +3650,42 @@ def _system_cron_jobs() -> list[CronJob[Any]]:
         CronJob(
             legacy_agent_return_sweep,
             cron=_CRON_DAILY_0230,
+            unique=True,
+            timeout=300,
+            heartbeat=30,
+            retries=1,
+            ttl=900,
+        ),
+        # autonomy_shadow_sweep: hourly (ADR 062 S2/S3) — per-pipeline
+        # evaluation of the four autonomy-gating signals (rolling-window
+        # evidence; enforced automatic demotion behind the default-off
+        # autonomy_gating flag, idempotent for incidents already covered by a
+        # prior demotion; promotion stays shadow-only). One pipeline's failure
+        # never aborts the tick,
+        # and the evaluator is gated on the default-off autonomy_gating flag
+        # per org. unique=True so overlapping multi-machine ticks cannot
+        # double-apply a demotion for the same slot.
+        CronJob(
+            autonomy_shadow_sweep,
+            cron=_CRON_HOURLY,
+            unique=True,
+            timeout=300,
+            heartbeat=30,
+            retries=1,
+            ttl=900,
+        ),
+        CronJob(
+            guardrail_evasion_sweep,
+            cron=_CRON_HOURLY,
+            unique=True,
+            timeout=300,
+            heartbeat=30,
+            retries=1,
+            ttl=900,
+        ),
+        CronJob(
+            directory_check_cleanup,
+            cron=_CRON_HOURLY,
             unique=True,
             timeout=300,
             heartbeat=30,

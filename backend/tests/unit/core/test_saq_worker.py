@@ -29,6 +29,43 @@ def test_system_registration_includes_demo_daily_refresh() -> None:
     assert any(job.function is sw.demo_daily_refresh for job in sw._system_cron_jobs())
 
 
+def test_system_registration_includes_autonomy_shadow_sweep() -> None:
+    assert sw.autonomy_shadow_sweep in sw._system_functions()
+    jobs = {job.function.__name__: job for job in sw._system_cron_jobs()}
+    job = jobs["autonomy_shadow_sweep"]
+    assert job.cron == "0 * * * *"
+    assert job.timeout == 300
+    assert job.heartbeat == 30
+    assert job.retries == 1
+    assert job.ttl == 900
+    assert job.unique is True
+
+
+def test_system_registration_includes_guardrail_evasion_sweep() -> None:
+    assert sw.guardrail_evasion_sweep in sw._system_functions()
+    jobs = {job.function.__name__: job for job in sw._system_cron_jobs()}
+    job = jobs["guardrail_evasion_sweep"]
+    assert job.cron == "0 * * * *"
+    assert job.timeout == 300
+    assert job.heartbeat == 30
+    assert job.retries == 1
+    assert job.ttl == 900
+    assert job.unique is True
+
+
+@pytest.mark.asyncio
+async def test_guardrail_evasion_sweep_delegates_on_system_session_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    factory = object()
+    monkeypatch.setattr(sw, "_make_system_session_factory", lambda: factory)
+    sweep = AsyncMock(return_value={"pipelines": 2, "measured": 2, "insufficient": 0, "skipped": 0, "errors": 0})
+    monkeypatch.setattr("farna.core.guardrails.evasion.sweep_guardrail_evasion_measurements", sweep)
+
+    result = await sw.guardrail_evasion_sweep({})
+
+    assert result["measured"] == 2
+    sweep.assert_awaited_once_with(factory)
+
+
 def _settings(system_url: str = "") -> SimpleNamespace:
     return SimpleNamespace(
         system_database_url=system_url,

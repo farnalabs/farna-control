@@ -23,12 +23,12 @@ checks that the matrix, its cited tests and this companion agree.
 
 
 - `bulk` (`rfc7644-bulk`): No /Bulk endpoint; bulk.supported is false.
-- `sorting` (`rfc7644-sorting`): No sortBy or sortOrder support; sort.supported is false.
-- `etag` (`rfc7644-etag`): No ETag, meta.version or conditional request handling; etag.supported is false.
+- `sorting` (`rfc7644-sorting`): No sortBy or sortOrder support; sort.supported is false and supplied sorting parameters are rejected 400 invalidValue.
+- `etag` (`rfc7644-etag`): No ETag or meta.version; etag.supported is false and If-Match/If-None-Match are rejected 412.
 - `me` (`rfc7644-me`): No /Me authenticated-subject alias.
 - `search` (`rfc7644-search`): POST /.search returns 501 Not Implemented; search is not implemented and GET filters remain.
 - `password-change` (`rfc7644-change-password`): changePassword.supported is false and SCIM never writes a local password.
-- `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): One shared boot-configured bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+- `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): The static bearer (durable, hot-reloadable) and OAuth client credentials target one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
 ## Known gaps
 
@@ -107,8 +107,11 @@ None. All previously documented known gaps are closed.
   - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_meta_block_is_accurate_and_carries_no_version`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_advances_last_modified_and_matches_follow_up_get`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_group_member_add_patch_advances_meta_last_modified`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_group_member_remove_patch_advances_meta_last_modified`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_group_member_replace_patch_advances_meta_last_modified`
   - `backend/tests/unit/scim/test_scim_discovery.py::TestSchemasList::test_each_schema_document_is_an_rfc_7643_schema_resource`
-- **Note:** meta carries resourceType, created, lastModified and location; meta.version is omitted because ETags are not supported.
+- **Note:** meta carries resourceType, created, lastModified and location; meta.version is omitted because ETags are not supported. A group's lastModified advances when its members are added, removed or replaced through PATCH (FAR-3658).
 
 ## RFC 7644
 
@@ -134,7 +137,18 @@ None. All previously documented known gaps are closed.
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestAuthenticationErrors::test_missing_token_is_a_scim_error_with_challenge`
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestPlanGate::test_plan_gate_is_a_scim_error_not_a_problem_body`
   - `backend/tests/unit/api/test_rate_limiter_scim.py::TestScimPathAndBuckets::test_ceiling_exhaustion_returns_scim_429_with_retry_after`
-- **Note:** One shared boot-configured bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced.
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_rotation_persists_encrypted_and_survives_restart_and_a_second_store`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_hydrated_override_drives_scim_auth_after_restart`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_decrypt_falls_back_to_fernet_key_old_during_rotation_window`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_durable_override_survives_fernet_key_rotation`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_durable_refresh_uses_the_persisted_rotation_in_a_fresh_process`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_refresh_is_ttl_cached_and_adopts_a_rotation_after_the_window`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_unauthenticated_scim_requests_never_trigger_the_override_store`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_locked_out_scim_traffic_does_not_open_a_session_per_request`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_refresh_failure_fails_closed_503_for_a_bearer_scim_api_request`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_refresh_failure_still_enforces_the_failed_auth_lockout`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_refresh_failure_still_enforces_the_request_ceiling`
+- **Note:** One shared durable, hot-reloadable bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced. The durable override refreshes through a bounded 5-second single-flight cache, is re-encrypted by Fernet key rotation, and fails closed 503 only after lockout/ceiling are enforced.
 
 ### rfc7644-filtering (implemented)
 
@@ -162,7 +176,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §3.4.2.3
 - **Requirement:** Sorting query parameters (sortBy, sortOrder).
 - **Proving tests:** none (capability is not supported)
-- **Note:** sort.supported is false; sortBy and sortOrder are not implemented.
+- **Note:** sort.supported is false and discovery says so; sortBy and sortOrder are not implemented, and a request that supplies either is refused 400 invalidValue rather than silently returning an unsorted list.
 
 ### rfc7644-pagination (implemented)
 
@@ -170,12 +184,17 @@ None. All previously documented known gaps are closed.
 - **Requirement:** startIndex/count pagination and truthful ListResponse totals.
 - **Proving tests:**
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestListUsers::test_list_users_returns_scim_list_response`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_count_above_max_is_clamped_to_max_results`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_non_positive_count_returns_no_resources_and_the_total`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_start_index_zero_is_treated_as_one`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_groups_count_above_max_is_clamped_to_max_results`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_groups_count_zero_is_accepted`
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_second_page_returns_empty`
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful`
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count`
-- **Note:** count is bounded 1..100, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed.
+- **Note:** count is clamped to 0..100 (negative and zero return an empty page with the truthful totalResults), startIndex below 1 is normalized to 1, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed.
 
 ### rfc7644-attribute-projection (implemented)
 
@@ -321,7 +340,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §3.14
 - **Requirement:** Resource versioning with ETag and conditional requests.
 - **Proving tests:** none (capability is not supported)
-- **Note:** No ETag, If-Match or If-None-Match handling; etag.supported is false and meta.version is omitted.
+- **Note:** No ETag support and etag.supported is false; meta.version is omitted, and If-Match or If-None-Match on a User or Group resource request is refused 412 rather than silently ignored.
 
 ### rfc7644-errors (implemented)
 
@@ -375,7 +394,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §6
 - **Requirement:** Per-tenant token isolation for multi-tenant deployments.
 - **Proving tests:** none (capability is not supported)
-- **Note:** Authentication is one shared boot-configured bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+- **Note:** Authentication (durable, hot-reloadable static bearer or OAuth client credentials) serves one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
 ## Deployment
 
@@ -388,7 +407,7 @@ None. All previously documented known gaps are closed.
   - `backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_registry_covers_every_real_front_door`
   - `backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_present_when_enabled`
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestSurfaceLevelErrors::test_unknown_scim_path_is_a_scim_404`
-- **Note:** Every shipped nginx and Caddy front door routes the bare /scim path and the /scim/ subtree to the backend with a dedicated rate-limit zone and body cap. The compose-backed front-door e2e (FAR-3237) is not present on this stacked branch; this row cites the parity gate and router tests that are present.
+- **Note:** Every shipped nginx and Caddy front door routes the bare /scim path and the /scim/ subtree to the backend with a dedicated rate-limit zone and body cap (proxying both, never redirecting or serving the SPA); the parity gate and router tests prove the static wiring, and the compose-backed front-door e2e also asserts bare /scim and /scim/ are SCIM 404 not redirects.
 
 ### deployment-native-single-port (implemented)
 

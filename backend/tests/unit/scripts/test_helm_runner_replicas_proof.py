@@ -901,20 +901,32 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
     triggers = workflow.get("on", workflow.get(True))
     assert "schedule" in triggers
     assert "workflow_dispatch" in triggers
+    expected_paths = {
+        "deploy/helm/**",
+        "deploy/kind/**",
+        "scripts/helm-runner-replicas-test.sh",
+        "scripts/verify_helm_runner_replicas.py",
+        "scripts/verify_helm_runner_replicas_distinct_engines.py",
+        "scripts/helm_runner_replicas_common.py",
+        "scripts/helm_runner_replicas_driver.py",
+        "scripts/helm_runner_replicas_host.py",
+        "backend/Dockerfile",
+        "backend/pyproject.toml",
+        "backend/uv.lock",
+        "backend/src/farna/core/saq_worker.py",
+        "backend/src/farna/core/bundled_runner/**",
+        "backend/src/farna/core/workspace_labels.py",
+        "backend/src/farna/core/runtime_provider/**",
+        "frontend/Dockerfile.prod",
+        ".github/workflows/helm-runner-replicas.yml",
+    }
     for event in ("pull_request", "push"):
         paths = triggers[event]["paths"]
-        assert "deploy/helm/**" in paths
-        assert "scripts/**" in paths
-        assert "deploy/kind/**" in paths
-        assert "backend/Dockerfile" in paths
-        assert "backend/pyproject.toml" in paths
-        assert "backend/uv.lock" in paths
-        assert "backend/src/farna/core/saq_worker.py" in paths
-        assert "backend/src/farna/core/bundled_runner/**" in paths
-        assert "backend/src/farna/core/workspace_labels.py" in paths
-        assert "backend/src/farna/core/runtime_provider/**" in paths
-        assert "frontend/Dockerfile.prod" in paths
-        assert ".github/workflows/helm-runner-replicas.yml" in paths
+        assert len(paths) == len(expected_paths)
+        assert set(paths) == expected_paths
+        assert "scripts/**" not in paths
+    for job_name in ("runner-replicas", "runner-tls", "runner-distinct-engines"):
+        assert workflow["jobs"][job_name]["runs-on"] == "ubicloud-standard-4"
     assert workflow["env"]["KIND_VERSION"] == "v0.33.0"
     assert workflow["env"]["KUBECTL_VERSION"] == "v1.36.0"
     assert workflow["env"]["HELM_VERSION"] == "v3.21.4"

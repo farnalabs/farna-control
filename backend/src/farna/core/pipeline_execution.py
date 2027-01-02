@@ -3316,19 +3316,25 @@ async def _write_node_completion(
                     )
                 )
             ).scalar_one_or_none()
-            if row is None:
-                from farna.db.run_ownership import resolve_run_owner_team_id
+            from farna.db.run_ownership import resolve_run_ownership
 
+            if row is None:
+                owner_team_id, owner_unresolved = await resolve_run_ownership(session, uuid.UUID(run_id))
                 row = RunNodeOutput(
                     run_id=uuid.UUID(run_id),
                     organisation_id=uuid.UUID(org_id),
                     # ADR 070 Phase 1A: a completion marker row inherits the parent
                     # RUN's team in this transaction (never the live pipeline's).
-                    owner_team_id=await resolve_run_owner_team_id(session, uuid.UUID(run_id)),
+                    owner_team_id=owner_team_id,
+                    owner_unresolved=owner_unresolved,
                     node_id=node_id,
                     attempt_key=_completion_attempt_key(run_id, node_id, claim_token),
                 )
                 session.add(row)
+            elif row.owner_unresolved is not True:
+                _, owner_unresolved = await resolve_run_ownership(session, uuid.UUID(run_id))
+                if owner_unresolved is True:
+                    row.owner_unresolved = True
             row.completed_at = datetime.now(UTC)
     except Exception:
         _log.warning(
@@ -4078,28 +4084,11 @@ async def _sweep_org_stale_runs(
     # thresholds or paging. Anchored on ``created_at`` ("time queued",
     # documented as such); a pending->running->pending demote bounce does not
     # reset it.
-    queue_expired_result = await conn.execute(
-        text(
-            "UPDATE runs "
-            "SET status = 'rejected', error_code = 'queue.expired', "
-            "error_detail = :detail, completed_at = now() "
-            "FROM pipelines p "
-            "WHERE runs.pipeline_id = p.id "
-            "AND runs.status = 'pending' "
-            "AND runs.organisation_id = :oid "
-            "AND runs.error_code IN ('org_capacity_limited', 'pipeline_capacity') "
-            "AND p.queue_timeout_seconds IS NOT NULL "
-            "AND runs.created_at < now() - (p.queue_timeout_seconds * interval '1 second') "
-            "AND runs.cancellation_requested = false "
-            "RETURNING runs.id"
-        ),
-        {
-            "oid": str(org_id),
-            "detail": "Waited in the capacity queue past the pipeline's queue_timeout.",
-        },
-    )
-    queue_expired_count = queue_expired_result.rowcount or 0
-    queue_expired_run_ids.extend((row[0], org_id) for row in queue_expired_result.all())
+    from farna.core.cron_helpers import expire_timed_out_queue_runs
+
+    queue_expired_ids = await expire_timed_out_queue_runs(conn, org_id)
+    queue_expired_count = len(queue_expired_ids)
+    queue_expired_run_ids.extend((expired_id, org_id) for expired_id in queue_expired_ids)
 
     stranded_result = await conn.execute(
         text(

@@ -38,10 +38,13 @@ from farna.core.check_engine.typed_judge import (
     CODE_BACKEND_NOT_ACTIVE,
     CODE_BACKEND_NOT_FOUND,
     CODE_BACKEND_NOT_ORG_OWNED,
+    CODE_INVALID,
     JudgeConfigWriteError,
     is_typed_judge_config,
     reject_legacy_judge_write,
 )
+from farna.core.feature_flags import resolve_typed_judge
+from farna.core.guardrails import loop_selector_error
 
 if TYPE_CHECKING:
     from farna.db.models.check import Check
@@ -57,10 +60,10 @@ _log = logging.getLogger(__name__)
 def _reject_invalid_action(config_json: dict[str, Any]) -> None:
     """Reject a guardrail action outside the config vocabulary."""
     action = config_json.get("action")
-    if action is not None and action not in ("observe", "warn", "block", "redact"):
+    if action is not None and action not in ("observe", "warn", "block", "redact", "escalate"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Guardrail action must be one of observe|warn|block|redact (got {action!r}).",
+            detail=f"Guardrail action must be one of observe|warn|block|redact|escalate (got {action!r}).",
         )
 
 
@@ -71,10 +74,28 @@ def _reject_invalid_interception_point(config_json: dict[str, Any]) -> None:
     input-passthrough/output-strict split would strand it.
     """
     interception_point = config_json.get("interception_point")
-    if interception_point is not None and interception_point not in ("input", "output"):
+    if interception_point is not None and interception_point not in ("input", "output", "loop"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(f"Guardrail interception_point must be one of input|output (got {interception_point!r})."),
+            detail=(f"Guardrail interception_point must be one of input|output|loop (got {interception_point!r})."),
+        )
+
+
+def _reject_invalid_loop_selector(config_json: dict[str, Any]) -> None:
+    selector = config_json.get("selector")
+    if selector is None:
+        return
+    error = loop_selector_error(selector)
+    if error is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Guardrail {error}.",
+        )
+    point = config_json.get("interception_point")
+    if point != "loop":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Guardrail selector requires interception_point='loop'.",
         )
 
 
@@ -129,17 +150,19 @@ def validate_guardrail_request(
 ) -> None:
     """Graph-save validation for guardrail definitions (FAR-208 item 5).
 
-    Five checks.  The ``failure_behaviour`` parameter was retired from the
+    Six checks.  The ``failure_behaviour`` parameter was retired from the
     public surface in FAR-1103 chunk 5a.
 
-    1. ``config_json.action`` not in ``("observe", "warn", "block", "redact")`` → reject.
+    1. ``config_json.action`` not in ``("observe", "warn", "block", "redact", "escalate")`` → reject.
     2. Top-level ``config_json.type`` not in ``("regex", "json_schema")`` → reject.
     3. Nested ``config_json.detection.type`` not in ``("regex", "json_schema")`` → reject.
     4. ``config_json.interception_point`` (FAR-209 Track B) not in
-       ``("input", "output")`` → reject (an unknown seam value must never
-       silently bind — the engine's input-passthrough/output-strict split
-       would strand it).
-    5. A ``destroy`` redaction rule with no configured deployment pepper
+       ``("input", "output", "loop")`` → reject (an unknown seam value must
+       never silently bind — the engine's input-passthrough/output-strict
+       split would strand it).
+    5. ``config_json.selector`` malformed, containing unknown keys, or paired
+       with a non-``loop`` interception point → reject.
+    6. A ``destroy`` redaction rule with no configured deployment pepper
        (FAR-209 Track B) → reject, mirroring the config-as-code propose path
        (``_validate_config_item``) so the graph-save authoring paths fail
        closed at authoring time too.
@@ -154,6 +177,7 @@ def validate_guardrail_request(
 
     _reject_invalid_action(config_json)
     _reject_invalid_interception_point(config_json)
+    _reject_invalid_loop_selector(config_json)
     _reject_invalid_detection_type(config_json)
     _reject_invalid_detection_envelope(config_json)
     _reject_destroy_without_pepper(config_json)
@@ -237,6 +261,67 @@ def _backend_not_active(backend_id: Any) -> JudgeConfigWriteError:
     )
 
 
+def _decision_model_backing_config(config_json: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the typed config's decision-model backing, when it selects one."""
+    backing = config_json.get("backing")
+    if isinstance(backing, dict) and backing.get("kind") == "decision_model":
+        return backing
+    return None
+
+
+async def _resolve_decision_model_backing(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    backing: dict[str, Any],
+) -> None:
+    """Verify an active org registry row exists for a decision-model backing."""
+    from farna.db.models.typed_judge_backend import TypedJudgeBackend
+
+    raw_vendor = backing.get("vendor")
+    raw_class = backing.get("model_class")
+    vendor = raw_vendor.strip().lower() if isinstance(raw_vendor, str) and raw_vendor.strip() else "jev"
+    model_class = raw_class.strip().lower() if isinstance(raw_class, str) and raw_class.strip() else "system_one"
+    if vendor != "jev" or model_class != "system_one":
+        raise JudgeConfigWriteError(
+            CODE_BACKEND_NOT_FOUND,
+            f"unsupported decision-model judge backing (vendor={vendor!r}, model_class={model_class!r}); the judge backend registry supports vendor 'jev' with model class 'system_one'",
+            hint="Create an active decision-model judge backend in the registry for vendor 'jev' and model class 'system_one'.",
+        )
+    rows = list(
+        (
+            await session.execute(
+                select(TypedJudgeBackend).where(
+                    TypedJudgeBackend.organisation_id == org_id,
+                    TypedJudgeBackend.kind == "decision_model",
+                    TypedJudgeBackend.vendor == vendor,
+                    TypedJudgeBackend.model_class == model_class,
+                )
+            )
+        ).scalars()
+    )
+    active_rows = [row for row in rows if row.status == "active"]
+    if len(active_rows) > 1:
+        raise JudgeConfigWriteError(
+            CODE_INVALID,
+            f"ambiguous decision-model judge registry: {len(active_rows)} active rows match vendor {vendor!r} and model class {model_class!r}; keep exactly one active row",
+            hint="Deactivate all but one decision-model judge backend in the registry, then retry.",
+        )
+    if active_rows:
+        return
+    if rows:
+        raise JudgeConfigWriteError(
+            CODE_BACKEND_NOT_ACTIVE,
+            f"the decision-model judge backend for vendor {vendor!r} and model class {model_class!r} is not active",
+            hint="Activate the decision-model judge backend in the registry before using it as a judge backing.",
+        )
+    raise JudgeConfigWriteError(
+        CODE_BACKEND_NOT_FOUND,
+        f"no decision-model judge backend is registered for vendor {vendor!r} and model class {model_class!r}; a decision-model backing requires an active registry row (not a model_backend_id)",
+        hint="Create and activate a decision-model judge backend in the registry, then retry.",
+    )
+
+
 async def _resolve_typed_backings(
     session: AsyncSession,
     *,
@@ -246,6 +331,15 @@ async def _resolve_typed_backings(
     """Verify every referenced judge backend exists, is org-owned and active."""
     from farna.db.models.model_backend import ModelBackend
 
+    dm_backing = _decision_model_backing_config(config_json)
+    if dm_backing is not None:
+        if not await resolve_typed_judge(org_id=org_id, session=session):
+            raise JudgeConfigWriteError(
+                CODE_INVALID,
+                "a decision-model judge backing requires the typed_judge feature flag, which is not enabled for this organisation",
+                hint="Enable the typed_judge org flag for this organisation (Admin > Features), then retry; or use a model_backend backing.",
+            )
+        await _resolve_decision_model_backing(session, org_id=org_id, backing=dm_backing)
     for raw_id in _typed_backend_refs(config_json):
         try:
             backend_id = uuid.UUID(str(raw_id))
@@ -364,7 +458,7 @@ def _reject_unbound_output_point_guardrail(
     ``check_definitions_by_node``. A pipeline-level (``node_id IS NULL``) row:
 
     * is excluded from the ingestion-edge pass by
-      ``exclude_output_interception_definitions`` (the input pass must not
+      ``exclude_non_input_interception_definitions`` (the input pass must not
       see an output-point def), and
     * is never loaded by the output seam (it has no node to bind to),
 
@@ -374,8 +468,9 @@ def _reject_unbound_output_point_guardrail(
     moves it to the input seam.
 
     ``interception_point`` values other than the literal ``"output"``
-    (including unknown ones) are deliberately NOT rejected here — they stay on
-    the ingestion pass, whose strict validation fails closed on them.
+    (including unknown ones) are deliberately NOT rejected here — loop-scoped
+    rows are selected by the loop seam, and unknown values stay on the input
+    pass whose strict validation fails closed on them.
     """
     point = (config_json or {}).get("interception_point")
     if node_id is None and point == "output":

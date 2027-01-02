@@ -66,6 +66,7 @@ from farna.core.check_engine import (
 from farna.core.check_engine import (
     CheckResult as EngineCheckResult,
 )
+from farna.core.check_engine.policy_gate import POLICY_GATE_ACTION_VALUES
 from farna.core.connector_hub.locking import _uuid_to_lock_keys
 from farna.core.cost_controller.finalize import (
     FinalizeMetricSink,  # noqa: F401
@@ -97,6 +98,7 @@ from farna.core.pipeline_engine import retry_compensation as rc  # noqa: F401
 from farna.core.pipeline_engine import retry_policy as _retry_policy_module
 from farna.core.pipeline_engine.check_persist_order import (
     CheckDefDTO,
+    is_blocking_check_dto,
     run_checks_persist_before_decide,
 )
 from farna.core.pipeline_engine.decorator import (
@@ -127,7 +129,12 @@ from farna.core.pipeline_engine.evidence import (
     node_declared_success,  # noqa: F401
     run_evidence_probe,  # noqa: F401
 )
-from farna.core.pipeline_engine.graph_cache import build_graph_from_json, get_or_compile, struct_hash_with_check_defs  # noqa: F401
+from farna.core.pipeline_engine.graph_cache import (  # noqa: F401
+    build_graph_from_json,
+    check_barrier_owned_node_ids,
+    get_or_compile,
+    struct_hash_with_check_defs,
+)
 from farna.core.pipeline_engine.hitl_context import HitlReviewContext, build_hitl_review_context  # noqa: F401
 from farna.core.pipeline_engine.idempotency import read_before_write_suppression  # noqa: F401
 from farna.core.pipeline_engine.llm_judge import resolve_model_judge_callable
@@ -294,6 +301,8 @@ from .executor_parts.run_shape import (
     _graph_is_interactive,
     _index_dtos_by_check_id,
     _interrupt_condition_result,
+    _interrupt_description,
+    _interrupt_escalation,
     _interrupt_gate_payload,
     _interrupt_required_team_id,
     _interrupt_subject,
@@ -388,6 +397,8 @@ __all__ = [
     "_graph_is_interactive",
     "_index_dtos_by_check_id",
     "_interrupt_condition_result",
+    "_interrupt_description",
+    "_interrupt_escalation",
     "_interrupt_gate_payload",
     "_interrupt_required_team_id",
     "_interrupt_subject",
@@ -423,8 +434,10 @@ __all__ = [
     "_teardown_hub",
     "_terminal_failure",
     "_try_agent_failure_elevation",
+    "check_barrier_owned_node_ids",
     "compute_retry_aware_topology_hash",
     "org_sandbox_capacity_free",
+    "run_autonomy_shadow_evaluation",
 ]
 
 # Backward-compatible re-exports of the retry-policy symbols extracted into
@@ -464,6 +477,28 @@ _TERMINAL_STATUS_EVENTS: dict[str, str] = {
     "stalled": EVENT_RUN_STALLED,
     "budget_exceeded": EVENT_BUDGET_EXCEEDED,
 }
+
+
+async def run_autonomy_shadow_evaluation(
+    session_factory: Any,
+    *,
+    org_id: Any,
+    pipeline_id: Any,
+    now: Any = None,
+) -> Any:
+    """Lazy bridge to the shadow autonomy signal evaluator (ADR 062 S2).
+
+    Defined as a thin lazy importer rather than a top-level import: the
+    evaluator module imports ``core.analytics.guardrails`` which pulls in the
+    ``pipeline_engine`` package while this module is still initialising, so a
+    top-level import would cycle. The finalization tail resolves this name via
+    ``_ref`` so a test patch on ``executor.run_autonomy_shadow_evaluation``
+    intercepts it.
+    """
+    from farna.core.run_context.autonomy_signals import run_autonomy_shadow_evaluation as _evaluate
+
+    return await _evaluate(session_factory, org_id=org_id, pipeline_id=pipeline_id, now=now)
+
 
 # --- Bounded whole-transaction finalisation retry (money-correctness) ---
 # A deadlock (40P01) or the bounded lock_timeout expiry (55P03) taken at the
@@ -633,6 +668,10 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # stream (set by ``_stream_graph``, consumed by
         # ``_finalize_run_after_stream``). Per-executor, like ``_claim_token``.
         self._terminating_rejected_gates: set[str] = set()
+        # FAR-1694 S5: one-shot policy-gate escalation exemptions granted for
+        # THIS executor's resumed run (resolved from the claim on resume so
+        # post-node checks honour an approved escalation).
+        self._policy_gate_escalation_exemptions: list[dict[str, Any]] = []
         # The run-level connector fetch scope (``allowed_connectors``),
         # computed once at run start from the graph (node capability_scope union
         # Agent connector_type_refs grants) and reused by the compensation hub
@@ -885,9 +924,10 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
 
         Extracted from :meth:`_resolve_governed_gate` for cognitive-complexity
         budget (S3776). The pin's ``policy_gate_id`` must still match the live
-        row, its ``action`` must be in the closed decision vocabulary, and its
-        optional ``node_id`` (when parseable) overrides the live row's node.
-        Returns the ungoverned verdict on any pin-side rejection.
+        row, its ``action`` must be in the closed policy-gate action vocabulary
+        (``warn``/``escalate``/``block``), and its optional
+        ``node_id`` (when parseable) overrides the live row's node. Returns the
+        ungoverned verdict on any pin-side rejection.
 
         ``evaluation_mode`` (1749): a pin carrying a closed-vocabulary
         ``evaluation_mode`` FREEZES the mode the run started with — a live
@@ -906,7 +946,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             return _NO_GOVERNED_GATE
 
         pin_action = pin.get("action")
-        if pin_action not in ("warn", "block"):
+        if pin_action not in POLICY_GATE_ACTION_VALUES:
             # A malformed pin action can never drive a decision row. The
             # fingerprint (§3.3) makes this unreachable for verified pins;
             # case (ii) pins are trusted as-is, so fail open to warn here.
@@ -1215,6 +1255,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             # instead of returning the fail-closed 0.0 "callable not provided".
             resolve_model_judge=resolve_model_judge_callable,
             on_check_result=_on_post_node_check_result,
+            approved_escalations=self._policy_gate_escalation_exemptions,
         )
 
     async def _run_output_guardrails(
@@ -1263,7 +1304,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             # guardrail must not pass through unredacted — block. The shared
             # pass already fail-closes internally for detection mechanism
             # errors; this covers anything IT failed to convert.
-            guarding = any((d.config.get("action") in ("block", "redact")) for d in guardrail_defs)
+            guarding = any((d.config.get("action") in ("block", "redact", "escalate")) for d in guardrail_defs)
             if guarding:
                 _log.exception("guardrails.output_pass_failed_closed")
                 raise GuardrailBlockedError(node_id, "guardrail output mechanism error at node-output edge") from exc
@@ -1296,7 +1337,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         ``GuardrailBlockedError`` (an ``CheckBlockedError`` subclass) — the
         stream loop's handler terminalizes the run unchanged.
         """
-        from farna.core.guardrails.output_intercept import is_output_interception
+        from farna.core.guardrails.output_intercept import is_loop_interception, is_output_interception
 
         node_defs = (ctx.check_definitions_by_node or {}).get(name) or []
         # Only the OUTPUT-point guardrail defs intercept THIS envelope
@@ -1319,7 +1360,13 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # Non-output defs (other check types AND input-point guardrails) keep
         # flowing in the check-shaped path — an output-point one is the only
         # def owned by THIS seam.
-        check_defs = [d for d in node_defs if not (str(d.check_type) == GUARDRAIL_CHECK_TYPE and is_output_interception(d))]
+        check_defs = [d for d in node_defs if not (str(d.check_type) == GUARDRAIL_CHECK_TYPE and (is_output_interception(d) or is_loop_interception(d)))]
+        # ADR 078: a block check owned by a compiled HITL gate or check
+        # barrier was already evaluated inside that graph node. Post-node
+        # evaluation of it would be a second evaluation; warn/observation
+        # checks still run here as before.
+        if name in ctx.block_check_owned_nodes:
+            check_defs = [d for d in check_defs if not is_blocking_check_dto(d)]
         if check_defs:
             await self._run_post_node_checks(
                 name,

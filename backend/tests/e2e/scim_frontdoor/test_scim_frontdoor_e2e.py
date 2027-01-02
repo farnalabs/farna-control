@@ -18,10 +18,8 @@ behaves end-to-end:
   - authenticated ``GET /scim/v2/Users`` is a ``200`` SCIM ``ListResponse``
     backed by the seeded organisation;
   - the SPA still answers ``/`` and an unknown client route, while
-    ``/scim/v2/does-not-exist`` is the SCIM ``404 noTarget`` envelope and bare
-    ``/scim`` redirects into ``/scim/`` with a relative ``Location`` that
-    resolves on the published origin and port, where the target serves the
-    unauthenticated SCIM ``401`` envelope;
+    ``/scim/v2/does-not-exist``, bare ``/scim`` and ``/scim/`` are the SCIM
+    ``404 noTarget`` envelope (never a redirect, the SPA, or HTML);
   - the proxy body-size cap rejects an oversized SCIM request (``413``);
   - the API SCIM rate limit returns the SCIM ``429 tooMany`` envelope with
     ``Retry-After``.
@@ -49,7 +47,7 @@ import uuid
 from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -362,34 +360,20 @@ def test_spa_root_and_unknown_client_route_still_serve_the_spa(scim_stack: ScimF
     with _client(scim_stack) as client:
         root = client.get("/")
         unknown = client.get("/some/client/route")
-        bare_scim = client.get("/scim")
     _assert_spa_response(root)
     _assert_spa_response(unknown)
-    assert bare_scim.status_code == 308, bare_scim.text
-    redirect_target = bare_scim.headers.get("location")
-    assert redirect_target is not None
+
+
+def test_bare_scim_paths_are_scim_404_not_redirects(scim_stack: ScimFrontdoorStack) -> None:
     published_origin = urlparse(scim_stack.base_url)
-    assert redirect_target == "/scim/", f"expected a relative Location, got {redirect_target!r}"
-    resolved_target = urljoin(f"{scim_stack.base_url}/", redirect_target)
-    resolved_url = urlparse(resolved_target)
-    assert resolved_url.scheme == published_origin.scheme
-    assert resolved_url.hostname == published_origin.hostname
-    assert resolved_url.port == published_origin.port
-    assert resolved_url.path == "/scim/"
-    with httpx.Client(base_url=scim_stack.base_url, timeout=_HTTP_TIMEOUT_S, follow_redirects=True) as client:
-        redirected = client.get("/scim")
-        scim_at_target = client.get(urljoin(resolved_target, "/scim/v2/Users"))
-    assert redirected.history, "the bare /scim response must be a redirect"
-    assert redirected.history[0].status_code == 308
-    followed_url = urlparse(str(redirected.url))
-    assert followed_url.scheme == published_origin.scheme
-    assert followed_url.hostname == published_origin.hostname
-    assert followed_url.port == published_origin.port
-    assert followed_url.path == "/scim/"
-    assert _media_type(redirected) != "text/html", redirected.text
-    assert _SPA_MARKER not in redirected.text
-    _assert_scim_error(scim_at_target, 401)
-    assert "SCIM token" in str(scim_at_target.json()["detail"])
+    with _client(scim_stack) as client:
+        for path in ("/scim", "/scim/"):
+            response = client.get(path, headers={"Authorization": f"Bearer {_STRONG_SCIM_TOKEN}"})
+            _assert_scim_error(response, 404, scim_type="noTarget")
+            assert "location" not in response.headers
+            assert _media_type(response) != "text/html", response.text
+            assert _SPA_MARKER not in response.text
+            assert response.url.host == published_origin.hostname
 
 
 def test_oversized_scim_request_is_rejected_by_the_proxy(scim_stack: ScimFrontdoorStack) -> None:

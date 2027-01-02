@@ -391,6 +391,28 @@ async def test_route_passes_http_exception_through() -> None:
     assert excinfo.value.status_code == 503
 
 
+async def test_route_records_snapshot_mismatch_refusal_and_returns_409() -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    org_id = uuid.uuid4()
+
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].org_id = org_id
+        raise SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+
+    recorder = AsyncMock()
+    with (
+        patch("farna.api.routes.webhooks._record_refused_delivery", new=recorder),
+        pytest.raises(webhooks.HTTPException) as excinfo,
+    ):
+        await _call_route(_intake)
+
+    assert excinfo.value.status_code == 409
+    recorder.assert_awaited_once()
+    assert recorder.call_args.kwargs["validation_result"] == "validation_failed"
+    assert recorder.call_args.kwargs["org_id"] == org_id
+
+
 async def test_route_maps_unexpected_error_to_500() -> None:
     async def _intake(**kwargs: Any) -> None:
         kwargs["state"].org_id = uuid.uuid4()
@@ -428,3 +450,35 @@ async def test_run_tracker_intake_unbound_slot_returns_409_naming_slot_and_requi
     assert exc_info.value.status_code == 409
     assert error.slot in exc_info.value.detail
     assert error.requirement in exc_info.value.detail
+
+
+async def test_route_rerecords_budget_reservation_refusal() -> None:
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+
+    detail = {"error": "budget.reservation_exceeded", "scope": "organisation", "detail": "budget reservation exceeded: scope=organisation"}
+
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].org_id = uuid.uuid4()
+        raise BudgetReservationHTTPError(detail)
+
+    recorder = AsyncMock()
+    with (
+        patch("farna.api.routes.webhooks._record_rejected_delivery", new=recorder),
+        pytest.raises(webhooks.HTTPException) as excinfo,
+    ):
+        await _call_route(_intake)
+
+    assert excinfo.value.status_code == 409
+    recorder.assert_awaited_once()
+    assert recorder.call_args.kwargs["kind"] == "budget_reservation"
+
+
+def test_budget_refusal_error_detail_falls_back_when_payload_lacks_detail() -> None:
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+    from farna.db.crud.daily_run_count import BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL
+
+    exc = BudgetReservationHTTPError({"error": "budget.reservation_exceeded"})
+
+    detail = webhooks._budget_refusal_error_detail(exc)
+
+    assert detail == BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL

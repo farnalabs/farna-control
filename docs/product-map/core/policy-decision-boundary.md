@@ -3,6 +3,7 @@ id: feat-core-policy-decision-boundary
 prd: N/A
 adr: []
 code:
+  - backend/src/farna/floor_components.py
   - backend/src/farna/core/policy_bundle/
   - backend/src/farna/policy_bundle_pin.py
   - backend/src/farna/core/policy_decision/
@@ -11,13 +12,22 @@ code:
   - backend/src/farna/core/bundled_runner/policy_gate.py
   - backend/src/farna/core/bundled_runner/policy_bundle_guard.py
   - backend/src/farna/core/bundled_runner/runner_dispatch.py
+  - backend/src/farna/core/pipeline_engine/node_sandbox_commands.py
+  - backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py
+  - backend/src/farna/core/pipeline_engine/error_codes.py
+  - backend/src/farna/db/crud/run.py
+  - backend/src/farna/api/db_error_handling.py
   - backend/src/farna/db/models/policy_decision.py
   - backend/src/farna/db/migrations/versions/0389_policy_decisions.py
 unit-tests:
+  - backend/tests/architecture/test_floor_fail_closed_boundary.py
   - backend/tests/architecture/test_policy_decision_boundary.py
+  - backend/tests/integration/test_floor_fail_closed.py
   - backend/tests/integration/test_policy_decision_control_plane.py
   - backend/tests/integration/test_policy_bundle_immutability.py
+  - backend/tests/unit/core/test_floor_components.py
   - backend/tests/unit/core/bundled_runner/test_policy_gate.py
+  - backend/tests/unit/core/bundled_runner/test_runner_dispatch_node.py
   - backend/tests/unit/core/policy_bundle/test_policy_bundle.py
   - backend/tests/unit/core/policy_decision/test_control_plane.py
   - backend/tests/unit/core/policy_decision/test_policy_decision_point.py
@@ -68,13 +78,20 @@ surface has no UI route.
       <!-- behaviour: policy-decision-boundary-08 | tests: backend/tests/integration/test_policy_bundle_immutability.py::test_snapshot_and_decision_pin_bundle_and_changed_bundle_leaves_history_unchanged, backend/tests/unit/core/bundled_runner/test_policy_gate.py::test_runner_dispatch_fails_closed_when_baked_bundle_changes_after_mint, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_policy_slots_pin_the_bundle_identity_and_digest, backend/tests/unit/core/policy_decision/test_control_plane.py::test_control_plane_policy_pin_matches_authored_and_baked_bundle -->
 - [x] The enforcement point accepts only a read-only or baked policy bundle; job-container write or replace attempts are denied by the read-only artefact, runner-managed writes to the protected path are refused, and any landed modification or replacement is detected, rejected and recorded as a `policy.violation.recorded` audit event
       <!-- behaviour: policy-decision-boundary-09 | tests: backend/tests/integration/test_policy_bundle_immutability.py::test_job_container_write_and_replace_attempts_are_rejected_and_recorded, backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_rejects_invalid_outcome_and_non_baked_bundle, backend/tests/unit/core/bundled_runner/test_runner_dispatch_node.py::test_run_context_file_targeting_policy_bundle_is_refused_before_exec -->
+- [x] Removal of the policy decision point fails closed at mint with the named failure code `floor.policy_decision_point_absent` and one sentence, refusing the run before any run row or job exists
+      <!-- behaviour: policy-decision-boundary-10 | tests: backend/tests/integration/test_floor_fail_closed.py::test_policy_decision_point_absence_fails_closed_at_mint_before_any_job_starts, backend/tests/integration/test_floor_fail_closed.py::test_rest_run_creation_refuses_absent_policy_decision_point_with_named_code_and_sentence, backend/tests/unit/core/test_floor_components.py::test_removing_each_component_raises_named_failure_code_and_one_sentence, backend/tests/architecture/test_floor_fail_closed_boundary.py::test_run_mint_creation_requires_every_floor_component_before_insert -->
+- [x] Removal of the policy enforcement point fails closed at mint and at dispatch with the named failure code `floor.policy_enforcement_point_absent` and one sentence before any job starts or continues
+      <!-- behaviour: policy-decision-boundary-11 | tests: backend/tests/integration/test_floor_fail_closed.py::test_policy_enforcement_point_absence_fails_closed_at_mint_and_before_dispatch_continues, backend/tests/unit/core/test_floor_components.py::test_enforce_runner_dispatch_policy_refuses_absent_enforcement_point_before_db_read, backend/tests/unit/core/bundled_runner/test_runner_dispatch_node.py::test_run_bundled_runner_node_fails_closed_before_any_job_when_floor_component_absent, backend/tests/architecture/test_floor_fail_closed_boundary.py::test_policy_gate_requires_the_enforcement_point_and_env_builder_the_egress_mediator -->
+- [x] Removal of the egress mediator fails closed at mint and at dispatch with the named failure code `floor.egress_mediator_absent` and one sentence before any job starts, with no unmediated fallback
+      <!-- behaviour: policy-decision-boundary-12 | tests: backend/tests/integration/test_floor_fail_closed.py::test_egress_mediator_absence_fails_closed_at_mint_and_dispatch_before_any_job_starts, backend/tests/unit/core/test_floor_components.py::test_build_sandbox_envs_refuses_absent_egress_mediator_before_minting, backend/tests/unit/core/bundled_runner/test_runner_dispatch_node.py::test_run_bundled_runner_node_fails_closed_before_any_job_when_floor_component_absent, backend/tests/architecture/test_floor_fail_closed_boundary.py::test_dispatch_seams_require_every_floor_component_before_a_job_starts -->
 
 ## Known Gaps
 
-- The run-mint control-plane path records a policy decision for every created run, pins the policy bundle in the run binding snapshot and the Bundled Runner dispatch path enforces the pinned outcome against the read-only baked policy bundle. The runner provisions a read-only bundle copy into the job workspace and verifies it before and after the job command, recording a violation event on tamper; this is an in-container artefact control and not a host-compromise boundary. The legacy E2B sandbox route does not yet call the enforcement point. The local Docker runner starts each run's job container together with an enforcement sidecar container that shares the job container's network namespace and carries the pinned policy bundle identity; runner-image bundle bake remains with the follow-on FLOOR requirements.
+- The run-mint control-plane path records a policy decision for every created run, pins the policy bundle in the run binding snapshot and the Bundled Runner dispatch path enforces the pinned outcome against the read-only baked policy bundle. The runner provisions a read-only bundle copy into the job workspace and verifies it before and after the job command, recording a violation event on tamper; this is an in-container artefact control and not a host-compromise boundary. Absence of the policy decision point, the policy enforcement point or the egress mediator now fails closed at mint and at each dispatch seam before any job starts, but the legacy E2B sandbox route does not yet call the enforcement point to apply a recorded control-plane decision. The local Docker runner starts each run's job container together with an enforcement sidecar container that shares the job container's network namespace and carries the pinned policy bundle identity; runner-image bundle bake and the packaging enforcement sidecar remain with the follow-on FLOOR requirements.
 
 ## QA History
 
 - 2026-12-15: Added the control-plane policy decision point, read-only policy bundle contract, thin enforcement point, policy_decisions persistence and proofs; wired the run-mint decision recording and Bundled Runner enforcement call sites with unit proofs.
 - 2026-12-23: Pinned the read-only baked policy bundle (identity, version, canonical digest and read-only marker) in the run binding snapshot's policy decision and enforcement slots, verified the pin against the baked bundle and decision on the Bundled Runner dispatch path, and added the job-workspace read-only bundle provisioning and pre/post-exec integrity guard that rejects runner-managed writes and records `policy.violation.recorded` audit events on a same-user modification or replacement. Added the integration proofs for historical snapshot/decision invariance after a bundle change and for rejected job-container write/replace attempts with the recorded audit event.
 - 2026-12-28: Added the EXEC-04 local Docker enforcement sidecar: the runner starts the digest-pinned job container together with a hardened enforcement sidecar that shares the job container's network namespace and carries the pinned policy bundle identity, and the live base-cell inspection asserts the six-name enforcement floor over the running pair.
+- 2026-12-29: Added the fail-closed policy-floor component presence checks (FLOOR-04) so removal of the policy decision point, the policy enforcement point or the egress mediator refuses the run at mint and at each dispatch seam with its named failure code and one sentence before any run or job starts or continues, with no silent fallback to unguarded or unmediated execution. Added the per-component fault-injection integration proofs, unit checks and the call-site architecture guard, and registered the `floor.*` failure codes in the error-code taxonomy.

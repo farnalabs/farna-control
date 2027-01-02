@@ -224,7 +224,7 @@
                 {{ $t('views.CollectionDetail.connector_checklist') }}
               </h4>
               <div
-                v-for="(entry, ci) in install.connector_checklist"
+                v-for="(entry, ci) in displayConnectorChecklist(install.connector_checklist)"
                 :key="ci"
                 class="flex items-center justify-between rounded border px-3 py-2 text-sm"
               >
@@ -369,6 +369,7 @@ import {
 } from '../lib/reviewTiers'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import { formatApiError } from '../lib/api/formatError'
 
 type CollectionInstallResponse = components['schemas']['CollectionInstallResponse']
@@ -397,6 +398,52 @@ interface CollectionPin {
 interface ConnectorChecklistEntry {
   connector_type_id: string
   status: string
+  requirement_group?: string
+  alternative_group?: string
+}
+
+type ConnectorGroupKey = 'requirement_group' | 'alternative_group'
+
+interface ConnectorGroup {
+  key: ConnectorGroupKey
+  group: string
+}
+
+function connectorGroup(entry: ConnectorChecklistEntry): ConnectorGroup | null {
+  if (entry.requirement_group) {
+    return { key: 'requirement_group', group: entry.requirement_group }
+  }
+  if (entry.alternative_group) {
+    return { key: 'alternative_group', group: entry.alternative_group }
+  }
+  return null
+}
+
+function displayConnectorChecklist(entries: ConnectorChecklistEntry[] | null): ConnectorChecklistEntry[] {
+  const standalone: ConnectorChecklistEntry[] = []
+  const groups = new Map<string, { key: ConnectorGroupKey; members: ConnectorChecklistEntry[] }>()
+  for (const entry of entries ?? []) {
+    const classification = connectorGroup(entry)
+    if (classification) {
+      const current = groups.get(classification.group) ?? { key: classification.key, members: [] }
+      current.members.push(entry)
+      groups.set(classification.group, current)
+    } else {
+      standalone.push(entry)
+    }
+  }
+  for (const [group, { key, members }] of groups) {
+    const satisfied = members.find((entry) => entry.status === 'configured+bound') ?? members.find((entry) => entry.status === 'configured')
+    const collapsed: ConnectorChecklistEntry = {
+      connector_type_id: satisfied
+        ? `${group}: ${satisfied.connector_type_id}`
+        : `${group}: ${members.map((entry) => entry.connector_type_id).join(' | ')}`,
+      status: satisfied?.status ?? 'missing',
+    }
+    collapsed[key] = group
+    standalone.push(collapsed)
+  }
+  return standalone
 }
 
 interface ResolvedManifest extends Record<string, unknown> {
@@ -482,14 +529,7 @@ async function loadTierMappingBackends(): Promise<void> {
   if (tierMappingBackends.value.length > 0 || tierMappingBackendsLoading.value) return
   tierMappingBackendsLoading.value = true
   try {
-    const { data, error: err } = await api.GET('/api/v1/model-backends', {
-      params: { query: { page_size: 100 } },
-    })
-    if (err) {
-      tierMappingError.value = formatApiError(err)
-      return
-    }
-    tierMappingBackends.value = (data?.items ?? []).map((backend) => ({
+    tierMappingBackends.value = (await fetchAllModelBackends()).map((backend) => ({
       id: backend.id,
       name: backend.name,
       display_name: backend.display_name,

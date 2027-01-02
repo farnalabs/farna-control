@@ -27,6 +27,7 @@ _METRIC_HANDLES = (
     "_alerts_suppressed_total",
     "_alert_delivery_failed_total",
     "_connector_unknown_total",
+    "_unattributed_error_total",
 )
 
 

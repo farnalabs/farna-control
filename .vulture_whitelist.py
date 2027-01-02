@@ -83,6 +83,10 @@ __all__ = [
     "LicenseKeyTier",  # test-support PlanContext double — used by BDD steps to fake licensed plans
     "circuit_state",  # test-consumed circuit-breaker observability API (health_check deliberately bypasses the breaker)
     "get_api_key_role_cap_count",  # test-support diagnostic getter for API-key role-cap security counter
+    # DeprecationHeaderMiddleware.deprecate() is the public registration API for
+    # the deprecation policy; no endpoint is currently registered as deprecated,
+    # and the unit tests exercise the method directly.
+    "deprecate",
     # runs.py wrapper kept for test_prompt_reveal (reveal_node_prompt uses _build_messages)
     "_build_messages_from_template_and_state",
     # Migration ceremony helpers are imported dynamically by retired migration
@@ -503,4 +507,6 @@ __all__ = [
     #     (EnforcementFloorReport.assert_floor), called from the unit and
     #     integration tests (vulture scans src/ only). ---
     "assert_floor",
+    "settled_at",
+    "settled_usd",
 ]

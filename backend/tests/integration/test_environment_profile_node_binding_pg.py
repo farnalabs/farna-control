@@ -148,11 +148,10 @@ async def _seed_pipeline(
     async with db_engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
-                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
-                "default_autonomy_level, visibility, owner_team_id, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, CAST(:graph AS json), "
-                "'manual_approval', :vis, :tid, :eid)"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, owner_team_i"
+                "d, environment_profile_id, workspace_id) VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, CAST(:graph "
+                "AS json), 'manual_approval', :vis, :tid, :eid, test_default_workspace(:oid))"
             ),
             {
                 "id": str(pipeline_id),
@@ -633,7 +632,7 @@ async def test_graph_save_rejects_team_private_profile_inside_composite_template
     template_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO composite_templates (id, organisation_id, name, description, sub_pipeline_graph_json, parameter_ports_json, version, account_id) VALUES (:id, :oid, :name, NULL, CAST(:graph AS json), '[]'::json, '1.0.0', :aid)"),
+            text("INSERT INTO composite_templates (id, organisation_id, workspace_id, name, description, sub_pipeline_graph_json, parameter_ports_json, version, account_id) VALUES (:id, :oid, test_default_workspace(:oid), :name, NULL, CAST(:graph AS json), '[]'::json, '1.0.0', :aid)"),
             {
                 "id": str(template_id),
                 "oid": str(org_id),

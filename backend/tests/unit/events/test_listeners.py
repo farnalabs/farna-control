@@ -170,7 +170,7 @@ async def test_listener_maps_each_action(
 
 async def test_listener_uses_model_specific_resource_type(fake_bus: AsyncMock) -> None:
     with patch.object(listeners, "get_event_bus", return_value=fake_bus):
-        _make_listener("after_insert")(None, None, Pipeline(organisation_id="org-2", id="pipe-1"))
+        _make_listener("after_insert")(None, None, Pipeline(organisation_id="org-2", id="pipe-1", workspace_id=uuid.uuid4()))
         _make_listener("after_update")(None, None, Agent(organisation_id="org-2", id="agent-1"))
 
     await _drain_tasks()

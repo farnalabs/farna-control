@@ -90,6 +90,7 @@ def _make_run(
     run = MagicMock()
     run.id = uuid.uuid4()
     run.pipeline_id = pipeline_id
+    run.queue_priority = 5
     run.status = status
     run.owner_team_id = owner_team_id
     run.trigger_type = "manual"

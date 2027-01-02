@@ -511,6 +511,35 @@ class TestReFireBatchHandler:
                 await re_fire_batch(uuid.uuid4(), session, principal)
             assert exc.value.status_code == 429
 
+    async def test_work_item_refs_cap_exceeded_returns_422_without_run(self) -> None:
+        from farna.db.crud.run import WorkItemRefsCapExceededError
+
+        org_id = uuid.uuid4()
+        principal = make_mock_principal(org_id=org_id)
+        session = make_session_mock()
+        state = MagicMock()
+        state.variant_group_id = uuid.uuid4()
+        state.input_payload = {"work_item_refs": [{"kind": "linear", "ref": "FAR-1"}] * 3}
+        group = MagicMock()
+        group.organisation_id = org_id
+        with (
+            _patch_rls()[0],
+            _patch_rls()[1],
+            patch("farna.api.routes.variant_batches.get_batch_state", new_callable=AsyncMock, return_value=state),
+            patch("farna.api.routes.variant_batches.get_variant_group", new_callable=AsyncMock, return_value=group),
+            patch(
+                "farna.api.routes.variant_batches.run_variant_batch",
+                new_callable=AsyncMock,
+                side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3),
+            ),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await re_fire_batch(uuid.uuid4(), session, principal)
+
+        assert exc.value.status_code == 422
+        assert exc.value.detail == "Too many work_item_refs: supplied 3, the cap is 2"
+        session.add.assert_not_called()
+
     async def test_missing_new_batch_id_returns_502(self) -> None:
         from fastapi import HTTPException
 
@@ -647,3 +676,42 @@ class TestReFireBatchHandler:
         assert http_exc.status_code == 409
         assert error.slot in http_exc.detail
         assert error.requirement in http_exc.detail
+
+    async def test_budget_reservation_refusal_returns_structured_409(self) -> None:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        org_id = uuid.uuid4()
+        principal = make_mock_principal(org_id=org_id)
+        session = make_session_mock()
+        state = MagicMock()
+        state.variant_group_id = uuid.uuid4()
+        state.input_payload = {"prompt": "hi"}
+        group = MagicMock()
+        group.organisation_id = org_id
+        error = BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+        detail_load = AsyncMock()
+        with (
+            _patch_rls()[0],
+            _patch_rls()[1],
+            patch("farna.api.routes.variant_batches.get_batch_state", new_callable=AsyncMock, return_value=state),
+            patch("farna.api.routes.variant_batches.get_variant_group", new_callable=AsyncMock, return_value=group),
+            patch("farna.api.routes.variant_batches.run_variant_batch", new_callable=AsyncMock, side_effect=error),
+            patch("farna.api.routes.variant_batches._load_batch_detail", new=detail_load),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await re_fire_batch(uuid.uuid4(), session, principal)
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["error"] == "budget.reservation_exceeded"
+        assert exc_info.value.detail["scope"] == "organisation"
+        detail_load.assert_not_awaited()

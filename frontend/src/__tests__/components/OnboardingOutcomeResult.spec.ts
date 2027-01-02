@@ -14,6 +14,7 @@ const completedRun = {
   run_id: 'run-1',
   status: 'complete',
   pipeline_id: 'pipe-1',
+  queue_priority: 5,
   pipeline_name: 'Simplest Workflow',
   langgraph_thread_id: 'thread-1',
   total_cost_usd: '0.0123',
@@ -22,6 +23,7 @@ const completedRun = {
   child_runs_count: 0,
   token_consumption: { total_tokens: 150 },
   gate_fired: true,
+  execution_attempt_count: 0,
   guardrail_summary: { pii_guard: 2 },
   run_classification: { delivered_pr_urls: ['https://github.com/acme/repo/pull/7'] },
 }
@@ -94,6 +96,7 @@ describe('OnboardingOutcomeResult - live and non-terminal states', () => {
     const block = wrapper.find('[data-testid="first-run-wizard-awaiting-human"]')
     expect(block.exists()).toBe(true)
     expect(block.text()).toContain('Waiting for your review')
+    expect(block.text()).toContain('Run status: awaiting_human')
     expect(wrapper.find('[data-testid="first-run-wizard-live-status"]').text()).toBe('awaiting_human')
     expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').exists()).toBe(false)
     await wrapper.find('[data-testid="first-run-wizard-awaiting-human-open-run"]').trigger('click')
@@ -112,7 +115,9 @@ describe('OnboardingOutcomeResult - live and non-terminal states', () => {
       run: { ...completedRun, status: 'running' },
       showRecord: false,
     })
-    expect(wrapper.find('[data-testid="first-run-wizard-handoff"]').exists()).toBe(true)
+    const block = wrapper.find('[data-testid="first-run-wizard-handoff"]')
+    expect(block.exists()).toBe(true)
+    expect(block.text()).toContain('Run status: running')
     expect(wrapper.find('[data-testid="first-run-wizard-live-status"]').text()).toBe('running')
     expect(wrapper.find('[data-testid="first-run-wizard-handoff-open-run"]').attributes('data-route')).toBe('run-detail')
   })
@@ -239,6 +244,7 @@ describe('OnboardingOutcomeResult - success and change facts', () => {
     const review = wrapper.find('[data-testid="first-run-wizard-change-review"]')
     expect(review.text()).toContain('approved')
     expect(review.text()).toContain('review-1')
+    expect(review.text()).toContain('Review ID: review-1')
     expect(wrapper.find('[data-testid="first-run-wizard-change-review-link"]').attributes('href')).toBe('https://github.com/acme/repo/pull/9#review')
     expect(wrapper.find('[data-testid="first-run-wizard-reported-change"]').exists()).toBe(false)
   })

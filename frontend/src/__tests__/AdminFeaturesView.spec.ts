@@ -1,11 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { api } from '../lib/api/client'
 import { isNavItemVisible, type NavItem } from '../config/navigation'
 import { useNavVisibilityContext } from '../composables/useNavVisibilityContext'
 import { usePlanStore } from '../stores/planStore'
 import AdminFeaturesView from '../views/AdminFeaturesView.vue'
+
+// Every test mounts the view; unmount after each test so pending plan and
+// capability requests cannot settle into a later spec's shared API mock.
+enableAutoUnmount(afterEach)
 
 const authState = vi.hoisted(() => ({ isSystemAdmin: false }))
 

@@ -79,6 +79,17 @@ class _NestedTransaction:
         return False
 
 
+_IMPORT_WORKSPACE_ID = uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _mock_import_default_workspace(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """FAR-3746: imports resolve the Default workspace explicitly; stub it here."""
+    resolver = AsyncMock(return_value=SimpleNamespace(id=_IMPORT_WORKSPACE_ID))
+    monkeypatch.setattr("farna.db.crud.workspace.ensure_default_workspace", resolver)
+    return resolver
+
+
 class _FakeSession:
     """Async mock session that also supports ``async with session.begin_nested()``."""
 
@@ -854,6 +865,7 @@ def _pipeline_fakes() -> dict[str, Any]:
         visibility="org",
         # FAR-1883: a bounded capacity-queue timeout must survive export.
         queue_timeout_seconds=3600,
+        queue_priority=7,
     )
     agent = SimpleNamespace(
         id=agent_id,
@@ -883,6 +895,8 @@ def _pipeline_fakes() -> dict[str, Any]:
         hitl_review_config=None,
         retry={"max_attempts": 2, "backoff": 1.0, "on": ["error"]},
         on_failure_target=str(uuid.uuid4()),
+        max_iterations=3,
+        default_target=str(uuid.uuid4()),
     )
     return {
         "pipeline": pipeline,
@@ -961,6 +975,7 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
     assert bundle["pipeline"]["name"] == "My Pipeline"
     assert bundle["pipeline"]["node_timeout_seconds"] == 600
     assert bundle["pipeline"]["queue_timeout_seconds"] == 3600
+    assert bundle["pipeline"]["queue_priority"] == 7
     assert bundle["pipeline"]["retry_policy"] == {"on": ["failure"], "max_retries": 2}
     assert "owner_team_id" not in bundle["pipeline"]
     assert bundle["pipeline"]["visibility"] == "org"
@@ -1003,6 +1018,8 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
             "hitl_review_config": None,
             "retry": fakes["edge"].retry,
             "on_failure_target": fakes["edge"].on_failure_target,
+            "max_iterations": 3,
+            "default_target": fakes["edge"].default_target,
         }
     ]
 
@@ -1081,6 +1098,8 @@ async def test_export_pipeline_bundle_without_graph_nodes(monkeypatch: pytest.Mo
             "hitl_review_config": None,
             "retry": fakes["edge"].retry,
             "on_failure_target": fakes["edge"].on_failure_target,
+            "max_iterations": 3,
+            "default_target": fakes["edge"].default_target,
         }
     ]
 
@@ -1378,6 +1397,8 @@ async def test_export_pipeline_bundle_v2_yaml_shape(monkeypatch: pytest.MonkeyPa
     assert workflow["triggers"] == [{"name": "Nightly sync", "trigger_type": "cron", "config": {"schedule": "* * * * *"}, "active": True}]
     assert workflow["agents"][0]["name"] == "Agent A"
     assert workflow["edges"][0]["edge_type"] == "normal"
+    assert workflow["edges"][0]["max_iterations"] == 3
+    assert workflow["edges"][0]["default_target"] == fakes["edge"].default_target
 
 
 async def test_export_pipeline_bundle_v2_falls_back_on_trigger_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2150,6 +2171,8 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     assert created["pipeline"].await_args.kwargs["queue_timeout_seconds"] == 3600
     assert created["pipeline"].await_args.kwargs["config_json"] == policy
     assert created["pipeline"].await_args.kwargs["owner_team_id"] is None
+    # FAR-3746 / ADR 077 §10: import resolves and passes an explicit workspace id.
+    assert created["pipeline"].await_args.kwargs["workspace_id"] == _IMPORT_WORKSPACE_ID
     assert created["pipeline"].await_args.kwargs["visibility"] == "org"
     assert created["prim"].await_args.kwargs["slug"] == "imported"
     assert created["prim"].await_args.kwargs["tags"] == ["imported"]
@@ -2187,6 +2210,28 @@ async def test_materialize_rejects_invalid_config_json_policy(monkeypatch: pytes
     created["prim"].assert_not_awaited()
 
 
+async def test_materialize_rejects_invalid_endpoint_profile_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    created = _patch_crud(monkeypatch)
+    schema_id = str(uuid.uuid4())
+    bundle = _make_bundle(
+        pipeline={"config_json": {"endpoint_profile": {"profile": "gateway", "base_url": "http://example.com"}}},
+        schemas=[
+            {
+                "id": schema_id,
+                "name": "Schema A",
+                "description": "sd",
+                "abstract_name": "abs",
+                "latest_version": "1.0",
+                "definition_json": {"type": "object"},
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match=r"endpoint_profile\.invalid_endpoint"):
+        await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
+    created["schema"].assert_not_awaited()
+    created["pipeline"].assert_not_awaited()
+
+
 async def test_materialize_absent_queue_timeout_imports_as_null(monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-1883: a bundle with no ``queue_timeout_seconds`` key (every bundle
     exported before the column existed) imports as NULL — the shipped
@@ -2198,6 +2243,20 @@ async def test_materialize_absent_queue_timeout_imports_as_null(monkeypatch: pyt
     bundle = _make_bundle()
     await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
     assert created["pipeline"].await_args.kwargs["queue_timeout_seconds"] is None
+
+
+async def test_materialize_queue_priority_round_trips_and_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3739: the exported queue_priority imports; an old bundle without it
+    defaults to 5."""
+    created = _patch_crud(monkeypatch)
+    bundle = _make_bundle()
+    bundle["pipeline"]["queue_priority"] = 7
+    await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
+    assert created["pipeline"].await_args.kwargs["queue_priority"] == 7
+
+    legacy_bundle = _make_bundle()
+    await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, legacy_bundle)
+    assert created["pipeline"].await_args.kwargs["queue_priority"] == 5
 
 
 async def test_materialize_warns_on_schemaless_manual_node(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2429,6 +2488,33 @@ async def test_materialize_carries_edge_failure_policy(monkeypatch: pytest.Monke
     added_edge = session.add.call_args.args[0]
     assert added_edge.retry == retry
     assert added_edge.on_failure_target == compensation_target
+
+
+async def test_materialize_carries_loop_edge_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3651: a bundle-imported loop edge keeps its cap and exit target."""
+    _patch_crud(monkeypatch)
+    session = _FakeSession()
+    exit_target = str(uuid.uuid4())
+    bundle = _make_bundle(
+        pipeline={"name": "Imported", "graph_nodes_json": [], "retry_policy": {}},
+        edges=[
+            {
+                "id": str(uuid.uuid4()),
+                "source_node_id": str(uuid.uuid4()),
+                "target_node_id": str(uuid.uuid4()),
+                "edge_type": "loop",
+                "max_iterations": 4,
+                "default_target": exit_target,
+            }
+        ],
+    )
+    result = await materialize_import(session, _ORG_ID, _ACCOUNT_ID, bundle)
+
+    assert result["edge_count"] == 1
+    added_edge = session.add.call_args.args[0]
+    assert added_edge.edge_type == "loop"
+    assert added_edge.max_iterations == 4
+    assert added_edge.default_target == exit_target
 
 
 async def test_materialize_warns_on_unresolved_agent_refs(monkeypatch: pytest.MonkeyPatch) -> None:

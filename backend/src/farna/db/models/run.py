@@ -246,6 +246,10 @@ class Run(OrgScoped):
             CK_RUNS_STATUS_SQL,
             name="ck_runs_status",
         ),
+        CheckConstraint(
+            "queue_priority BETWEEN 0 AND 9",
+            name="ck_runs_queue_priority",
+        ),
         UniqueConstraint("organisation_id", "run_number", name="uq_runs_org_run_number"),
         # Probe sample query (organisation_id, started_at) — migration 0066.
         Index("ix_runs_probe", "organisation_id", "started_at"),
@@ -347,6 +351,15 @@ class Run(OrgScoped):
             postgresql_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
             sqlite_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
         ),
+        Index(
+            "ix_runs_reconcile_candidate_page",
+            "organisation_id",
+            "queue_priority",
+            "created_at",
+            "id",
+            postgresql_where=text(_STATUS_IN_PREFIX + storage_status_sql_in_list(REDISPATCHABLE_STATUSES) + ")"),
+            sqlite_where=text(_STATUS_IN_PREFIX + storage_status_sql_in_list(REDISPATCHABLE_STATUSES) + ")"),
+        ),
         # FAR-153 / §15.1 — the two partial unique indexes that REPLACE the
         # former global UNIQUE(langgraph_thread_id) (dropped by migration
         # 0302_runs_run_grouping):
@@ -442,6 +455,7 @@ class Run(OrgScoped):
     run_group_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True, index=True)
     run_group_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     run_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    queue_priority: Mapped[int] = mapped_column(Integer, nullable=False, default=5, server_default="5")
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), index=True)
     # ADR 070 §4 / Phase 1A - the LEGACY-UNOWNED marker.
     #

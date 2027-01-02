@@ -84,6 +84,7 @@ def _run(snapshot: PipelineSnapshot | None) -> Run:
         status="complete",
         trigger_type="manual",
         run_number=1,
+        queue_priority=5,
         execution_origin=None,
     )
 
@@ -101,6 +102,7 @@ def _binding_snapshot(run: Run) -> dict[str, Any]:
                 "slot": "execution_environment",
                 "binding_config": {
                     "environment_profile": {"provider_type": "e2b", "network_policy": "none"},
+                    "egress_mediation": {"mode": "required", "mediated": False, "network": None, "error": None},
                     "conformance_agents": [
                         {
                             "agent_id": _AGENT_ID,
@@ -231,6 +233,7 @@ def _base_run() -> SimpleNamespace:
         status="complete",
         trigger_type="manual",
         execution_origin=None,
+        queue_priority=5,
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
         started_at=None,
         completed_at=None,

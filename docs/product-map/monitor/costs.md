@@ -186,7 +186,6 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
 - [x] The verification canary (`cost_controller/probe.py`, spec §4.7) and system
       config are unit-covered alongside the gate itself
       <!-- behaviour: costs-16 | tests: backend/tests/unit/core/cost_controller/test_cost_probe.py::test_evaluate_run_ok_when_total_matches_sum, backend/tests/unit/core/cost_controller/test_cost_probe.py::test_evaluate_run_mismatch_when_total_differs, backend/tests/unit/core/cost_controller/test_cost_probe.py::test_evaluate_run_excludes_non_billable_components -->
-
 ## Known Gaps
 
 - **`model` export granularity is per cost-component, not per model-backend
@@ -284,3 +283,37 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
   error matrix now patches `get_cost_export_rows`. The residual narrowing gap
   ("model granularity is per cost-component, not per model-backend identifier")
   is tracked in Known Gaps above.
+- 2026-12-28: **FAR-3613 budget reservation at admission** - org and team daily
+  spend limits now also reserve an estimated amount atomically when a run is
+  admitted, refuse with `budget.reservation_exceeded` (REST 409 problem carries
+  `code` plus a human-readable `detail` string embedding the scope and amounts
+  for authenticated callers; unauthenticated webhook delivery refusals strip
+  the amounts and keep only the scope; MCP carries the full structured detail
+  dict; trigger paths record a `spend_limit_reached` TriggerEvent skip), release
+  or settle the reservation at
+  terminal state, and sweep terminal/missing-run reservations in the dispatcher
+  reconcile pass. Admission uses the invariant
+  `spent + reserved + estimate <= limit + tolerance` per org/team scope. The
+  estimate defaults to `1.000000` USD via
+  `FARNA_CONTROL_RUN_BUDGET_RESERVATION_USD` and tolerance defaults to `0.000000`
+  via `FARNA_CONTROL_RUN_BUDGET_OVERSHOOT_TOLERANCE_USD` (both read per call; an
+  absent or blank value falls back silently to the default, while malformed,
+  non-finite or negative values log a warning and fall back to the default).
+  Actual run spend can still exceed the reserved estimate and is settled to the
+  real amount; the tolerance is zero by default so no overshoot is admitted
+  without explicit configuration.
+- 2026-12-30: **FAR-3700 prune terminal budget reservations and run-purge cleanup** -
+  the dispatcher reconcile sweep now prunes terminal (`settled`/`released`)
+  `run_budget_reservations` rows once `COALESCE(settled_at, created_at)` is older
+  than the 90-day retention window (`RUN_BUDGET_RESERVATION_RETENTION_DAYS`,
+  aligned with the run-retention and trigger-event cleanup windows), in bounded
+  locks-skipping batches, never touching `active` rows; migration
+  `0416_run_budget_reservations_terminal_prune_index` adds the matching partial
+  expression index. Run-retention purges (`purge_runs`,
+  `batch_delete_old_terminal_runs`) release any still-active reservation for the
+  purged run ids and delete those runs' reservation rows before deleting the
+  runs. `run_id` deliberately stays a plain key with no foreign key to `runs`:
+  an admission reservation is flushed before its run row is inserted, and a
+  reservation whose run is missing is a releasable orphan, whereas an
+  `ON DELETE CASCADE` would drop an active row without decrementing the daily
+  reserved counter.

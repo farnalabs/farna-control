@@ -1,11 +1,37 @@
 """Shared types for graph validation."""
 
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal, TypeGuard
 
 from farna.util.uuid import try_parse_uuid, try_parse_uuids
 
-__all__ = ["ValidationIssue", "ValidationResult", "try_parse_uuid", "try_parse_uuids"]
+__all__ = [
+    "ValidationIssue",
+    "ValidationResult",
+    "is_non_negative_int",
+    "try_parse_uuid",
+    "try_parse_uuids",
+    "validate_edge_max_iterations",
+]
+
+
+def is_non_negative_int(value: object) -> TypeGuard[int]:
+    """True for a genuine (non-bool) int that is >= 0."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def validate_edge_max_iterations(value: Any) -> int | None:
+    """Field-validator body for an edge ``max_iterations`` on a write model.
+
+    Uses :func:`is_non_negative_int`, the same predicate ``GraphValidator``
+    applies, so the REST and CLI write models cannot drift from validation.
+    """
+    if value is None:
+        return None
+    if not is_non_negative_int(value):
+        raise ValueError("max_iterations must be a non-negative integer")
+    return value
+
 
 # Canonical graph payload field sets.
 #

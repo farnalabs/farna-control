@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
@@ -462,3 +463,63 @@ class TestApplyOptimizedPrompt:
             json={"suggested_prompt": ""},
         )
         assert resp.status_code == 422
+
+    def test_apply_returns_422_when_version_is_current(self, client: TestClient) -> None:
+        resp = client.post(
+            f"/api/v1/agents/{_AGENT_ID}/prompts/current/apply",
+            json={"suggested_prompt": "Improved prompt"},
+        )
+        assert resp.status_code == 422
+        assert resp.json()["detail"] == "Version label 'current' is reserved"
+
+    def test_apply_returns_404_when_agent_belongs_to_another_org(self, client: TestClient) -> None:
+        foreign_agent = _make_agent()
+        foreign_agent.organisation_id = uuid.uuid4()
+
+        with (
+            patch("farna.api.routes.agents.get_agent", return_value=foreign_agent),
+            patch("farna.api.routes.agents.set_rls_org"),
+            patch("farna.api.routes.agents.enforce_agent_row_secret_use", new=AsyncMock()),
+        ):
+            resp = client.post(
+                _APPLY_URL,
+                json={"suggested_prompt": "Improved prompt"},
+            )
+        assert resp.status_code == 404
+
+    @pytest.mark.parametrize(
+        ("exc", "expected_status"),
+        [
+            (IntegrityError("stmt", {}, Exception()), 409),
+            (ProgrammingError("stmt", {}, Exception()), 501),
+        ],
+        ids=["integrity-409", "programming-501"],
+    )
+    def test_apply_maps_write_errors(
+        self,
+        client: TestClient,
+        exc: Exception,
+        expected_status: int,
+    ) -> None:
+        with (
+            patch("farna.api.routes.agents.add_prompt_version", side_effect=exc),
+            patch("farna.api.routes.agents.set_rls_org"),
+            patch("farna.api.routes.agents.enforce_agent_row_secret_use", new=AsyncMock()),
+        ):
+            resp = client.post(
+                _APPLY_URL,
+                json={"suggested_prompt": "Improved prompt"},
+            )
+        assert resp.status_code == expected_status
+
+    def test_apply_returns_500_on_unexpected_error(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.agents.add_prompt_version", side_effect=RuntimeError("boom")),
+            patch("farna.api.routes.agents.set_rls_org"),
+            patch("farna.api.routes.agents.enforce_agent_row_secret_use", new=AsyncMock()),
+        ):
+            resp = client.post(
+                _APPLY_URL,
+                json={"suggested_prompt": "Improved prompt"},
+            )
+        assert resp.status_code == 500

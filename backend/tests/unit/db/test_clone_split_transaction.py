@@ -107,6 +107,7 @@ def _make_source() -> _Row:
         visibility="org",
         owner_team_id=None,
         max_concurrent_runs=5,
+        queue_priority=5,
         lock_wait_timeout_seconds=300,
         node_timeout_seconds=300,
         run_context_defaults={},
@@ -496,6 +497,8 @@ async def test_clone_preserves_non_default_edge_ports(monkeypatch: pytest.Monkey
         hitl_review_config=None,
         source_port="custom_out",
         target_port="custom_in",
+        max_iterations=3,
+        default_target=_NODE_A,
     )
     read_session = _make_read_session(
         events=[],
@@ -523,6 +526,8 @@ async def test_clone_preserves_non_default_edge_ports(monkeypatch: pytest.Monkey
     # back to the legacy "out"/"in" defaults.
     assert cloned_edge.source_port == "custom_out"
     assert cloned_edge.target_port == "custom_in"
+    assert cloned_edge.max_iterations == 3
+    assert cloned_edge.default_target == _NODE_A
 
 
 async def test_clone_edges_coalesces_null_ports_to_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -543,10 +548,12 @@ async def test_clone_edges_coalesces_null_ports_to_default(monkeypatch: pytest.M
         {
             "source_node_id": uuid.UUID(_NODE_A),
             "target_node_id": uuid.UUID(_NODE_B),
-            "edge_type": "normal",
+            "edge_type": "loop",
             "hitl_review_config": None,
             "source_port": None,
             "target_port": None,
+            "max_iterations": 5,
+            "default_target": _NODE_B,
         }
     ]
     await _clone_edges(
@@ -562,6 +569,8 @@ async def test_clone_edges_coalesces_null_ports_to_default(monkeypatch: pytest.M
     cloned_edge = added[0]
     assert cloned_edge.source_port == "out"
     assert cloned_edge.target_port == "in"
+    assert cloned_edge.max_iterations == 5
+    assert cloned_edge.default_target == _NODE_B
 
 
 async def test_clone_falls_back_to_default_ports_when_source_ports_null(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -644,3 +653,32 @@ async def test_clone_no_gate_edges_emits_no_gate_audit(monkeypatch: pytest.Monke
     )
     gate_events = [c for c in audit.call_args_list if c.kwargs.get("event_type") == "edge_created_with_gate"]
     assert not gate_events
+
+
+async def test_clone_explicit_workspace_is_validated_and_applied() -> None:
+    source = _make_source()
+    source.workspace_id = uuid.uuid4()
+    target_workspace_id = uuid.uuid4()
+    read_session = _make_read_session(
+        events=[],
+        on_held=None,
+        source=source,
+        edges=[],
+        snapshots=[],
+        pins_by_snap={},
+    )
+    main_session = _make_main_session()
+    with patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()) as require_open:
+        cloned = await clone_pipeline(
+            main_session,
+            org_id=uuid.uuid4(),
+            pipeline_id=source.id,
+            account_id=uuid.uuid4(),
+            org_role="operator",
+            workspace_id=target_workspace_id,
+            _read_session_factory=_read_factory(read_session),
+        )
+    require_open.assert_awaited_once()
+    assert require_open.await_args.kwargs["workspace_id"] == target_workspace_id
+    assert cloned is not None
+    assert cloned.workspace_id == target_workspace_id

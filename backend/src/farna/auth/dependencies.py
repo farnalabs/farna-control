@@ -18,6 +18,7 @@ from farna.auth.jwt import (
 )
 from farna.auth.permissions import _clamp_role
 from farna.core.logging_config import org_id_var
+from farna.db.rls import CREDENTIAL_SCOPE_ORG, set_rls_credential_scope
 from farna.settings import Settings, get_settings
 
 if TYPE_CHECKING:
@@ -31,6 +32,7 @@ PrincipalT = TypeVar("PrincipalT", bound=AuthenticatedPrincipal)
 
 _bearer = HTTPBearer()
 _bearer_optional = HTTPBearer(auto_error=False)
+_WWW_AUTHENTICATE_HEADER = "WWW-Authenticate"
 
 
 class InvalidToken(HTTPException):
@@ -38,7 +40,7 @@ class InvalidToken(HTTPException):
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=detail,
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE_HEADER: "Bearer"},
         )
 
 
@@ -55,7 +57,7 @@ class AccountNotFound(HTTPException):
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account not found. Please log in again.",
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE_HEADER: "Bearer"},
         )
 
 
@@ -64,7 +66,7 @@ class OrganisationNotFound(HTTPException):
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Organisation not found. Please log in again.",
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE_HEADER: "Bearer"},
         )
 
 
@@ -79,6 +81,47 @@ class OrganisationMembershipNotFound(HTTPException):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Organisation membership required",
         )
+
+
+def credential_scope_for_principal(principal: AuthenticatedPrincipal) -> str | None:
+    """Return the ADR 070 §5 RLS credential-scope value for *principal*, else ``None``.
+
+    Derived only from the server-stamped fields of the resolved principal: an
+    org-scoped API key with no team (``via_api_key``, ``key_scope == 'org'`` and
+    ``team_id is None``) gets ``CREDENTIAL_SCOPE_ORG``. A browser JWT, a
+    user-scoped key, a team-scoped key and an unknown scope all get ``None``
+    (the GUC stays unset). A missing field reads as its fail-closed default, so
+    a lightweight principal stand-in never gains the arm.
+    """
+    # Lazy import: pulling auth.api_key (feature-flag registry) into this
+    # module's import time would widen the auth dependency graph.
+    from farna.auth.api_key import KEY_SCOPE_ORG
+
+    if not getattr(principal, "via_api_key", False):
+        return None
+    if getattr(principal, "team_id", None) is not None:
+        return None
+    if getattr(principal, "key_scope", None) != KEY_SCOPE_ORG:
+        return None
+    return CREDENTIAL_SCOPE_ORG
+
+
+async def set_rls_credential_scope_for_principal(
+    session: AsyncSession,
+    principal: AuthenticatedPrincipal,
+) -> None:
+    """Bind ``app.credential_scope`` on *session* from the resolved *principal*.
+
+    The ONE call shape request-path transactions use. The value is derived from
+    the server-side principal (:func:`credential_scope_for_principal`) and is a
+    no-op for every principal that is not an org-scoped API key with no team.
+    Its only input is the resolved principal, so no client-supplied value can
+    reach the underlying GUC setter through it.
+    """
+    scope = credential_scope_for_principal(principal)
+    if scope is None:
+        return
+    await set_rls_credential_scope(session, scope)
 
 
 def bind_principal_context(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
@@ -193,12 +236,15 @@ async def get_current_tenant_user_or_api_key(
     """Tenant principal from either a user JWT or an org API key (``mk_``).
 
     API keys are the documented credential for CI/CD and external agents
-    (PRD §9.3 / §5.2): ``runner`` keys can trigger runs and call read
-    endpoints; ``operator`` keys are reserved for future HITL-approval
-    wiring. This dependency is only wired into ``trigger_run`` and
-    ``get_run_status`` — the HITL-approval routes (``observe_run_node``,
-    ``recover_run_node``) and other write endpoints still require a user
-    JWT, so API keys cannot approve gates or modify pipelines.
+    (PRD §9.3 / §5.2): ``runner`` keys can trigger runs, call read endpoints,
+    and submit run-scoped tool events; ``operator`` keys are reserved for
+    future HITL-approval wiring. This dependency is wired into
+    ``trigger_run``, ``get_run_status``, the run-scoped tool-event ingest
+    dependency, and several API-key-accepting routes (including tags, model
+    backends, triggers, service accounts and ``/me``). The HITL-approval
+    routes (``observe_run_node``, ``recover_run_node``) and other endpoints
+    that still depend on :func:`get_current_tenant_user` require a user JWT,
+    so API keys cannot approve gates or modify those resources.
 
     Note that FAR-681 threads a team-scoped key's ``team_id`` into the
     returned principal: team-scoped keys carry a hard team boundary enforced
@@ -424,6 +470,9 @@ def _bind_api_key_principal(
     key_scope = getattr(key, "scope", None)
     key_scope = key_scope if isinstance(key_scope, str) else None
     human_linked_owner = key_scope == KEY_SCOPE_USER and owner_kind == KIND_HUMAN
+    raw_key_id = getattr(key, "id", None)
+    raw_key_run_id = getattr(key, "run_id", None)
+    raw_key_role = getattr(key, "role", None)
     return bind_principal_context(
         request,
         TenantPrincipal(
@@ -454,6 +503,9 @@ def _bind_api_key_principal(
             # human principal kind, so the audit stamp records the human rather
             # than omitting the kind for every programmatic credential.
             principal_kind=KIND_HUMAN if human_linked_owner else None,
+            api_key_id=raw_key_id if isinstance(raw_key_id, uuid.UUID) else None,
+            api_key_run_id=raw_key_run_id if isinstance(raw_key_run_id, uuid.UUID) else None,
+            api_key_role=raw_key_role if isinstance(raw_key_role, str) else None,
         ),
     )
 

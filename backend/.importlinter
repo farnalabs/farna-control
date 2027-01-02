@@ -154,8 +154,8 @@ ignore_imports =
     farna.db.crud.run -> farna.core.guardrails
     # FAR-209 Track B — output-side interception: db.crud.run's guardrail
     # selection seams ALSO invoke the output-point exclusion helper
-    # (exclude_output_interception_definitions) so the input pass never sees
-    # an output-point def. Same narrow cross-boundary category as the FAR-208
+    # (exclude_non_input_interception_definitions) so the input pass never sees
+    # an output-point or loop-point def. Same narrow cross-boundary category as the FAR-208
     # exemption above: db.crud.run only invokes the filter helper; all
     # guardrail logic stays in core.
     farna.db.crud.run -> farna.core.guardrails.output_intercept
@@ -281,6 +281,14 @@ ignore_imports =
     # db.crud.pipeline only invokes the seed entry point; all config parsing
     # and row building stays in core.guardrails.materialise.
     farna.db.crud.pipeline -> farna.core.guardrails.materialise
+    # FAR-3377 EGRESS-03: endpoint-profile mint validation lives in the
+    # top-level neutral farna.endpoint_profiles leaf and reuses the one shared
+    # base-URL validation floor in core.model_backend_endpoints (FAR-2046), so a
+    # profile can never be blessed at bind time and rejected at mint time. The
+    # leaf only validates the closed profile schema and endpoint URL; no other
+    # core business logic flows into db.
+    farna.endpoint_profiles -> farna.core.model_backend_endpoints
+    farna.endpoint_profiles -> farna.core.provider_endpoints
 
 [importlinter:contract:connectors-do-not-import-core]
 name = Connectors don't reach into core

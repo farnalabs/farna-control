@@ -14,11 +14,13 @@ const completeRun = {
   run_id: 'run-1',
   status: 'complete',
   pipeline_id: 'pipe-1',
+  queue_priority: 5,
   langgraph_thread_id: 'thread-1',
   child_runs_cost_usd: '0',
   child_runs_count: 0,
   aggregate_cost_usd: '0',
   gate_fired: false,
+  execution_attempt_count: 0,
   run_classification: {
     delivered_pr_urls: [
       'https://github.com/acme/repo/pull/7',

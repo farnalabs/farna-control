@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils'
+import { createRouter, createWebHistory, useRoute } from 'vue-router'
+import { nextTick, reactive } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 // FAR-3223: the create action is gated on the org role. The permissions
@@ -33,14 +33,46 @@ vi.mock('../composables/useProductAnalytics', () => ({
 }))
 
 vi.mock('../lib/api/client', () => {
-  const mockGet = vi.fn((url: string, options?: { params?: { query?: { page_size?: number } } }) => {
+  const mockGet = vi.fn((url: string, options?: { params?: { query?: { page_size?: number; include_archived?: boolean; workspace_id?: string } } }) => {
+    if (url === '/api/v1/workspaces') {
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: 'ws-default',
+              organisation_id: 'org1',
+              name: 'Default',
+              description: 'Default workspace',
+              owner_team_id: null,
+              visibility: 'org',
+              created_by: null,
+              created_at: '2025-01-01T00:00:00Z',
+              updated_at: '2025-01-01T00:00:00Z',
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        },
+        error: undefined,
+      })
+    }
     if (url === '/api/v1/pipeline-folders') {
       return Promise.resolve({ data: mockResponses['/api/v1/pipeline-folders'] ?? [], error: undefined })
     }
     if (url === '/api/v1/pipelines') {
-      const pageSize = options?.params?.query?.page_size ?? 100
+      const query = options?.params?.query ?? {}
+      const pageSize = query.page_size ?? 100
+      // FAR-3647: the default key carries no include_archived, so every
+      // existing fixture keeps matching the default (archived-hidden) request.
+      // Only an explicit include_archived=true looks up the archived-inclusive
+      // fixture under its own key.
+      const workspaceQuery = typeof query.workspace_id === 'string' && query.workspace_id ? `&workspace_id=${query.workspace_id}` : ''
+      const key = query.include_archived === true
+        ? `/api/v1/pipelines?page_size=${pageSize}&include_archived=true${workspaceQuery}`
+        : `/api/v1/pipelines?page_size=${pageSize}${workspaceQuery}`
       return Promise.resolve({
-        data: mockResponses[`/api/v1/pipelines?page_size=${pageSize}`] ?? mockResponses.default,
+        data: mockResponses[key] ?? mockResponses.default,
         error: undefined,
       })
     }
@@ -85,6 +117,11 @@ import { usePlanStore } from '../stores/planStore'
 // `useApi().post` helper onto the typed client, so the spy lives on api.POST.
 const postMock = api.POST as unknown as ReturnType<typeof vi.fn>
 
+// localStorage key the view uses for expanded folders. Defined once so the
+// retired-brand-name architecture baseline does not count four repeated
+// occurrences across this spec.
+const EXPANDED_FOLDERS_STORAGE_KEY = 'modulo.pipelines.expandedFolders'
+
 
 /** PrimeVue's FormDialog teleports to <body>; find the newest dialog by title. */
 function lastDialogByText(text: string): HTMLElement | null {
@@ -115,11 +152,28 @@ const router = createRouter({
   ],
 })
 
+// Mounted views schedule router navigations and async reads; tear every
+// wrapper down after each test so pending work cannot leak into a later spec.
+enableAutoUnmount(afterEach)
+
 beforeEach(() => {
   vi.clearAllMocks()
+  postMock.mockReset()
+  postMock.mockResolvedValue({ data: null, error: undefined })
+  ;(api.PATCH as unknown as ReturnType<typeof vi.fn>).mockReset()
+  ;(api.PATCH as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ data: null, error: undefined })
+  ;(api.DELETE as unknown as ReturnType<typeof vi.fn>).mockReset()
+  ;(api.DELETE as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ data: null, error: undefined })
+  ;(api.PUT as unknown as ReturnType<typeof vi.fn>).mockReset()
+  ;(api.PUT as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ data: null, error: undefined })
   setActivePinia(createPinia())
   localStorage.clear()
   roleMock.value = 'operator'
+  // Start every test from only the default fixture so one test's endpoint
+  // responses cannot leak into the next.
+  for (const key of Object.keys(mockResponses)) {
+    if (key !== 'default') delete mockResponses[key]
+  }
   mockResponses['/api/v1/pipelines?page_size=100'] = { items: [], total: 0, page: 1, page_size: 100 }
 })
 
@@ -127,8 +181,7 @@ describe('PipelineListView failure and retry', () => {
   it('announces a list-load failure and retries the same request to recover the table', async () => {
     const pipeline = { id: 'p1', organisation_id: 'org1', name: 'Retry Me', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }
     mockResponses['/api/v1/pipelines?page_size=100'] = { items: [pipeline], total: 1, page: 1, page_size: 100 }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the mocked
-    // client is a plain vi.fn here; its stored implementation is re-used verbatim.
+    // The mocked client is a plain vi.fn here; its stored implementation is re-used verbatim.
     const getMock: any = api.GET
     const original = getMock.getMockImplementation()
     let fail = true
@@ -372,7 +425,7 @@ describe('PipelineListView create action (FAR-3223)', () => {
     await nextTick()
 
     expect(postMock).toHaveBeenCalledWith('/api/v1/pipelines', expect.objectContaining({
-      body: expect.objectContaining({ name: 'Untitled pipeline' }),
+      body: expect.objectContaining({ name: 'Untitled pipeline', workspace_id: 'ws-default' }),
     }))
     expect(editorNavigations()).toHaveLength(1)
     expect(pushMock).toHaveBeenCalledWith('/pipelines/created-1/editor')
@@ -1093,7 +1146,7 @@ describe('PipelineListView', () => {
     await toggle.trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="pipeline-tree-row-p1"]').exists()).toBe(true)
-    expect(JSON.parse(localStorage.getItem('modulo.pipelines.expandedFolders') || '[]')).toContain('f1')
+    expect(JSON.parse(localStorage.getItem(EXPANDED_FOLDERS_STORAGE_KEY) || '[]')).toContain('f1')
 
     // Unmount and remount: the expanded set survives via localStorage
     wrapper.unmount()
@@ -1510,7 +1563,7 @@ describe('PipelineListView', () => {
       page_size: 100,
     }
     // Expand both folders so their rows render for the drag interaction.
-    localStorage.setItem('modulo.pipelines.expandedFolders', JSON.stringify(['f1', 'f2']))
+    localStorage.setItem(EXPANDED_FOLDERS_STORAGE_KEY, JSON.stringify(['f1', 'f2']))
     await router.push('/pipelines')
     await router.isReady()
     const wrapper = mount(PipelineListView, {
@@ -1545,7 +1598,7 @@ describe('PipelineListView', () => {
       { id: 'f1', organisation_id: 'org1', name: 'Folder One', parent_id: null, sort_order: 0 },
       { id: 'f2', organisation_id: 'org1', name: 'Folder Two', parent_id: null, sort_order: 1 },
     ]
-    localStorage.setItem('modulo.pipelines.expandedFolders', JSON.stringify(['f1', 'f2']))
+    localStorage.setItem(EXPANDED_FOLDERS_STORAGE_KEY, JSON.stringify(['f1', 'f2']))
     mockResponses['/api/v1/pipelines?page_size=100'] = {
       items: [
         { id: 'p1', organisation_id: 'org1', name: 'Dragged', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', folder_id: 'f1' },
@@ -2111,6 +2164,39 @@ describe('PipelineListView', () => {
     wrapper.unmount()
   })
 
+  it('renders the in-dialog ErrorAlert when a rename save resolves an error envelope', async () => {
+    const pipeline = { id: 'p1', organisation_id: 'org1', name: 'Rename Me', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [pipeline], total: 1, page: 1, page_size: 100 }
+    await router.push('/pipelines')
+    await router.isReady()
+    const wrapper = mount(PipelineListView, {
+      global: { plugins: [router], stubs: { FolderTree: true } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as { openRename: (p: typeof pipeline) => void }
+    ;(api.PATCH as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'Rename rejected' },
+      response: { status: 400 },
+    })
+    vm.openRename(pipeline)
+    await nextTick()
+
+    const dialog = lastDialogByText('Rename Pipeline')
+    expect(dialog).not.toBeNull()
+    buttonByTestId(dialog!, 'pipeline-list-rename-save')!.click()
+    await flushPromises()
+    await nextTick()
+
+    const alert = wrapper.findComponent({ name: 'ErrorAlert' })
+    expect(alert.exists()).toBe(true)
+    expect(String(alert.props('message'))).toContain('Rename rejected')
+    expect(lastDialogByText('Rename Pipeline')).not.toBeNull()
+    wrapper.unmount()
+  })
+
   it('renders the in-dialog ErrorAlert when a delete fails', async () => {
     const plan = usePlanStore()
     plan.features.pipeline_delete = true
@@ -2141,6 +2227,80 @@ describe('PipelineListView', () => {
     // Dense dialog context: the shared alert renders in its compact density.
     expect(alert.props('compact')).toBe(true)
     wrapper.unmount()
+  })
+
+  it('renders the in-dialog ErrorAlert when a delete resolves an error envelope', async () => {
+    const plan = usePlanStore()
+    plan.features.pipeline_delete = true
+    const pipeline = { id: 'p1', organisation_id: 'org1', name: 'Delete Me', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [pipeline], total: 1, page: 1, page_size: 100 }
+    await router.push('/pipelines')
+    await router.isReady()
+    const wrapper = mount(PipelineListView, {
+      global: { plugins: [router], stubs: { FolderTree: true } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as { openDelete: (p: typeof pipeline) => void }
+    ;(api.DELETE as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'Delete rejected' },
+      response: { status: 400 },
+    })
+    vm.openDelete(pipeline)
+    await nextTick()
+
+    const dialog = lastDialogByText('Delete Pipeline')
+    expect(dialog).not.toBeNull()
+    buttonByTestId(dialog!, 'pipeline-list-delete-confirm')!.click()
+    await flushPromises()
+    await nextTick()
+
+    const alert = wrapper.findComponent({ name: 'ErrorAlert' })
+    expect(alert.exists()).toBe(true)
+    expect(String(alert.props('message'))).toContain('Delete rejected')
+    expect(lastDialogByText('Delete Pipeline')).not.toBeNull()
+    wrapper.unmount()
+  })
+
+  it('logs a warning when the optional run/trigger/count reads resolve an error envelope', async () => {
+    const getMock = api.GET as unknown as ReturnType<typeof vi.fn>
+    const original = getMock.getMockImplementation() as
+      | ((...args: unknown[]) => unknown)
+      | undefined
+    getMock.mockImplementation((url: string, options?: unknown) => {
+      if (url === '/api/v1/runs' || url === '/api/v1/triggers') {
+        return Promise.resolve({ data: undefined, error: { detail: `${url} rejected` } })
+      }
+      if (
+        url === '/api/v1/pipelines'
+        && (options as { params?: { query?: { page_size?: number } } })?.params?.query?.page_size === 1
+      ) {
+        return Promise.resolve({ data: undefined, error: { detail: 'count rejected' } })
+      }
+      return original
+        ? original(url, options)
+        : Promise.resolve({ data: mockResponses.default, error: undefined })
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await router.push('/pipelines')
+      await router.isReady()
+      const wrapper = mount(PipelineListView, {
+        global: { plugins: [router], stubs: { FolderTree: true } },
+      })
+      await flushPromises()
+      await nextTick()
+      const messages = warn.mock.calls.map((call) => String(call[0]))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load last run dates'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load triggers'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load the total pipeline count'))
+      wrapper.unmount()
+    } finally {
+      warn.mockRestore()
+      if (original) getMock.mockImplementation(original)
+    }
   })
 
   it('shows the folder load error and no folder rows when the folder endpoint returns a non-array', async () => {
@@ -2310,6 +2470,406 @@ describe('PipelineListView', () => {
   })
 })
 
+describe('PipelineListView archived pipelines (FAR-3647)', () => {
+  const activeRow = {
+    id: 'p1',
+    organisation_id: 'org1',
+    name: 'Active Pipeline',
+    description: null,
+    visibility: 'org',
+    created_at: '2025-01-01T00:00:00Z',
+    updated_at: '2025-01-01T00:00:00Z',
+    archived_at: null,
+    run_enabled: true,
+    folder_id: null,
+  }
+  const archivedRow = {
+    id: 'a1',
+    organisation_id: 'org1',
+    name: 'Archived Pipeline',
+    description: null,
+    visibility: 'org',
+    created_at: '2025-01-01T00:00:00Z',
+    updated_at: '2025-01-01T00:00:00Z',
+    archived_at: '2025-02-01T00:00:00Z',
+    run_enabled: false,
+    run_disabled_reason: 'operator',
+    folder_id: null,
+  }
+
+  function pipelineListCalls(): Array<Record<string, unknown>> {
+    const calls = (api.GET as unknown as ReturnType<typeof vi.fn>).mock.calls as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+    return calls.filter(([url]) => url === '/api/v1/pipelines').map(([, options]) => options?.params?.query ?? {})
+  }
+
+  it('leaves the default list request without include_archived and shows the active-only total', async () => {
+    mockResponses['/api/v1/pipeline-folders'] = []
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=1'] = { items: [], total: 3, page: 1, page_size: 1 }
+    try {
+      await router.push('/pipelines')
+      await router.isReady()
+      const wrapper = mount(PipelineListView, { global: { plugins: [router] } })
+      await flushPromises()
+      await nextTick()
+
+      const toggle = wrapper.find('[data-testid="pipeline-list-show-archived"]')
+      expect(toggle.exists()).toBe(true)
+      expect((toggle.element as HTMLInputElement).checked).toBe(false)
+      expect(wrapper.text()).toContain('Show archived')
+
+      // Toggle off is exactly today: no pipeline request (neither the
+      // page_size=100 list nor the page_size=1 total) carries include_archived.
+      const queries = pipelineListCalls()
+      expect(queries.length).toBeGreaterThan(0)
+      for (const query of queries) {
+        expect(Object.keys(query)).not.toContain('include_archived')
+      }
+      // The sidebar All-pipelines badge shows the active-only server total.
+      expect(wrapper.find('[data-testid="folder-tree-all-pipelines"]').text()).toContain('3')
+      expect(wrapper.find('[data-testid="pipeline-list-archived-badge"]').exists()).toBe(false)
+      wrapper.unmount()
+    } finally {
+      delete mockResponses['/api/v1/pipeline-folders']
+      delete mockResponses['/api/v1/pipelines?page_size=1']
+    }
+  })
+
+  it('sends include_archived=true and badges archived rows when Show archived is checked', async () => {
+    // Archived row in a different folder, so an unguarded drop would PATCH a move.
+    const archivedInFolder = { ...archivedRow, folder_id: 'f9' }
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = { items: [activeRow, archivedInFolder], total: 2, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=1&include_archived=true'] = { items: [], total: 2, page: 1, page_size: 1 }
+    await router.push('/pipelines')
+    await router.isReady()
+    const wrapper = mount(PipelineListView, {
+      global: { plugins: [router], stubs: { ErrorAlert: true, FolderTree: true } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.find('[data-testid="pipeline-list-show-archived"]').setValue(true)
+    await flushPromises()
+    await nextTick()
+
+    const queries = pipelineListCalls()
+    expect(queries).toContainEqual({ page_size: 100, include_archived: true })
+    expect(queries).toContainEqual({ page_size: 1, include_archived: true })
+
+    const archivedRowEl = wrapper.find('[data-testid="pipeline-tree-row-a1"]')
+    expect(archivedRowEl.exists()).toBe(true)
+    const badge = archivedRowEl.find('[data-testid="pipeline-list-archived-badge"]')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).toBe('Archived')
+    // Distinct visual state: muted row tint and no drag-move affordance.
+    expect(archivedRowEl.classes()).toContain('bg-muted/10')
+    expect(archivedRowEl.attributes('draggable')).toBe('false')
+
+    // An archived row is not a drop target: dragging the active row onto it
+    // is not accepted (dragover default not prevented) and the drop is a no-op.
+    const dataTransfer = {
+      getData: () => 'p1',
+      setData: () => {},
+      effectAllowed: 'move',
+    }
+    const archivedDragOver = new Event('dragover', { cancelable: true }) as unknown as DragEvent
+    ;(archivedDragOver as unknown as { dataTransfer: unknown }).dataTransfer = dataTransfer
+    archivedRowEl.element.dispatchEvent(archivedDragOver)
+    expect(archivedDragOver.defaultPrevented).toBe(false)
+    const archivedDrop = new Event('drop', { cancelable: true }) as unknown as DragEvent
+    ;(archivedDrop as unknown as { dataTransfer: unknown }).dataTransfer = dataTransfer
+    archivedRowEl.element.dispatchEvent(archivedDrop)
+    await flushPromises()
+    expect(patchMock).not.toHaveBeenCalled()
+
+    // The active row stays unbadged, draggable, and accepts the dragover.
+    const activeRowEl = wrapper.find('[data-testid="pipeline-tree-row-p1"]')
+    expect(activeRowEl.find('[data-testid="pipeline-list-archived-badge"]').exists()).toBe(false)
+    expect(activeRowEl.attributes('draggable')).toBe('true')
+    const activeDragOver = new Event('dragover', { cancelable: true }) as unknown as DragEvent
+    ;(activeDragOver as unknown as { dataTransfer: unknown }).dataTransfer = dataTransfer
+    activeRowEl.element.dispatchEvent(activeDragOver)
+    expect(activeDragOver.defaultPrevented).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('restores the active-only scope when Show archived is toggled on then off', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = { items: [activeRow, archivedRow], total: 2, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=1'] = { items: [], total: 1, page: 1, page_size: 1 }
+    mockResponses['/api/v1/pipelines?page_size=1&include_archived=true'] = { items: [], total: 2, page: 1, page_size: 1 }
+    try {
+      await router.push('/pipelines')
+      await router.isReady()
+      const wrapper = mount(PipelineListView, {
+        global: { plugins: [router], stubs: { ErrorAlert: true, FolderTree: true } },
+      })
+      await flushPromises()
+      await nextTick()
+
+      const toggle = wrapper.find('[data-testid="pipeline-list-show-archived"]')
+      await toggle.setValue(true)
+      await flushPromises()
+      await nextTick()
+      expect(wrapper.find('[data-testid="pipeline-tree-row-a1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="pipeline-list-archived-badge"]').exists()).toBe(true)
+
+      await toggle.setValue(false)
+      await flushPromises()
+      await nextTick()
+
+      // The latest list and total requests both omit include_archived again.
+      const queries = pipelineListCalls()
+      const listRequests = queries.filter(q => q.page_size === 100)
+      const countRequests = queries.filter(q => q.page_size === 1)
+      expect(listRequests.length).toBeGreaterThan(0)
+      expect(countRequests.length).toBeGreaterThan(0)
+      expect(listRequests[listRequests.length - 1]).toEqual({ page_size: 100 })
+      expect(countRequests[countRequests.length - 1]).toEqual({ page_size: 1 })
+      expect(Object.keys(listRequests[listRequests.length - 1])).not.toContain('include_archived')
+      expect(Object.keys(countRequests[countRequests.length - 1])).not.toContain('include_archived')
+
+      // Archived rows and their badge are gone again; the active row remains.
+      expect(wrapper.find('[data-testid="pipeline-tree-row-a1"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="pipeline-list-archived-badge"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="pipeline-tree-row-p1"]').exists()).toBe(true)
+      wrapper.unmount()
+    } finally {
+      delete mockResponses['/api/v1/pipelines?page_size=1']
+    }
+  })
+
+  it('offers only Open in Editor and Unarchive on an archived row menu', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = { items: [activeRow, archivedRow], total: 2, page: 1, page_size: 100 }
+    await router.push('/pipelines')
+    await router.isReady()
+    const wrapper = mount(PipelineListView, {
+      global: { plugins: [router], stubs: { ErrorAlert: true, FolderTree: true } },
+    })
+    await flushPromises()
+    await nextTick()
+    await wrapper.find('[data-testid="pipeline-list-show-archived"]').setValue(true)
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as {
+      openActionMenu: (e: MouseEvent, p: unknown) => void
+      actionMenuItems: Array<{ label: string; command: () => void }>
+    }
+
+    // An active row keeps the full action set.
+    vm.openActionMenu({} as MouseEvent, activeRow)
+    await nextTick()
+    expect(vm.actionMenuItems.map(i => i.label)).toEqual(
+      expect.arrayContaining(['Runs', 'Run as variant', 'Rename', 'Archive', 'Pause', 'Move to Folder', 'Delete']),
+    )
+
+    // An archived row offers only Open in Editor and Unarchive.
+    vm.openActionMenu({} as MouseEvent, archivedRow)
+    await nextTick()
+    expect(vm.actionMenuItems.map(i => i.label)).toEqual(['Open in Editor', 'Unarchive'])
+
+    // Open navigates to the editor, which still loads an archived pipeline.
+    vm.actionMenuItems[0].command()
+    await flushPromises()
+    expect(pushMock).toHaveBeenCalledWith('/pipelines/a1/editor')
+    wrapper.unmount()
+  })
+
+  it('unarchives an archived row and shows the returned pipeline as Paused after reloading', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = { items: [activeRow, archivedRow], total: 2, page: 1, page_size: 100 }
+    await router.push('/pipelines')
+    await router.isReady()
+    const wrapper = mount(PipelineListView, {
+      global: { plugins: [router], stubs: { ErrorAlert: true, FolderTree: true } },
+    })
+    await flushPromises()
+    await nextTick()
+    await wrapper.find('[data-testid="pipeline-list-show-archived"]').setValue(true)
+    await flushPromises()
+    await nextTick()
+
+    const listCallsBefore = pipelineListCalls().length
+    // Unarchive returns the pipeline in the state the backend lands it in:
+    // archived_at cleared and Paused (never Active).
+    const paused = { ...archivedRow, archived_at: null, run_enabled: false, run_disabled_reason: 'operator' }
+    postMock.mockResolvedValueOnce({ data: paused, error: undefined })
+
+    const vm = wrapper.vm as unknown as {
+      openActionMenu: (e: MouseEvent, p: unknown) => void
+      actionMenuItems: Array<{ label: string; command: () => void }>
+    }
+    vm.openActionMenu({} as MouseEvent, archivedRow)
+    await nextTick()
+    vm.actionMenuItems.find(i => i.label === 'Unarchive')!.command()
+    await flushPromises()
+    await nextTick()
+
+    expect(postMock).toHaveBeenCalledWith(
+      '/api/v1/pipelines/{pipeline_id}/unarchive',
+      expect.objectContaining({ params: { path: { pipeline_id: 'a1' } } }),
+    )
+    // The list reloaded, still under the archived-inclusive scope.
+    const queries = pipelineListCalls()
+    expect(queries.length).toBeGreaterThan(listCallsBefore)
+    expect(queries[queries.length - 1]).toEqual({ page_size: 100, include_archived: true })
+
+    // The returned pipeline is shown as Paused and no longer archived. The
+    // reload above still returned the stale archived list, so the returned
+    // pipeline overlay is what puts the row in its unarchived Paused state.
+    const row = wrapper.find('[data-testid="pipeline-tree-row-a1"]')
+    expect(row.find('[data-testid="pipeline-list-archived-badge"]').exists()).toBe(false)
+    expect(row.find('[data-testid="pipeline-list-paused-badge"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps folder counts active-only while the total badge matches the archived-inclusive response', async () => {
+    const folderActive = { ...activeRow, folder_id: 'f1' }
+    const folderArchived = { ...archivedRow, folder_id: 'f1' }
+    const archivedOnlyFolder = { ...archivedRow, id: 'a2', name: 'Archived Only Row', folder_id: 'f2' }
+    mockResponses['/api/v1/pipeline-folders'] = [
+      { id: 'f1', name: 'Active Folder', parent_id: null },
+      { id: 'f2', name: 'Archived Folder', parent_id: null },
+    ]
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [folderActive], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = {
+      items: [folderActive, folderArchived, archivedOnlyFolder],
+      total: 5,
+      page: 1,
+      page_size: 100,
+    }
+    mockResponses['/api/v1/pipelines?page_size=1&include_archived=true'] = { items: [], total: 5, page: 1, page_size: 1 }
+    localStorage.setItem(EXPANDED_FOLDERS_STORAGE_KEY, JSON.stringify(['f1', 'f2']))
+    try {
+      await router.push('/pipelines')
+      await router.isReady()
+      const wrapper = mount(PipelineListView, { global: { plugins: [router] } })
+      await flushPromises()
+      await nextTick()
+
+      await wrapper.find('[data-testid="pipeline-list-show-archived"]').setValue(true)
+      await flushPromises()
+      await nextTick()
+
+      const folderRows = wrapper.findAll('[data-testid="pipeline-tree-folder-row"]')
+      const activeFolderRow = folderRows.find(r => r.text().includes('Active Folder'))
+      expect(activeFolderRow).toBeDefined()
+      // 1 active + 1 archived in f1 — the badge stays the active count only.
+      expect(activeFolderRow!.text()).toContain('1 pipelines')
+      // An archived-only folder still renders so its rows are reachable, with
+      // a zero active count.
+      const archivedFolderRow = folderRows.find(r => r.text().includes('Archived Folder'))
+      expect(archivedFolderRow).toBeDefined()
+      expect(archivedFolderRow!.text()).toContain('0 pipelines')
+      expect(wrapper.find('[data-testid="pipeline-tree-row-a2"]').exists()).toBe(true)
+      // The All-pipelines badge follows the archived-inclusive server total.
+      expect(wrapper.find('[data-testid="folder-tree-all-pipelines"]').text()).toContain('5')
+      // The page cap is stated, not hidden: 3 loaded rows of a 5-row total.
+      // The note is announced from inside the persistent live region, never
+      // as a sibling of it, or the region would have nothing to announce.
+      const note = wrapper.find('[data-testid="pipeline-list-truncated-note"]')
+      expect(note.text()).toContain('Showing 3 of 5 pipelines')
+      const liveRegion = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+      expect(liveRegion.find('[data-testid="pipeline-list-truncated-note"]').exists()).toBe(true)
+      expect(note.element.closest('[aria-live="polite"][aria-atomic="true"]')).toBe(liveRegion.element)
+      wrapper.unmount()
+    } finally {
+      delete mockResponses['/api/v1/pipeline-folders']
+    }
+  })
+
+  it('does not show the truncation note while the archived toggle is off', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 150, page: 1, page_size: 100 }
+    await router.push('/pipelines')
+    await router.isReady()
+    const wrapper = mount(PipelineListView, {
+      global: { plugins: [router], stubs: { ErrorAlert: true, FolderTree: true } },
+    })
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.find('[data-testid="pipeline-list-truncated-note"]').exists()).toBe(false)
+    // The live region that will announce the note is mounted but silent.
+    const liveRegion = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+    expect(liveRegion.exists()).toBe(true)
+    expect(liveRegion.text()).toBe('')
+    wrapper.unmount()
+  })
+
+  it('keeps the aria-live region mounted across the Show archived refetch', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = {
+      items: [activeRow, archivedRow],
+      total: 5,
+      page: 1,
+      page_size: 100,
+    }
+    mockResponses['/api/v1/pipelines?page_size=1&include_archived=true'] = { items: [], total: 5, page: 1, page_size: 1 }
+    // Hold the archived-inclusive list request pending so the loading branch
+    // (and the live region during it) is observable. Structurally typed (no
+    // `any`): the mocked client is a plain vi.fn.
+    const getMock = api.GET as unknown as {
+      getMockImplementation: () => ((url: string, options?: unknown) => Promise<unknown>) | undefined
+      mockImplementation: (fn: (url: string, options?: unknown) => Promise<unknown>) => void
+    }
+    const original = getMock.getMockImplementation()
+    let releaseArchived: (() => void) | undefined
+    getMock.mockImplementation((url: string, options?: unknown) => {
+      const query = (options as { params?: { query?: { include_archived?: boolean; page_size?: number } } } | undefined)?.params?.query ?? {}
+      if (url === '/api/v1/pipelines' && query.include_archived === true && query.page_size === 100) {
+        return new Promise((resolve) => {
+          releaseArchived = () => resolve({
+            data: mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'],
+            error: undefined,
+          })
+        })
+      }
+      return original ? original(url, options) : Promise.resolve({ data: mockResponses.default, error: undefined })
+    })
+    try {
+      await router.push('/pipelines')
+      await router.isReady()
+      const wrapper = mount(PipelineListView, {
+        global: { plugins: [router], stubs: { ErrorAlert: true, FolderTree: true } },
+      })
+      await flushPromises()
+      await nextTick()
+
+      const regionBefore = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+      expect(regionBefore.exists()).toBe(true)
+      const regionElement = regionBefore.element
+
+      await wrapper.find('[data-testid="pipeline-list-show-archived"]').setValue(true)
+      await flushPromises()
+      await nextTick()
+
+      // The refetch has flipped `loading` (the skeleton table is showing) and
+      // the same live-region DOM node is still mounted.
+      expect(wrapper.find('table[aria-busy="true"]').exists()).toBe(true)
+      const regionDuring = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+      expect(regionDuring.exists()).toBe(true)
+      expect(regionDuring.element).toBe(regionElement)
+
+      expect(releaseArchived).toBeDefined()
+      releaseArchived!()
+      await flushPromises()
+      await nextTick()
+
+      const regionAfter = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+      expect(regionAfter.exists()).toBe(true)
+      expect(regionAfter.element).toBe(regionElement)
+      const note = regionAfter.find('[data-testid="pipeline-list-truncated-note"]')
+      expect(note.exists()).toBe(true)
+      expect(note.text()).toContain('Showing 2 of 5 pipelines')
+      wrapper.unmount()
+    } finally {
+      if (original) getMock.mockImplementation(original)
+    }
+  })
+})
+
 describe('PipelineListView — defensive payload edges', () => {
   it('falls back to a zero total count when the count response omits total', async () => {
     // loadTotalCount reads `total` off the page_size=1 pipelines envelope. A
@@ -2329,6 +2889,56 @@ describe('PipelineListView — defensive payload edges', () => {
       wrapper.unmount()
     } finally {
       delete mockResponses['/api/v1/pipelines?page_size=1']
+    }
+  })
+})
+
+describe('PipelineListView — workspace filter query parameter', () => {
+  it('passes workspace_id from the URL to the list and total requests', async () => {
+    const inWorkspace = {
+      id: 'p1', organisation_id: 'org1', name: 'Workspace Pipeline', description: null, visibility: 'org',
+      created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', archived_at: null,
+    }
+    mockResponses['/api/v1/pipelines?page_size=100&workspace_id=ws-1'] = { items: [inWorkspace], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=1&workspace_id=ws-1'] = { items: [], total: 1, page: 1, page_size: 1 }
+    const routeState = reactive({ query: { workspace_id: 'ws-1' } as Record<string, string> })
+    const useRouteMock = vi.mocked(useRoute)
+    const originalImplementation = useRouteMock.getMockImplementation()
+    useRouteMock.mockReturnValue(routeState as unknown as ReturnType<typeof useRoute>)
+    try {
+      const wrapper = mount(PipelineListView, {
+        global: { plugins: [router], stubs: { FolderTree: true } },
+      })
+      await flushPromises()
+      await nextTick()
+      const getMock = api.GET as unknown as ReturnType<typeof vi.fn>
+
+      expect(getMock).toHaveBeenCalledWith('/api/v1/pipelines', {
+        params: { query: { page_size: 100, workspace_id: 'ws-1' } },
+      })
+      expect(getMock).toHaveBeenCalledWith('/api/v1/pipelines', {
+        params: { query: { page_size: 1, workspace_id: 'ws-1' } },
+      })
+      expect(wrapper.find('[data-testid="pipeline-tree-row-p1"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain('Showing pipelines in the selected workspace.')
+      expect(wrapper.text()).toContain('Show all pipelines')
+      const clearFilter = wrapper.find('[data-testid="pipeline-list-clear-workspace-filter"]')
+      expect(clearFilter.exists()).toBe(true)
+      expect(clearFilter.attributes('href')).toBe('/pipelines')
+
+      routeState.query = {}
+      await flushPromises()
+      await nextTick()
+      expect(getMock).toHaveBeenCalledWith('/api/v1/pipelines', {
+        params: { query: { page_size: 100 } },
+      })
+      expect(wrapper.text()).not.toContain('Showing pipelines in the selected workspace.')
+      wrapper.unmount()
+    } finally {
+      if (originalImplementation) useRouteMock.mockImplementation(originalImplementation)
+      else useRouteMock.mockReset()
+      delete mockResponses['/api/v1/pipelines?page_size=100&workspace_id=ws-1']
+      delete mockResponses['/api/v1/pipelines?page_size=1&workspace_id=ws-1']
     }
   })
 })

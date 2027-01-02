@@ -184,16 +184,30 @@ centralized authorization cleanup.
 - [x] Snapshot authorization re-reads the live role under the pipeline row lock
       (`rollback_to_snapshot`, graph-replace, pipeline update)
       <!-- behaviour: pipeline-diff-rollback-22 | tests: none -->
+- [x] Snapshot diff and rebuild report loop-edge routing metadata (FAR-3651):
+      a change to `max_iterations` or `default_target` is a per-field edge
+      change, the rebuilt frozen edge carries both fields, and a rollback
+      restores them onto the recreated `PipelineEdge` rows
+      (`_compute_edge_changes`, `_rebuild_graph`, `rollback_to_snapshot`;
+      `backend/tests/unit/pipelines/test_snapshot_versioning.py::test_loop_metadata_changes_are_reported`,
+      `backend/tests/unit/pipelines/test_snapshot_crud.py::TestRollbackToSnapshot::test_rollback_to_snapshot_replaces_graph_nodes_and_edges`)
+      <!-- behaviour: pipeline-diff-rollback-23 | tests: backend/tests/unit/pipelines/test_snapshot_versioning.py::test_loop_metadata_changes_are_reported -->
 
 ## Known Gaps
 
 - The FAR-402 P6 release-channel follow-ups stay out of scope by design
   (`backend/src/farna/core/release_channels.py` contract): the channel metrics
   pipeline, the promotion/rollback dashboard, and the channel-promotion reducer
-  do not exist - snapshots can be tagged per channel and triggers resolve to
-  the latest channel snapshot, but nothing promotes a channel or auto-rolls one
-  back on error-rate signal (`should_rollback` is a pure, unit-tested oracle
-  with no caller yet).
+  do not exist - snapshots can be tagged per channel (`channel` set on explicit
+  save), but the trigger release-channel resolver hook
+  (`TriggerEngine.resolve_snapshot_id_for_trigger` / `resolve_channel_binding`)
+  has no caller on any trigger fire path and `release_channel` is not a
+  recognised trigger `config_json` key (the write gate rejects it,
+  `backend/src/farna/core/trigger_validation.py::validate_trigger_config_keys`),
+  so a trigger cannot bind to a channel; the pin-capable trigger types (cron,
+  polling, ongoing, agent_signal) can pin a concrete `snapshot_id` instead.
+  Nothing promotes a channel or auto-rolls one back on error-rate signal
+  (`should_rollback` is a pure, unit-tested oracle with no caller yet).
 - Lens-9 evaluation 2026-10-12: `diff_snapshots` indexes nodes by `n["id"]`
   (KeyError on an id-less node) while `rollback_to_snapshot` tolerates
   schemaless historic nodes via `node.get("id")`. Judged not actionable: the

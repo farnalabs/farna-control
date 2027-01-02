@@ -10,8 +10,10 @@ Resolution semantics: node > pipeline > org(ceiling).
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -23,6 +25,7 @@ from farna.core.pipeline_engine.node_runner import (
     _coerce_stdout_retention_mode,
     _resolve_stdout_cap,
 )
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 from farna.core.stdout_retention import validate_stdout_retention_config
 
 # ---------------------------------------------------------------------------
@@ -114,6 +117,26 @@ class TestResolveStdoutCapPipelineDefault:
         mode = _coerce_stdout_retention_mode({"mode": "full"}.get("mode"))
         max_bytes = _coerce_stdout_max_bytes({"mode": "full"}.get("max_bytes"))
         assert _resolve_stdout_cap(mode, max_bytes) == _FULL_MODE_DEFAULT_MAX_BYTES
+
+
+class TestResolveEffectiveStdoutCap:
+    """FAR-811: the effective cap reads the org ceiling and logs when it clamps."""
+
+    async def test_org_ceiling_clamp_logs_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.node_runner")
+        with patch.object(
+            sandbox_entrypoint,
+            "_read_org_stdout_retention_ceiling",
+            new=AsyncMock(return_value=1024),
+        ):
+            effective = await sandbox_entrypoint._resolve_effective_stdout_cap(
+                session_factory=None,
+                node_id="n1",
+                stdout_retention_mode="full",
+                stdout_max_bytes=4096,
+            )
+        assert effective == 1024
+        assert any("stdout_cap_clamped_by_org_ceiling" in record.message for record in caplog.records)
 
 
 # ---------------------------------------------------------------------------

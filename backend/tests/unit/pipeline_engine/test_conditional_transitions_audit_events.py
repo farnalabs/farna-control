@@ -35,6 +35,7 @@ def _make_snapshot() -> MagicMock:
     snap = MagicMock()
     snap.graph_json = {"nodes": [{"id": "node-a", "role": None}], "edges": []}
     snap.run_context_defaults = {}
+    snap.config_json = {}
     snap.default_autonomy_level = None
     return snap
 

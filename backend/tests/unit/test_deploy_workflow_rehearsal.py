@@ -4849,6 +4849,57 @@ def test_final_release_manifest_needs_windows_installer_when_in_scope() -> None:
     assert "!inputs.include_windows && needs.windows-installer.result == 'skipped'" in condition
 
 
+def _transitive_job_needs(workflow: dict[str, Any], job_id: str) -> set[str]:
+    jobs = workflow["jobs"]
+    seen: set[str] = set()
+    pending = [job_id]
+    while pending:
+        current = pending.pop()
+        raw = jobs[current].get("needs", [])
+        needs = [raw] if isinstance(raw, str) else raw
+        for need in needs:
+            if need not in seen:
+                seen.add(need)
+                pending.append(need)
+    return seen
+
+
+def test_windows_installer_runs_without_the_bundle_while_publication_needs_both() -> None:
+    """FAR-3782: windows-installer must not wait on the bundle/macOS chain.
+
+    In release run 52084149092 the Windows installer was skipped because
+    ``bundle`` failed in an unrelated build job, losing a whole release cycle.
+    The installer has no data dependency on the bundle: it consumes only
+    ``inputs.version``, ``needs.release.outputs.rc_tag`` and
+    ``needs.windows-native-artifacts.outputs.payload_sha256``. Decoupling it
+    lets it build and sign in parallel, while the final manifest, attestation
+    and publication still require BOTH the bundle and the installer, so a
+    failure of either still fails the release.
+    """
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    win_job = jobs["windows-installer"]
+    win_needs = win_job["needs"] if isinstance(win_job["needs"], list) else [win_job["needs"]]
+    assert set(win_needs) == {"release", "windows-native-artifacts"}
+    assert "bundle" not in win_needs
+    # The job condition and inputs must not re-couple it to the bundle.
+    assert "bundle" not in str(win_job["if"])
+    assert "bundle" not in str(win_job["with"])
+    # Its gate, permissions and payload digest wiring stay intact.
+    assert "inputs.mode == 'cut' || inputs.mode == 'recut'" in win_job["if"]
+    assert "inputs.include_windows" in win_job["if"]
+    assert "inputs.resume != true" in win_job["if"]
+    assert win_job["with"]["payload_sha256"] == "${{ needs.windows-native-artifacts.outputs.payload_sha256 }}"
+
+    # Nothing publishes or attests early: manifest, attestation and publication
+    # all wait for BOTH the bundle and the Windows installer.
+    manifest_needs = set(jobs["final-release-manifest"]["needs"])
+    assert {"bundle", "windows-installer"} <= manifest_needs
+    for job_id in ("attest-artefacts", "publish-release"):
+        transitive = _transitive_job_needs(workflow, job_id)
+        assert {"bundle", "windows-installer"} <= transitive, f"{job_id} must wait for both bundle and windows-installer"
+
+
 def test_publish_release_needs_excludes_windows_installer() -> None:
     """publish-release must not depend on windows-installer."""
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))

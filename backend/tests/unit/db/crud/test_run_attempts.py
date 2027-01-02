@@ -64,7 +64,7 @@ async def maker(tmp_path: Any) -> AsyncIterator[async_sessionmaker[AsyncSession]
         # ``teams`` exists so the attempt's owner_team_id FK has a referent (the
         # model declares it; ADR 070 Phase 1A).
         await conn.exec_driver_sql("CREATE TABLE teams (id VARCHAR(32) PRIMARY KEY)")
-        await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, organisation_id VARCHAR(32) NOT NULL, owner_team_id VARCHAR(32))")
+        await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, organisation_id VARCHAR(32) NOT NULL, owner_team_id VARCHAR(32), owner_unresolved BOOLEAN)")
         await conn.run_sync(RunAttempt.__table__.create)
         await conn.exec_driver_sql(
             "INSERT INTO organisations (id) VALUES (:org), (:other_org)",
@@ -175,6 +175,32 @@ class TestStartAttempt:
         async with maker() as session:
             [other_attempt] = list(await list_attempts(session, _OTHER_RUN, org_id=_OTHER_ORG))
         assert other_attempt.owner_team_id is None
+
+    async def test_owner_unresolved_marker_is_stamped_from_the_run(self, maker: async_sessionmaker[AsyncSession]) -> None:
+        """ADR 070 Phase 1B: the attempt carries the parent run's legacy marker.
+
+        A legacy parent (``owner_unresolved = TRUE``) produces a marked child; a
+        team-owned parent (owner stamped, marker NULL) produces an unmarked child
+        that agrees with its parent.
+        """
+        team_id = uuid.uuid4()
+        async with maker() as session:
+            await session.execute(text("INSERT INTO teams (id) VALUES (:id)"), {"id": team_id.hex})
+            await session.execute(text("UPDATE runs SET owner_team_id = :team WHERE id = :run"), {"team": team_id.hex, "run": _OTHER_RUN.hex})
+            await session.execute(text("UPDATE runs SET owner_unresolved = TRUE WHERE id = :run"), {"run": _RUN.hex})
+            await session.commit()
+
+        await _start(maker, _RUN)
+        await _start(maker, _OTHER_RUN)
+
+        [legacy_attempt] = await _attempts(maker, _RUN)
+        assert legacy_attempt.owner_team_id is None
+        assert legacy_attempt.owner_unresolved is True
+
+        async with maker() as session:
+            [team_attempt] = list(await list_attempts(session, _OTHER_RUN, org_id=_OTHER_ORG))
+        assert team_attempt.owner_team_id == team_id
+        assert team_attempt.owner_unresolved is None
 
     async def test_uses_the_supplied_started_at(self, maker: async_sessionmaker[AsyncSession]) -> None:
         started = datetime(2026, 10, 22, 9, 30, tzinfo=UTC)

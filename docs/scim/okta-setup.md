@@ -3,7 +3,11 @@
 > **Status: DRAFT. Partly checked, not validated.** A live Okta tenant drove
 > user create, update, deactivate and reactivate and group create on 2026-12-27
 > (see the [evidence manifest](evidence/2026-12-27-okta/evidence-manifest.md)).
-> Group membership updates failed then and the fix has not been re-run live.
+> Group membership updates failed then; the live re-run on 2026-12-28 passed,
+> and member removal, group rename and group delete were observed (see the
+> [second manifest](evidence/2026-12-28-okta/evidence-manifest.md)). Adding a new
+> member by `PATCH` has not been observed. A removal
+> made while pushes are failing may never be re-sent (FAR-3656, section 6).
 > Console labels and menu paths were not recorded. Any step marked **verify in
 > the FAR-3239 run** is still unconfirmed. SCIM is disabled by default and
 > planned for Beta; see [provisioning.md](provisioning.md).
@@ -16,9 +20,13 @@ been observed yet.
 
 ## 0. Prerequisites
 
+To authenticate with OAuth 2.0 client credentials instead of the static token,
+see [oauth-client-credentials.md](oauth-client-credentials.md) (not yet
+verified against a real tenant).
+
 - A self-hosted Farna Control install reachable at a stable HTTPS URL through
   the shipped front door. The [acceptance contract](acceptance-contract.md)
-  records PostgreSQL 16 and a recorded build SHA as part of the environment.
+  records PostgreSQL 17.11 and a recorded build SHA as part of the environment.
 - SCIM enabled with a strong token and an explicit target organisation:
 
   ```text
@@ -95,17 +103,22 @@ Group and enterprise user extension schemas; `/ResourceTypes` lists User
 - Every SCIM request carries `Authorization: Bearer <token>`. The token is the
   shared `FARNA_CONTROL_SCIM_TOKEN`, shared by all Okta operations on this
   install.
-- The token is boot-only. Rotating it is an environment change plus a restart
-  of every process; an admin UI runtime-config override is rejected. See
-  [provisioning.md](provisioning.md) and
+- The token is hot-reloadable and durable through the admin runtime-config API
+  or UI: a strong override is encrypted and persisted in the deployment-wide
+  store, rotates it without a restart across processes/replicas (new token
+  accepted, old refused) within a bounded 5-second in-process refresh window,
+  and survives a restart. Clearing reverts to the
+  boot-time environment token; update the environment value too for a permanent
+  rotation. See [provisioning.md](provisioning.md) and
   [`docs/configuration-reference.md`](../configuration-reference.md).
 - A missing or invalid token returns `401` with `WWW-Authenticate: Bearer` and
   a SCIM error document. Repeated authentication failures trigger the
   per-identity lockout and a `429` with `Retry-After`; a request presenting the
   configured token bypasses the failed-auth lockout but still consumes the
   request ceiling.
-- The request ceiling is 60 requests per 60 seconds by default, keyed by the
-  presented token's digest. The front door also has its own SCIM rate limit
+- The request ceiling is 60 requests per 60 seconds by default, keyed by a
+  digest of a static bearer token (an OAuth access token is keyed by client id
+  and secret generation instead). The front door also has its own SCIM rate limit
   (nginx: 50 requests per second, burst 100; Caddy: 3000 events per minute) and
   a 2 MB body cap. An ordinary full cycle sits well below both.
 - The SCIM surface is not anonymous: discovery endpoints require the token.
@@ -240,9 +253,12 @@ unsupported verb returns `400` with `scimType: invalidSyntax`.
    live `displayName` returns `409` with `scimType: uniqueness`.
 3. Okta sends the members on the create, then a member `PATCH` whose entries
    carry `display`, and a path-less `replace` echoing the group's own `id`
-   (observed). Builds without PR #4835 answered both with `400`; current builds
-   accept them, pending a live re-run. A member removal from Okta has not been
-   observed. The PATCH forms the server accepts:
+   (observed). Builds without PR #4835 answered both with `400`; the live re-run
+   on 2026-12-28 got `200` for both. Both live `add` requests named users who
+   were already members, so adding a new member by `PATCH` has **not** been
+   observed against real Okta. Okta removes a member with the value
+   selector below and renames a group with the same path-less `replace`
+   (observed). The PATCH forms the server accepts:
    - Add: `{"op": "add", "path": "members", "value": [{"value": "<user-id>"}]}`
    - Remove by value selector:
      `{"op": "remove", "path": "members[value eq \"<user-id>\"]"}`
@@ -254,7 +270,19 @@ unsupported verb returns `400` with `scimType: invalidSyntax`.
    from the Okta payload.
 6. Group membership is org-scoped: one SCIM group maps to one team, with no
    fan-out to multiple teams.
-7. `DELETE /scim/v2/Groups/{group_id}` removes the team and returns `204`.
+7. `DELETE /scim/v2/Groups/{group_id}` removes the team and returns `204`
+   (observed from Okta).
+8. A group's `meta.lastModified` advances when a member is added or removed
+   through `PATCH` (FAR-3658), as it does on a rename; adding a member who is
+   already present changes nothing and leaves the timestamp unchanged.
+
+Known gap, observed against a live tenant:
+
+- **Check membership after a failed push (FAR-3656).** A member removed in Okta
+  while pushes were failing was not re-sent by "Retry All Groups", and stayed in
+  the Farna Control group until added and removed again in Okta
+  (operator-reported). Okta's "Push Now" has not been tested. After any failed
+  push, compare the team's members with the Okta group.
 
 ## 7. Record the conformance evidence
 
@@ -284,6 +312,7 @@ Still unconfirmed against the real Okta tenant:
 - The Okta unique-identifier option and the attribute mapping UI. The recording
   shows only that Okta looks users up with `userName eq` and sends its user id as
   `externalId`.
-- A re-run of group push on a build with PR #4835, and a member removal.
+- Adding a new member to an already pushed group by `PATCH`.
+- Whether Okta's "Push Now" re-sends a removal that failed to push (FAR-3656).
 - The Okta provisioning log format.
 - The criteria in [baseline.md](baseline.md), all still **blocked**.

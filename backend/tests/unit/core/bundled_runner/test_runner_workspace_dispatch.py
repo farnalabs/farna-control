@@ -1007,7 +1007,7 @@ async def test_compose_mapping_translates_readded_default_folder_entry(
         seeded = await list_runner_workspace_folders(session, org)
         removed = await remove_runner_workspace_folder(session, org, seeded[0].id)
         assert removed is not None
-        readded = await add_runner_workspace_folder(session, org, path=str(container_dir), name="Default workspace", read_only=True)
+        readded = await add_runner_workspace_folder(session, org, path=str(container_dir), name="Default run directory", read_only=True)
     assert readded.is_default is False
     profile = _profile({"workspace_folder_id": str(readded.id)})
 

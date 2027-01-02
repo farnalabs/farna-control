@@ -120,6 +120,10 @@ class ProblemDetail(BaseModel):
     # ``HTTPException(detail={"error": ...})``). Clients discriminate on this
     # rather than substring-matching the human ``detail`` prose.
     code: str | None = None
+    # RFC 9457 extension member: the named next step for a refusal whose
+    # ``detail`` is the one-sentence explanation (the first-run wizard stop
+    # state carries the code, sentence and remedy separately).
+    remedy: str | None = None
 
     @classmethod
     def from_type(
@@ -129,6 +133,7 @@ class ProblemDetail(BaseModel):
         instance: str | None = None,
         request_id: str | None = None,
         code: str | None = None,
+        remedy: str | None = None,
     ) -> ProblemDetail:
         meta = _PROBLEM_METADATA[problem_type]
         return cls(
@@ -139,6 +144,7 @@ class ProblemDetail(BaseModel):
             instance=instance,
             request_id=request_id,
             code=code,
+            remedy=remedy,
         )
 
     def to_response(self, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -212,11 +218,14 @@ def problem_from_http_exception(
     # string (or, absent one, the code itself) becomes the problem detail.
     raw = exc.detail
     code: str | None = None
+    remedy: str | None = None
     if isinstance(raw, dict):
         raw_error = raw.get("error")
         code = raw_error if isinstance(raw_error, str) else None
         raw_detail = raw.get("detail")
         detail = raw_detail if isinstance(raw_detail, str) else (code or str(raw))
+        raw_remedy = raw.get("remedy")
+        remedy = raw_remedy if isinstance(raw_remedy, str) else None
     else:
         detail = str(raw)
     if code is None:
@@ -254,6 +263,7 @@ def problem_from_http_exception(
         problem_type=problem_type,
         detail=detail,
         code=code,
+        remedy=remedy,
         request_id=getattr(request.state, "request_id", None),
     )
 

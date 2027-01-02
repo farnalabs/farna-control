@@ -271,6 +271,36 @@ class TestPreflightInformationalFindings:
         assert report.installable
         assert report.to_dict()["model_backend"]["missing"] is True
 
+    async def test_onboarding_job_manual_placeholder_reports_model_requirement(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = {
+            "pipeline": {
+                "graph_nodes_json": [{"id": "deliver-ticket", "node_type": "manual"}],
+                "config_json": {"onboarding_job": {"job": "deliver-a-ticket"}},
+            },
+            "agents": [],
+            "triggers": [],
+        }
+        _patch_preflight(
+            monkeypatch,
+            bundle=bundle,
+            checklist=[],
+            uses_model=False,
+            backend_present=False,
+        )
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert report.model_backend is not None
+        assert report.model_backend.needs_model_backend
+        assert not report.model_backend.present
+        assert report.to_dict()["model_backend"]["missing"] is True
+
     async def test_model_using_bundle_reports_a_present_backend(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_preflight(
             monkeypatch,
@@ -308,6 +338,48 @@ class TestPreflightInformationalFindings:
 
         assert report.installable
         assert report.pending_connector_requirements == [{"connector_type_id": "github", "status": "pending"}]
+
+    async def test_grouped_connector_requirements_are_collapsed_in_preflight(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_preflight(
+            monkeypatch,
+            bundle=_bundle(uses_model=False),
+            checklist=[
+                {"connector_type_id": "github", "status": "pending", "requirement_group": "code_source"},
+                {"connector_type_id": "gitlab", "status": "pending", "requirement_group": "code_source"},
+            ],
+        )
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert report.installable
+        assert report.pending_connector_requirements == [{"connector_type_id": "github | gitlab", "status": "pending", "requirement_group": "code_source"}]
+
+    async def test_alternative_group_connector_requirements_are_collapsed_in_preflight(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_preflight(
+            monkeypatch,
+            bundle=_bundle(uses_model=False),
+            checklist=[
+                {"connector_type_id": "github", "status": "pending", "alternative_group": "code_source"},
+                {"connector_type_id": "gitlab", "status": "pending", "alternative_group": "code_source"},
+            ],
+        )
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert report.installable
+        assert report.pending_connector_requirements == [{"connector_type_id": "github | gitlab", "status": "pending", "alternative_group": "code_source"}]
 
     async def test_flag_state_is_reported_but_does_not_block(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_preflight(

@@ -261,7 +261,7 @@ async def test_list_team_members_binds_the_org_into_both_statements(session: Asy
 
 
 def _pipeline(org_id: uuid.UUID, name: str) -> Pipeline:
-    return Pipeline(id=uuid.uuid4(), organisation_id=org_id, name=name, account_id=_ACCOUNT)
+    return Pipeline(id=uuid.uuid4(), organisation_id=org_id, name=name, account_id=_ACCOUNT, workspace_id=uuid.uuid4())
 
 
 def _run(org_id: uuid.UUID, pipeline_id: uuid.UUID, number: int) -> Run:

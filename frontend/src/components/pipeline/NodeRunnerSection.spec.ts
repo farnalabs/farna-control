@@ -67,6 +67,23 @@ describe('NodeRunnerSection', () => {
     wrapper.unmount()
   })
 
+  it('separates each runner label from its value with a single space and no margin class', () => {
+    const wrapper = mountRunner()
+
+    const effective = MESSAGES.views.PipelineEditorView.node_runner_no_profile
+    const source = MESSAGES.views.PipelineEditorView.node_runner_source_legacy_default
+    const paragraph = wrapper.find('p[aria-live="polite"]')
+    expect(paragraph.text()).toContain(
+      `${MESSAGES.views.PipelineEditorView.node_runner_effective_label}: ${effective}`,
+    )
+    expect(paragraph.text()).toContain(
+      `${MESSAGES.views.PipelineEditorView.node_runner_source_label}: ${source}`,
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').classes()).not.toContain('ml-1')
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').classes()).not.toContain('ml-1')
+    wrapper.unmount()
+  })
+
   it('emits the chosen profile id and an explicit null for inherit, rejecting non-string values', async () => {
     const wrapper = mountRunner()
 
@@ -391,6 +408,43 @@ describe('NodeRunnerSection', () => {
     })
 
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows the agent-on-runner summary with the effective runner and source', () => {
+    const wrapper = mountRunner({
+      pipelineDefaultProfileId: 'prof-e2b',
+      showAgentSummary: true,
+      agentLabel: 'PR Reviewer v3',
+    })
+
+    const summary = wrapper.find('[data-testid="pipeline-editor-node-agent-summary"]')
+    expect(summary.exists()).toBe(true)
+    expect(summary.text()).toContain('Runs PR Reviewer v3 on')
+    expect(summary.text()).toContain(
+      `Cloud Sandbox — ${MESSAGES.components.RunnerTier.external_e2b}`,
+    )
+    expect(summary.text()).toContain(
+      MESSAGES.views.PipelineEditorView.node_runner_source_pipeline_default,
+    )
+    wrapper.unmount()
+  })
+
+  it('shows the legacy inline summary when no agent label is bound', async () => {
+    const wrapper = mountRunner({
+      showAgentSummary: true,
+      agentLabel: null,
+    })
+
+    expect(wrapper.find('[data-testid="pipeline-editor-node-agent-summary"]').text()).toContain(
+      'Legacy inline prompt and commands on',
+    )
+    expect(
+      wrapper.find('[data-testid="pipeline-editor-node-agent-summary"]').text(),
+    ).toContain(MESSAGES.views.PipelineEditorView.node_runner_source_legacy_default)
+
+    await wrapper.setProps({ showAgentSummary: false })
+    expect(wrapper.find('[data-testid="pipeline-editor-node-agent-summary"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

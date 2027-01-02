@@ -18,6 +18,7 @@ middleware. Previously untested, this suite locks the full contract:
   construction fails.
 """
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -77,6 +78,181 @@ class TestDispatch:
         response = await middleware.dispatch(_request(), ok)
         assert response.status_code == 200
         assert _get_unhandled_exception_count() == 0
+
+    async def test_successful_request_binds_request_context_and_updates_status(self) -> None:
+        from farna.core.logging_config import request_context_var
+
+        middleware = CatchAllMiddleware(app=object())
+        observed: list[Any] = []
+
+        async def ok(request: object) -> JSONResponse:
+            ctx = request_context_var.get()
+            observed.append(ctx)
+            assert ctx is not None
+            assert ctx.method == "POST"
+            assert ctx.path == "/api/v1/auth/login"
+            assert ctx.status_code is None
+            return JSONResponse({"ok": True}, status_code=201)
+
+        response = await middleware.dispatch(_request(method="POST", path="/api/v1/auth/login"), ok)
+        assert response.status_code == 201
+        assert observed[0].status_code == 201
+        assert request_context_var.get() is None
+
+    async def test_route_logged_error_flushes_with_actual_response_status(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import logging
+
+        from farna.api import dependencies as deps_mod
+        from farna.core.logging_config import ErrorTrackingLogHandler, org_id_var
+        from farna.db.crud import error_tracking as crud_mod
+
+        begin_cm = mock.AsyncMock()
+        begin_cm.__aenter__ = mock.AsyncMock(return_value=None)
+        begin_cm.__aexit__ = mock.AsyncMock(return_value=False)
+        session = mock.Mock()
+        session.begin.return_value = begin_cm
+        factory_cm = mock.AsyncMock()
+        factory_cm.__aenter__ = mock.AsyncMock(return_value=session)
+        factory_cm.__aexit__ = mock.AsyncMock(return_value=False)
+        factory = mock.Mock(return_value=factory_cm)
+        recorded: list[dict[str, Any]] = []
+
+        async def fake_record(_session: Any, **kwargs: Any) -> object:
+            recorded.append(kwargs)
+            return object()
+
+        outcomes: list[str] = []
+        monkeypatch.setattr(deps_mod, "get_or_create_system_session_factory", mock.Mock(return_value=factory))
+        monkeypatch.setattr(crud_mod, "record_unattributed_error", fake_record)
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+        handler = ErrorTrackingLogHandler()
+        root = logging.getLogger()
+        root.addHandler(handler)
+        middleware = CatchAllMiddleware(app=object())
+
+        async def route(request: object) -> JSONResponse:
+            logging.getLogger("test.catch_all.route").error("route boom\x00")
+            return JSONResponse({"ok": True}, status_code=201)
+
+        org_token = org_id_var.set(None)
+        try:
+            response = await middleware.dispatch(
+                _request(method="POST", path="/api/v1/auth/login", correlation_id="corr-state"),
+                route,
+            )
+        finally:
+            org_id_var.reset(org_token)
+            root.removeHandler(handler)
+
+        assert response.status_code == 201
+        assert len(recorded) == 1
+        assert recorded[0]["route"] == "/api/v1/auth/login"
+        assert recorded[0]["method"] == "POST"
+        assert recorded[0]["status_code"] == 201
+        assert recorded[0]["context_json"]["correlation_id"] == "corr-state"
+        assert "\x00" not in recorded[0]["message"]
+        assert outcomes == ["persisted"]
+
+    async def test_buffered_preauth_record_stays_unattributed_after_org_binds(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import logging
+
+        from farna.api import dependencies as deps_mod
+        from farna.core.logging_config import ErrorTrackingLogHandler, org_id_var
+        from farna.db.crud import error_tracking as crud_mod
+
+        begin_cm = mock.AsyncMock()
+        begin_cm.__aenter__ = mock.AsyncMock(return_value=None)
+        begin_cm.__aexit__ = mock.AsyncMock(return_value=False)
+        session = mock.Mock()
+        session.begin.return_value = begin_cm
+        factory_cm = mock.AsyncMock()
+        factory_cm.__aenter__ = mock.AsyncMock(return_value=session)
+        factory_cm.__aexit__ = mock.AsyncMock(return_value=False)
+        factory = mock.Mock(return_value=factory_cm)
+        recorded: list[dict[str, Any]] = []
+
+        async def fake_record(_session: Any, **kwargs: Any) -> object:
+            recorded.append(kwargs)
+            return object()
+
+        monkeypatch.setattr(deps_mod, "get_or_create_system_session_factory", mock.Mock(return_value=factory))
+        monkeypatch.setattr(crud_mod, "record_unattributed_error", fake_record)
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", lambda _o: None)
+        handler = ErrorTrackingLogHandler()
+        root = logging.getLogger()
+        root.addHandler(handler)
+        middleware = CatchAllMiddleware(app=object())
+
+        async def route(request: object) -> JSONResponse:
+            logging.getLogger("test.catch_all.route").error("preauth boom")
+            org_id_var.set("11111111-1111-1111-1111-111111111111")
+            return JSONResponse({"ok": True})
+
+        org_token = org_id_var.set(None)
+        try:
+            response = await middleware.dispatch(_request(method="POST", path="/api/v1/auth/login"), route)
+        finally:
+            org_id_var.reset(org_token)
+            root.removeHandler(handler)
+
+        assert response.status_code == 200
+        assert len(recorded) == 1
+        assert recorded[0]["route"] == "/api/v1/auth/login"
+
+    async def test_cancellation_reports_discarded_buffered_records(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import logging
+
+        from farna.core.logging_config import ErrorTrackingLogHandler, org_id_var
+
+        outcomes: list[str] = []
+        handler = ErrorTrackingLogHandler()
+        root = logging.getLogger()
+        root.addHandler(handler)
+        middleware = CatchAllMiddleware(app=object())
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+
+        async def cancelled(request: object) -> JSONResponse:
+            logging.getLogger("test.catch_all.cancel").error("pre-cancel failure")
+            raise asyncio.CancelledError
+
+        org_token = org_id_var.set(None)
+        try:
+            with caplog.at_level(logging.WARNING), pytest.raises(asyncio.CancelledError):
+                await middleware.dispatch(_request(method="POST", path="/api/v1/auth/login"), cancelled)
+        finally:
+            org_id_var.reset(org_token)
+            root.removeHandler(handler)
+
+        assert outcomes == ["discarded"]
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("middleware.request_cancelled" in message for message in messages)
+        assert any("ErrorTrackingLogHandler.request_discarded" in message for message in messages)
+
+    async def test_http_exception_flushes_request_records(self) -> None:
+        middleware = CatchAllMiddleware(app=object())
+        flushed: list[Any] = []
+
+        async def fake_flush(ctx: Any) -> None:
+            flushed.append(ctx)
+
+        async def boom(request: object) -> JSONResponse:
+            raise HTTPException(status_code=404, detail="missing")
+
+        with mock.patch(f"{_PATH}.flush_request_unattributed", fake_flush), pytest.raises(HTTPException):
+            await middleware.dispatch(_request(), boom)
+
+        assert len(flushed) == 1
+        assert flushed[0].status_code == 404
 
     async def test_http_exception_is_re_raised_untouched(self, caplog: pytest.LogCaptureFixture) -> None:
         middleware = CatchAllMiddleware(app=object())
@@ -212,23 +388,126 @@ class TestIngestUnhandledError:
         assert event["context_json"]["user_id"] == "user-1"
         assert event["environment"] == os.environ.get("FARNA_CONTROL_ENV", "development")
 
-    async def test_ingest_skips_ingestion_when_no_org(self) -> None:
+    async def test_ingest_without_org_persists_unattributed(self) -> None:
         from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+        from farna.core.logging_config import correlation_id_var
 
-        session, factory, service, ingest_calls = await self._fixtures()
-        set_rls = mock.AsyncMock()
+        _session, factory, _service, _ingest_calls = await self._fixtures()
+        recorded_kwargs: list[dict[str, Any]] = []
+
+        async def fake_record_unattributed(_session: Any, **kwargs: Any) -> object:
+            recorded_kwargs.append(kwargs)
+            return object()
+
+        outcomes: list[str] = []
+        token = correlation_id_var.set("corr-preauth")
+        try:
+            with (
+                mock.patch("farna.api.dependencies.get_or_create_system_session_factory", return_value=factory),
+                mock.patch("farna.db.crud.error_tracking.record_unattributed_error", side_effect=fake_record_unattributed),
+                mock.patch.object(metrics_mod, "record_unattributed_error_outcome", outcomes.append),
+            ):
+                await _ingest_unhandled_error(
+                    _request(method="POST", path="/api/v1/auth/login", user_id="user-1", request_id="req-9"),
+                    RuntimeError("redis down"),
+                )
+        finally:
+            correlation_id_var.reset(token)
+
+        assert len(recorded_kwargs) == 1
+        kwargs = recorded_kwargs[0]
+        assert kwargs["route"] == "/api/v1/auth/login"
+        assert kwargs["method"] == "POST"
+        assert kwargs["status_code"] == 500
+        assert kwargs["error_class"] == "RuntimeError"
+        assert kwargs["message"] == "Unhandled exception: POST /api/v1/auth/login"
+        assert kwargs["context_json"]["correlation_id"] == "corr-preauth"
+        assert kwargs["context_json"]["request_id"] == "req-9"
+        assert outcomes == ["persisted"]
+
+    async def test_unattributed_ingest_failure_is_swallowed_and_logged(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        outcomes: list[str] = []
+        with (
+            mock.patch("farna.api.dependencies.get_or_create_system_session_factory", side_effect=RuntimeError("system db down")),
+            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", outcomes.append),
+            caplog.at_level("ERROR", logger="farna.api.middleware.catch_all"),
+        ):
+            await _ingest_unhandled_error(_request(method="POST", path="/api/v1/auth/login"), RuntimeError("boom"))
+
+        assert outcomes == ["discarded"]
+        messages = [record.message for record in caplog.records]
+        assert any("unattributed_persist_failed" in message for message in messages)
+        assert any("middleware.error_ingest_failed" in message for message in messages)
+        assert all(getattr(record, "error_tracking_skip", False) is True for record in caplog.records)
+
+    async def test_ingest_without_org_and_without_exception_uses_fallback_class(self) -> None:
+        from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        _session, factory, _service, _ingest_calls = await self._fixtures()
+        recorded_kwargs: list[dict[str, Any]] = []
+
+        async def fake_record_unattributed(_session: Any, **kwargs: Any) -> object:
+            recorded_kwargs.append(kwargs)
+            return object()
 
         with (
-            mock.patch("farna.api.dependencies.get_or_create_engine"),
-            mock.patch("farna.api.dependencies.get_or_create_session_factory", return_value=factory),
-            mock.patch("farna.settings.get_settings", return_value=SimpleNamespace()),
-            mock.patch("farna.db.rls.set_rls_org", set_rls),
-            mock.patch("farna.core.error_tracking.ErrorIngestionService", return_value=service),
+            mock.patch("farna.api.dependencies.get_or_create_system_session_factory", return_value=factory),
+            mock.patch("farna.db.crud.error_tracking.record_unattributed_error", side_effect=fake_record_unattributed),
+            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", return_value=None),
         ):
-            await _ingest_unhandled_error(_request(user_id="user-1"))
+            await _ingest_unhandled_error(_request(method="POST", path="/api/v1/auth/login"))
 
-        set_rls.assert_awaited_once_with(session, None)
-        assert ingest_calls == []
+        assert recorded_kwargs[0]["error_class"] == "UnhandledException"
+        assert recorded_kwargs[0]["stacktrace"] is None
+
+    async def test_ingest_without_org_capacity_exhausted_discards_and_logs(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        _session, factory, _service, _ingest_calls = await self._fixtures()
+        outcomes: list[str] = []
+        with (
+            mock.patch("farna.api.dependencies.get_or_create_system_session_factory", return_value=factory),
+            mock.patch("farna.db.crud.error_tracking.record_unattributed_error", mock.AsyncMock(return_value=None)),
+            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", outcomes.append),
+            caplog.at_level("WARNING", logger="farna.api.middleware.catch_all"),
+        ):
+            await _ingest_unhandled_error(_request(method="POST", path="/api/v1/auth/login"), RuntimeError("boom"))
+
+        assert outcomes == ["discarded"]
+        assert any("unattributed_capacity_exhausted" in record.getMessage() for record in caplog.records)
+
+    async def test_ingest_without_org_preflight_failure_is_swallowed_and_logged(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.api.middleware import catch_all
+        from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        outcomes: list[str] = []
+        with (
+            mock.patch.object(catch_all, "_format_exception", side_effect=RuntimeError("format boom")),
+            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", outcomes.append),
+            caplog.at_level("ERROR", logger="farna.api.middleware.catch_all"),
+        ):
+            await _ingest_unhandled_error(_request(method="POST", path="/api/v1/auth/login"), RuntimeError("boom"))
+
+        assert outcomes == ["discarded"]
+        messages = [record.message for record in caplog.records]
+        assert any("unattributed_persist_failed" in message for message in messages)
+        assert any("middleware.error_ingest_failed" in message for message in messages)
 
     async def test_ingest_without_user_id(self) -> None:
         from farna.api.middleware.catch_all import _ingest_unhandled_error
@@ -338,3 +617,12 @@ class TestAsgiIntegration:
         payload = boom_resp.json()
         assert payload["type"] == "urn:problem:modulo:internal_error"
         assert _get_unhandled_exception_count() == 1
+
+
+@pytest.fixture(autouse=True)
+def _reset_unattributed_suppression() -> None:
+    from farna.core import logging_config
+
+    logging_config._unattributed_last_persisted.clear()
+    logging_config._unattributed_admission_times.clear()
+    logging_config._unattributed_system_role_warned = False

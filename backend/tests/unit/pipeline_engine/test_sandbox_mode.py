@@ -72,6 +72,30 @@ def test_egress_unrecognised_is_unknown():
     assert caps[SANDBOX_CAPABILITY_EGRESS] is None
 
 
+def test_mediated_docker_selected_allowlist_is_restricted(monkeypatch):
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    caps = derive_sandbox_capabilities(
+        _sandbox_node(egress_policy="selected", egress_allowlist=[{"host": "api.github.com", "port": 443}]),
+        provider_type="runner_docker",
+    )
+    assert caps[SANDBOX_CAPABILITY_EGRESS] is False
+
+
+def test_unmediated_docker_selected_is_unknown(monkeypatch):
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+    caps = derive_sandbox_capabilities(
+        _sandbox_node(egress_policy="selected", egress_allowlist=[{"host": "api.github.com", "port": 443}]),
+        provider_type="runner_docker",
+    )
+    assert caps[SANDBOX_CAPABILITY_EGRESS] is None
+
+
+def test_misconfigured_mediation_mode_makes_docker_capability_unknown(monkeypatch):
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "not-a-mode")
+    caps = derive_sandbox_capabilities(_sandbox_node(egress_policy="default"), provider_type="runner_docker")
+    assert caps[SANDBOX_CAPABILITY_EGRESS] is None
+
+
 # ---------------------------------------------------------------------------
 # sandbox.write_files
 # ---------------------------------------------------------------------------

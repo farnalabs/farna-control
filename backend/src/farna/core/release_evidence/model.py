@@ -15,13 +15,14 @@ with its owner and expiry, and a signal the product does not record is listed in
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from farna.core.release_evidence.range import ReleaseRange
 
 __all__ = [
+    "IDENTITY_ASSURANCE",
     "RELEASE_MANIFEST_KIND",
     "RELEASE_MANIFEST_VERSION",
     "CheckOutcome",
@@ -36,6 +37,11 @@ __all__ = [
 
 #: Schema version of the release-evidence manifest.
 RELEASE_MANIFEST_VERSION = "1"
+
+#: How much the recorded sign-off identities can be trusted. The build command
+#: authenticates nobody: the signer and second approver are whoever the operator
+#: named, checked against active organisation membership.
+IDENTITY_ASSURANCE = "operator_declared"
 
 #: Stable discriminator so a verifier can tell a release manifest from a run pack.
 RELEASE_MANIFEST_KIND = "release-evidence"
@@ -153,9 +159,14 @@ class SignOff:
     signed_at: str
     authored_in_window: bool
     authored_refs: tuple[str, ...]
+    policy: str = ""
+    second_approver: Mapping[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
+            "policy": self.policy,
+            "second_approver": dict(self.second_approver) if self.second_approver is not None else None,
+            "identity_assurance": IDENTITY_ASSURANCE,
             "signer_identity": self.signer_identity,
             "signer_emails": list(self.signer_emails),
             "signed_at": self.signed_at,
@@ -172,14 +183,15 @@ def build_signoff(*, signer_identity: str, signer_emails: Sequence[str], range_:
     """Record who signed and whether any commit in the window carries their email.
 
     This is recording, not enrichment: authorship is a plain email comparison
-    against the commits in the range. A signer with no supplied email cannot be
-    evaluated and is recorded as not authored (with a gap added by the caller).
+    (author, committer and ``Co-authored-by`` trailers) against the commits in
+    the range. Whether the sign-off is *allowed* is decided separately by
+    :func:`farna.core.release_evidence.signoff.evaluate_signoff`.
     """
     if not signer_identity.strip():
         raise ValueError("a release sign-off requires a signer identity")
     normalised = _normalise_emails(signer_emails)
     emails = set(normalised)
-    authored = tuple(commit.sha for commit in range_.commits if commit.author_email.strip().lower() in emails)
+    authored = tuple(commit.sha for commit in range_.commits if commit.contributor_emails() & emails)
     return SignOff(
         signer_identity=signer_identity.strip(),
         signer_emails=normalised,
@@ -211,6 +223,8 @@ def build_release_manifest(
     waivers: Sequence[WaiverRecord],
     gaps: Sequence[EvidenceGap],
     signoff: SignOff,
+    signoff_history: Sequence[Mapping[str, Any]] = (),
+    declared_tickets: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Assemble the canonical release-evidence manifest payload.
 
@@ -224,12 +238,13 @@ def build_release_manifest(
         "organisation_id": organisation_id,
         "exporter_identity": exporter_identity,
         "created_at": created_at,
-        "release": range_.to_json(),
+        "release": {**range_.to_json(), "declared_tickets": sorted(set(declared_tickets))},
         "runs": [run.to_json() for run in sorted(runs, key=lambda item: item.run_id)],
         "negative_evidence": {
             "evaluations": _evaluation_summary(check_outcomes),
             "skipped_checks": [check.to_json() for check in sorted(skipped_checks, key=lambda item: (item.run_id or "", item.name, item.state))],
             "waivers": [waiver.to_json() for waiver in sorted(waivers, key=lambda item: (item.finding_key, item.kind))],
+            "signoff_history": [dict(entry) for entry in signoff_history],
             "gaps": [gap.to_json() for gap in sorted(gaps, key=lambda item: (item.signal, item.detail))],
         },
         "signoff": signoff.to_json(),

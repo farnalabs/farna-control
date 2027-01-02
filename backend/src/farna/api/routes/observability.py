@@ -19,6 +19,8 @@ from farna.api.middleware.sensitive_mask import SENSITIVE_VALUE_MASK
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
+from farna.core.opencode_trace_config import AGENT_TRACE_PROVIDER_LANGFUSE
+from farna.core.secrets_backend import CredentialReferenceError, is_secret_ref, parse_secret_ref
 from farna.core.ssrf import pinned_async_client, validate_outbound_url_async
 from farna.db.crud.observability import get_otel_config, update_otel_config
 from farna.db.rls import set_rls_org
@@ -70,12 +72,37 @@ def _mask_headers(headers: dict[str, str]) -> dict[str, str]:
     return {k: SENSITIVE_VALUE_MASK if k.lower() in _SENSITIVE_HEADER_KEYS else v for k, v in headers.items()}
 
 
+class AgentTraceSettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    provider: str | None = None
+    host: str | None = None
+    project_id: str | None = None
+    public_key_ref: str | None = None
+    secret_key_ref: str | None = None
+    read_public_key_ref: str | None = None
+    read_secret_key_ref: str | None = None
+
+
+class AgentTraceSettingsResponse(BaseModel):
+    enabled: bool = False
+    provider: str = ""
+    host: str = ""
+    project_id: str = ""
+    has_public_key_ref: bool = False
+    has_secret_key_ref: bool = False
+    has_read_public_key_ref: bool = False
+    has_read_secret_key_ref: bool = False
+
+    model_config = {"from_attributes": False}
+
+
 class OtelSettingsUpdate(BaseModel):
     otlp_endpoint: str | None = None
     otlp_headers: dict[str, str] | None = None
     export_interval_seconds: int | None = Field(None, ge=1)
     langsmith_enabled: bool | None = None
     langsmith_api_key: str | None = None
+    agent_trace: AgentTraceSettingsUpdate | None = None
 
 
 class OtelSettingsResponse(BaseModel):
@@ -86,6 +113,7 @@ class OtelSettingsResponse(BaseModel):
     has_langsmith_api_key: bool
     effective_otlp_endpoint: str
     env_override_active: bool
+    agent_trace: AgentTraceSettingsResponse
 
     model_config = {"from_attributes": False}
 
@@ -105,12 +133,24 @@ class ExportPreviewResponse(BaseModel):
     config_used: dict[str, Any]
 
 
+_DEFAULT_AGENT_TRACE_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "provider": "",
+    "host": "",
+    "project_id": "",
+    "public_key_ref": "",
+    "secret_key_ref": "",
+    "read_public_key_ref": "",
+    "read_secret_key_ref": "",
+}
+
 _DEFAULT_OTEL_CONFIG: dict[str, Any] = {
     "otlp_endpoint": "",
     "otlp_headers": {},
     "export_interval_seconds": 10,
     "langsmith_enabled": False,
     "langsmith_api_key_ciphertext": None,
+    "agent_trace": _DEFAULT_AGENT_TRACE_CONFIG,
 }
 
 # In-memory cache: last successfully-read config per org_id.
@@ -137,6 +177,21 @@ def _invalidate_cache(org_id: str) -> None:
     _config_cache_ts.pop(org_id, None)
 
 
+def _agent_trace_to_response(trace_config: Any) -> AgentTraceSettingsResponse:
+    """Shape the agent_trace block for the API — booleans only, never refs or secrets."""
+    trace = trace_config if isinstance(trace_config, dict) else {}
+    return AgentTraceSettingsResponse(
+        enabled=bool(trace.get("enabled", False)),
+        provider=str(trace.get("provider") or ""),
+        host=str(trace.get("host") or ""),
+        project_id=str(trace.get("project_id") or ""),
+        has_public_key_ref=bool(trace.get("public_key_ref")),
+        has_secret_key_ref=bool(trace.get("secret_key_ref")),
+        has_read_public_key_ref=bool(trace.get("read_public_key_ref")),
+        has_read_secret_key_ref=bool(trace.get("read_secret_key_ref")),
+    )
+
+
 def _config_to_response(
     config: dict[str, Any],
 ) -> OtelSettingsResponse:
@@ -151,7 +206,149 @@ def _config_to_response(
         has_langsmith_api_key=bool(config.get("langsmith_api_key_ciphertext")),
         effective_otlp_endpoint=env_endpoint or db_endpoint,
         env_override_active=env_override,
+        agent_trace=_agent_trace_to_response(config.get("agent_trace")),
     )
+
+
+def _validate_agent_trace_secret_ref(value: str, field_name: str) -> str:
+    """Require a well-formed ``secretref://<key>`` reference — never a raw secret."""
+    if not is_secret_ref(value):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"agent_trace.{field_name} must be a secretref:// vault reference, not a raw secret",
+        )
+    try:
+        parse_secret_ref(value)
+    except CredentialReferenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"agent_trace.{field_name} is not a valid secretref:// reference: {exc.reason}",
+        ) from None
+    return value.strip()
+
+
+def _agent_trace_merge_base(existing: Any) -> dict[str, Any]:
+    """Start a merged agent_trace block from the stored one (or the defaults)."""
+    base = existing if isinstance(existing, dict) else {}
+    return {
+        "enabled": bool(base.get("enabled", False)),
+        "provider": str(base.get("provider") or "").strip().lower(),
+        "host": str(base.get("host") or "").strip(),
+        "project_id": str(base.get("project_id") or "").strip(),
+        "public_key_ref": str(base.get("public_key_ref") or "").strip(),
+        "secret_key_ref": str(base.get("secret_key_ref") or "").strip(),
+        "read_public_key_ref": str(base.get("read_public_key_ref") or "").strip(),
+        "read_secret_key_ref": str(base.get("read_secret_key_ref") or "").strip(),
+    }
+
+
+def _agent_trace_supplied_fields(update: AgentTraceSettingsUpdate) -> dict[str, Any]:
+    """The normalised fields the caller actually supplied (the atomic nested patch)."""
+    supplied_fields: dict[str, Any] = {}
+    for field_name in (
+        "enabled",
+        "provider",
+        "host",
+        "project_id",
+        "public_key_ref",
+        "secret_key_ref",
+        "read_public_key_ref",
+        "read_secret_key_ref",
+    ):
+        supplied = getattr(update, field_name)
+        if supplied is None:
+            continue
+        if isinstance(supplied, str):
+            value = supplied.strip()
+            supplied_fields[field_name] = value.lower() if field_name == "provider" else value
+        else:
+            supplied_fields[field_name] = supplied
+    return supplied_fields
+
+
+def _apply_agent_trace_update(merged: dict[str, Any], update: AgentTraceSettingsUpdate) -> None:
+    """Overlay the fields the caller supplied onto *merged*."""
+    merged.update(_agent_trace_supplied_fields(update))
+
+
+async def _validate_enabled_agent_trace(merged: dict[str, Any]) -> None:
+    """Validate an enabled destination: provider, required fields, refs, host."""
+    if merged["provider"] != AGENT_TRACE_PROVIDER_LANGFUSE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="agent_trace.provider must be 'langfuse' when agent tracing is enabled",
+        )
+    missing = [name for name in ("host", "project_id", "public_key_ref", "secret_key_ref") if not merged[name]]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"agent_trace is enabled but missing required field(s): {', '.join(missing)}",
+        )
+    merged["public_key_ref"] = _validate_agent_trace_secret_ref(str(merged["public_key_ref"]), "public_key_ref")
+    merged["secret_key_ref"] = _validate_agent_trace_secret_ref(str(merged["secret_key_ref"]), "secret_key_ref")
+    _validate_optional_agent_trace_read_refs(merged)
+    try:
+        await validate_outbound_url_async(str(merged["host"]))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"agent_trace.host is not an allowed outbound URL: {exc}",
+        ) from None
+
+
+def _validate_optional_agent_trace_read_refs(merged: dict[str, Any]) -> None:
+    """The optional Langfuse read-back refs are vault refs when supplied, never raw secrets."""
+    for field_name in ("read_public_key_ref", "read_secret_key_ref"):
+        if merged.get(field_name):
+            merged[field_name] = _validate_agent_trace_secret_ref(str(merged[field_name]), field_name)
+
+
+def _validate_disabled_agent_trace_refs(merged: dict[str, Any]) -> None:
+    """A disabled block still may not store a raw secret in any ref field."""
+    for field_name in ("public_key_ref", "secret_key_ref"):
+        if merged[field_name]:
+            merged[field_name] = _validate_agent_trace_secret_ref(str(merged[field_name]), field_name)
+    _validate_optional_agent_trace_read_refs(merged)
+
+
+async def _merge_and_validate_agent_trace_settings(
+    existing: Any,
+    update: AgentTraceSettingsUpdate,
+) -> dict[str, Any]:
+    """Merge a partial agent_trace update onto the stored block and validate it.
+
+    Validation rules: provider is ``langfuse`` (or empty while disabled); when
+    enabled, host + project_id + both secret refs are required, host passes the
+    module's outbound URL validation, and the refs are ``secretref://`` tokens.
+    """
+    merged = _agent_trace_merge_base(existing)
+    _apply_agent_trace_update(merged, update)
+    if merged["provider"] not in ("", AGENT_TRACE_PROVIDER_LANGFUSE):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="agent_trace.provider must be 'langfuse' (or empty when disabled)",
+        )
+    if merged["enabled"]:
+        await _validate_enabled_agent_trace(merged)
+    else:
+        _validate_disabled_agent_trace_refs(merged)
+    return merged
+
+
+async def _prepare_agent_trace_nested_patch(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent_trace: AgentTraceSettingsUpdate | None,
+) -> dict[str, dict[str, Any]] | None:
+    """Validate the supplied agent_trace update and return the atomic nested patch."""
+    if agent_trace is None:
+        return None
+    current = await get_otel_config(session, org_id)
+    await _merge_and_validate_agent_trace_settings(current.get("agent_trace"), agent_trace)
+    supplied_fields = _agent_trace_supplied_fields(agent_trace)
+    if not supplied_fields:
+        return None
+    return {"agent_trace": supplied_fields}
 
 
 async def _fetch_config_from_db(session: AsyncSession, org_id: uuid.UUID) -> dict[str, Any]:
@@ -245,9 +442,21 @@ async def update_observability_settings(
     try:
         async with asyncio.timeout(_DB_TIMEOUT), session.begin():
             await set_rls_org(session, principal.organisation_id)
-            merged = await update_otel_config(session, principal.organisation_id, updates)
+            nested_patch = await _prepare_agent_trace_nested_patch(
+                session,
+                principal.organisation_id,
+                req.agent_trace,
+            )
+            merged = await update_otel_config(
+                session,
+                principal.organisation_id,
+                updates,
+                nested_patch=nested_patch,
+            )
         _invalidate_cache(str(principal.organisation_id))
         return _config_to_response(merged)
+    except HTTPException:
+        raise
     except ProgrammingError as exc:
         _log.exception(_CODE_OBSERVABILITY_UPDATE_OBSERVABILITY_SETTINGS)
         raise HTTPException(

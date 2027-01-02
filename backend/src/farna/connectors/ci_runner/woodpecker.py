@@ -280,6 +280,8 @@ class WoodpeckerCIRunner(CIRunnerBase):
     tenant-supplied and every client goes through the pinned SSRF transport.
     """
 
+    ci_redaction_profile = "woodpecker"
+
     def __init__(self, token: str, base_url: str) -> None:
         self._token = token
         self._base_url = base_url
@@ -459,7 +461,7 @@ class WoodpeckerCIRunner(CIRunnerBase):
                     raise ValueError(
                         f"Woodpecker accepted the pipeline request for {slug!r} but the response did not yield a consumable run id — refusing to return an unusable run id",
                     )
-                return run
+                return self._redact_retrieved_run(run)
         except httpx.HTTPStatusError as exc:
             raise ValueError(
                 self._redacted_detail(f"Woodpecker API error ({exc.response.status_code}): {exc.response.text}")[:200],
@@ -473,7 +475,7 @@ class WoodpeckerCIRunner(CIRunnerBase):
             async with self._client() as client:
                 repo_id = self._repo_id(await self._lookup_repo(client, slug))
                 body = await self._get_pipeline(client, repo_id, number)
-                return self._parse_run(body, repo_slug=slug)
+                return self._redact_retrieved_run(self._parse_run(body, repo_slug=slug))
         except httpx.HTTPStatusError as exc:
             raise ValueError(
                 self._redacted_detail(f"Woodpecker API error ({exc.response.status_code}): {exc.response.text}")[:200],
@@ -531,7 +533,8 @@ class WoodpeckerCIRunner(CIRunnerBase):
                     all_lines.extend(_log_lines(entries))
                     all_lines.append("")
 
-                page = all_lines[start:]
+                redacted_lines = self._redact_retrieved_lines(all_lines)
+                page = redacted_lines[start:]
                 next_cursor = str(start + len(page)) if cursor is not None and page else None
                 return CIRunLog(
                     run_id=run_id,
@@ -575,7 +578,7 @@ class WoodpeckerCIRunner(CIRunnerBase):
                 r = await client.get(f"/repos/{repo_id}/pipelines", params=params)
                 r.raise_for_status()
                 raw_runs = _safe_records_list(r.json())
-                return [self._parse_run(run, repo_slug=slug) for run in raw_runs]
+                return self._redact_retrieved_runs([self._parse_run(run, repo_slug=slug) for run in raw_runs])
         except httpx.HTTPStatusError as exc:
             raise ValueError(
                 self._redacted_detail(f"Woodpecker API error ({exc.response.status_code}): {exc.response.text}")[:200],

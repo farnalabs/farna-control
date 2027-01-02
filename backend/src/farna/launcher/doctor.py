@@ -139,6 +139,21 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
+_CHECK_DATA_DIR = "data-dir"
+_CHECK_ENV_INFLUENCE = "env-influence"
+_CHECK_SECRETS_PERMISSIONS = "secrets-permissions"
+_CHECK_ACL_PERMISSIONS = "acl-permissions"
+_CHECK_AMBIENT_PG_ENV = "ambient-pg-env"
+_CHECK_SETTINGS_SOURCE = "settings-source"
+_CHECK_CLOUD_SYNC_ROOT = "cloud-sync-root"
+_CHECK_BUNDLE_VERSION = "bundle-version"
+_CHECK_PORT_COLLISIONS = "port-collisions"
+_CHECK_INSTALL_SHADOWS = "install-shadows"
+_CHECK_STALE_BACKUP = "stale-backup"
+_CHECK_PROVIDER_REACHABILITY = "provider-reachability"
+_CHECK_RUNNER_NETWORK = "runner-network"
+_CHECK_LOCAL_RUNNER = "local-runner"
+
 # Repeated filename (S1192).
 _SECRETS_FILENAME = "secrets.json"
 
@@ -309,6 +324,8 @@ class DoctorProbes:
     # an honest skip — test doubles and a not-yet-bootstrapped launcher have
     # no Docker engine to ask).
     runner_workspace_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
+    runner_mediated_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
+    runner_mediator_health: Callable[[str], bool] | None = field(default=None)
     # The OS-sandboxed local runner status, or None when not wired.
     local_runner_status: Callable[[], Any] | None = field(default=None)
 
@@ -323,19 +340,19 @@ def check_data_dir(data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckRe
     try:
         free = probes.disk_free_bytes(data_dir)
     except Exception as exc:
-        return CheckResult("data-dir", False, f"disk probe failed: {exc}")
+        return CheckResult(_CHECK_DATA_DIR, False, f"disk probe failed: {exc}")
     if free < MIN_FREE_DISK_BYTES:
         return CheckResult(
-            "data-dir",
+            _CHECK_DATA_DIR,
             False,
             f"only {free / MB:.0f} MiB free below {data_dir!s} (floor {MIN_FREE_DISK_BYTES // MB} MiB) — free space before upgrading or rebuilding the bundled Postgres",
         )
     try:
         probes.assert_writable(data_dir)
     except Exception as exc:
-        return CheckResult("data-dir", False, f"data dir not writable: {exc}")
+        return CheckResult(_CHECK_DATA_DIR, False, f"data dir not writable: {exc}")
     return CheckResult(
-        "data-dir",
+        _CHECK_DATA_DIR,
         True,
         f"writable, {free / GB:.1f} GiB free of the {MIN_FREE_DISK_BYTES // MB} MiB floor",
     )
@@ -452,20 +469,20 @@ def check_cwd_env_influence(_data_dir: Path, _state: Any, probes: DoctorProbes) 
     """Check 6 — a CWD ``.env`` must not be able to steer Settings."""
     env_file = probes.cwd_env_file
     if env_file is None:
-        return CheckResult("env-influence", True, "no .env in the launch directory")
+        return CheckResult(_CHECK_ENV_INFLUENCE, True, "no .env in the launch directory")
     from farna.launcher.env_safety import _ambient_urls_from_env_file
 
     ambient = sorted(_ambient_urls_from_env_file(env_file))
     if not ambient:
-        return CheckResult("env-influence", True, f"{env_file} present but carries no ambient service URLs")
+        return CheckResult(_CHECK_ENV_INFLUENCE, True, f"{env_file} present but carries no ambient service URLs")
     if probes.env_file_pinned():
         return CheckResult(
-            "env-influence",
+            _CHECK_ENV_INFLUENCE,
             True,
             f"{env_file} carries {', '.join(ambient)} but the launcher pinned its config — the CWD .env cannot influence Settings",
         )
     return CheckResult(
-        "env-influence",
+        _CHECK_ENV_INFLUENCE,
         False,
         f"{', '.join(ambient)} in {env_file} would influence Settings (no pinned launcher config) — rename/remove the file, or start with `farna-control start`",
     )
@@ -503,24 +520,24 @@ def check_secrets_permissions(data_dir: Path, _state: Any, probes: DoctorProbes)
     """Check 9 — the secrets file is 0600 owner-only (POSIX)."""
     secrets_path = data_dir / _SECRETS_FILENAME
     if not secrets_path.is_file():
-        return CheckResult("secrets-permissions", True, "no secrets file (data dir not initialized)")
+        return CheckResult(_CHECK_SECRETS_PERMISSIONS, True, "no secrets file (data dir not initialized)")
     try:
         mode = probes.secrets_mode(data_dir)
     except Exception as exc:
-        return CheckResult("secrets-permissions", False, f"secrets-permission probe failed: {exc}")
+        return CheckResult(_CHECK_SECRETS_PERMISSIONS, False, f"secrets-permission probe failed: {exc}")
     if mode is None:
         return CheckResult(
-            "secrets-permissions",
+            _CHECK_SECRETS_PERMISSIONS,
             True,
             "permission bits unavailable on this platform (TODO(P3) Windows ACL equivalents)",
         )
     if mode != 0o600:
         return CheckResult(
-            "secrets-permissions",
+            _CHECK_SECRETS_PERMISSIONS,
             False,
             f"secrets.json permissions are {oct(mode)} — the launcher credentials must be owner-only: chmod 600 {secrets_path}",
         )
-    return CheckResult("secrets-permissions", True, "secrets.json is 0600 owner-only")
+    return CheckResult(_CHECK_SECRETS_PERMISSIONS, True, "secrets.json is 0600 owner-only")
 
 
 #: Credential-bearing files whose Windows DACL the launcher pins owner-only.
@@ -548,21 +565,21 @@ def check_acl_permissions(data_dir: Path, _state: Any, probes: DoctorProbes) -> 
         try:
             verdict = probes.acl_owner_only(path)
         except Exception as exc:
-            return CheckResult("acl-permissions", False, f"ACL probe failed for {name}: {exc}")
+            return CheckResult(_CHECK_ACL_PERMISSIONS, False, f"ACL probe failed for {name}: {exc}")
         if verdict is None:
             continue
         if not verdict:
             return CheckResult(
-                "acl-permissions",
+                _CHECK_ACL_PERMISSIONS,
                 False,
                 f"{name} has an inherited or widened Windows DACL — the launcher credentials must be owner-only; re-run the launcher to re-pin the DACL",
             )
         checked += 1
     if not seen_file:
-        return CheckResult("acl-permissions", True, "no credential files (data dir not initialized)")
+        return CheckResult(_CHECK_ACL_PERMISSIONS, True, "no credential files (data dir not initialized)")
     if checked == 0:
-        return CheckResult("acl-permissions", True, "owner-only ACLs are not applicable on this platform (POSIX 0600 bits are enforced)")
-    return CheckResult("acl-permissions", True, f"{checked} credential file(s) have an owner-only, non-inherited DACL")
+        return CheckResult(_CHECK_ACL_PERMISSIONS, True, "owner-only ACLs are not applicable on this platform (POSIX 0600 bits are enforced)")
+    return CheckResult(_CHECK_ACL_PERMISSIONS, True, f"{checked} credential file(s) have an owner-only, non-inherited DACL")
 
 
 def check_ambient_pg_env(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
@@ -570,11 +587,11 @@ def check_ambient_pg_env(_data_dir: Path, _state: Any, probes: DoctorProbes) -> 
     try:
         names = probes.ambient_env_names()
     except Exception as exc:
-        return CheckResult("ambient-pg-env", False, f"env probe failed: {exc}")
+        return CheckResult(_CHECK_AMBIENT_PG_ENV, False, f"env probe failed: {exc}")
     if not names:
-        return CheckResult("ambient-pg-env", True, "no launcher-hostile service variables in the environment")
+        return CheckResult(_CHECK_AMBIENT_PG_ENV, True, "no launcher-hostile service variables in the environment")
     return CheckResult(
-        "ambient-pg-env",
+        _CHECK_AMBIENT_PG_ENV,
         True,
         f"{', '.join(sorted(names))} present in the inherited environment — the launcher scrubs them at boot (they would otherwise hijack bundled-binary invocations); find and unset the sources",
         warning=True,
@@ -587,7 +604,7 @@ def check_settings_source(_data_dir: Path, state: Any, probes: DoctorProbes) -> 
         moduledb = probes.env_value("FARNA_CONTROL_DB")
         db_url = probes.env_value("DATABASE_URL")
     except Exception as exc:
-        return CheckResult("settings-source", False, f"env probe failed: {exc}")
+        return CheckResult(_CHECK_SETTINGS_SOURCE, False, f"env probe failed: {exc}")
     problems: list[str] = []
     if moduledb is not None and moduledb.strip().lower() != "postgres":
         problems.append(f"FARNA_CONTROL_DB={moduledb!r} would route Settings away from the bundled postgres — PostgreSQL 16 is the only supported runtime database (ADR 068); unset it for the bundled/native install")
@@ -596,9 +613,9 @@ def check_settings_source(_data_dir: Path, state: Any, probes: DoctorProbes) -> 
         if port is not None and port != state.postgres_port:
             problems.append(f"ambient DATABASE_URL points at {host}:{port} but state.json pins postgres port {state.postgres_port} — an explicit env URL overrides the pinned launcher config; unset DATABASE_URL unless you intend the documented override")
     if problems:
-        return CheckResult("settings-source", True, "; ".join(problems), warning=True)
+        return CheckResult(_CHECK_SETTINGS_SOURCE, True, "; ".join(problems), warning=True)
     return CheckResult(
-        "settings-source",
+        _CHECK_SETTINGS_SOURCE,
         True,
         "FARNA_CONTROL_DB is unset (postgres default) and no ambient DATABASE_URL conflicts with state.json",
     )
@@ -629,11 +646,11 @@ def check_cloud_sync_root(data_dir: Path, _state: Any, probes: DoctorProbes) -> 
     try:
         hit = probes.cloud_sync_hit(data_dir)
     except Exception as exc:
-        return CheckResult("cloud-sync-root", False, f"cloud-sync probe failed: {exc}")
+        return CheckResult(_CHECK_CLOUD_SYNC_ROOT, False, f"cloud-sync probe failed: {exc}")
     if hit is None:
-        return CheckResult("cloud-sync-root", True, "data dir is not inside a cloud-sync vendor folder")
+        return CheckResult(_CHECK_CLOUD_SYNC_ROOT, True, "data dir is not inside a cloud-sync vendor folder")
     return CheckResult(
-        "cloud-sync-root",
+        _CHECK_CLOUD_SYNC_ROOT,
         True,
         f"data dir sits under {hit} — cloud-syncing a live Postgres data dir corrupts the cluster; stop the launcher, move the data dir outside the synced tree, and restore from backup",
         warning=True,
@@ -716,16 +733,16 @@ def check_bundle_versions(_data_dir: Path, state: Any, probes: DoctorProbes) -> 
         bundle_version = probes.bundle_pg_version()
         installed_version = probes.installed_bundle_pg_version()
     except Exception as exc:
-        return CheckResult("bundle-version", False, f"bundle-version probe failed: {exc}")
+        return CheckResult(_CHECK_BUNDLE_VERSION, False, f"bundle-version probe failed: {exc}")
     if data_version is None:
         return CheckResult(
-            "bundle-version",
+            _CHECK_BUNDLE_VERSION,
             True,
             "no PG_VERSION cluster data (not initialized or launcher not running) — check skipped",
         )
     if bundle_version is None:
         return CheckResult(
-            "bundle-version",
+            _CHECK_BUNDLE_VERSION,
             True,
             "bundled postgres version unresolvable (no bundle resolved) — drift check skipped",
         )
@@ -738,26 +755,26 @@ def check_bundle_versions(_data_dir: Path, state: Any, probes: DoctorProbes) -> 
     common = min(len(data_tuple), len(bundle_tuple))
     if data_tuple[:common] != bundle_tuple[:common]:
         return CheckResult(
-            "bundle-version",
+            _CHECK_BUNDLE_VERSION,
             False,
             f"bundled postgres is {bundle_version} but the data-dir cluster was inited at {data_version} (bundle-minor/major drift) — match the binaries before upgrading or rebuilding the data dir",
         )
     if installed_tuple := _version_tuple(installed_version or ""):
         if installed_tuple > bundle_tuple:
             return CheckResult(
-                "bundle-version",
+                _CHECK_BUNDLE_VERSION,
                 False,
                 f"the bundled binary is OLDER than the cluster's last-run version ({bundle_version} < {installed_version}) — a downgrade must be refused: restore the matching binaries",
             )
         if installed_tuple < bundle_tuple:
             return CheckResult(
-                "bundle-version",
+                _CHECK_BUNDLE_VERSION,
                 True,
                 f"available upgrade: data dir last ran {installed_version}, the bundle now ships {bundle_version} — restart `farna-control start` to upgrade",
                 warning=True,
             )
     return CheckResult(
-        "bundle-version",
+        _CHECK_BUNDLE_VERSION,
         True,
         f"data-dir PG_VERSION {data_version} matches the bundled binary {bundle_version}",
     )
@@ -796,23 +813,23 @@ def check_port_collisions(_data_dir: Path, state: Any, probes: DoctorProbes) -> 
     """Check 17 — compose coexistence + system PG/Redis with attribution."""
     try:
         if not probes.launcher_running():
-            return CheckResult("port-collisions", True, "launcher not running — live collision attribution skipped")
+            return CheckResult(_CHECK_PORT_COLLISIONS, True, "launcher not running — live collision attribution skipped")
     except Exception as exc:
-        return CheckResult("port-collisions", False, f"launcher-state probe failed: {exc}")
+        return CheckResult(_CHECK_PORT_COLLISIONS, False, f"launcher-state probe failed: {exc}")
     if state is None:
-        return CheckResult("port-collisions", False, "state.json unreadable — no ports to audit for collisions")
+        return CheckResult(_CHECK_PORT_COLLISIONS, False, "state.json unreadable — no ports to audit for collisions")
     problems: list[str] = []
     for name, port in (("postgres", state.postgres_port), ("redis", state.redis_port)):
         try:
             description = probes.port_owner_description(port)
         except Exception as exc:
-            return CheckResult("port-collisions", False, f"port-owner probe failed: {exc}")
+            return CheckResult(_CHECK_PORT_COLLISIONS, False, f"port-owner probe failed: {exc}")
         if description is not None:
             problems.append(f"{name}'s configured port {port} is ALSO used by {description} — port collision when the launcher boots: free the port or reassign state.json (documented state.json port edit)")
     if problems:
-        return CheckResult("port-collisions", False, "; ".join(problems))
+        return CheckResult(_CHECK_PORT_COLLISIONS, False, "; ".join(problems))
     return CheckResult(
-        "port-collisions",
+        _CHECK_PORT_COLLISIONS,
         True,
         "no compose/system PG or Redis service owns the configured bundles' ports",
     )
@@ -825,7 +842,7 @@ def check_install_shadows(data_dir: Path, _state: Any, probes: DoctorProbes) -> 
         root = probes.install_root()
         hint = probes.second_install_hint()
     except Exception as exc:
-        return CheckResult("install-shadows", False, f"install-shadow probe failed: {exc}")
+        return CheckResult(_CHECK_INSTALL_SHADOWS, False, f"install-shadow probe failed: {exc}")
     problems: list[str] = []
     if on_path is not None and root is not None and Path(on_path).resolve().parent != Path(root).resolve():
         problems.append(f"the first 'modulo' on PATH is {on_path} but this install lives in {root} — PATH shadowing can run a different install against this data dir")
@@ -833,13 +850,13 @@ def check_install_shadows(data_dir: Path, _state: Any, probes: DoctorProbes) -> 
         problems.append(hint)
     if problems:
         return CheckResult(
-            "install-shadows",
+            _CHECK_INSTALL_SHADOWS,
             True,
             "; ".join(problems),
             warning=True,
         )
     return CheckResult(
-        "install-shadows",
+        _CHECK_INSTALL_SHADOWS,
         True,
         f"the resolved modulo on PATH matches this install; only one native install found ({data_dir.name})",
     )
@@ -895,22 +912,22 @@ def check_stale_backup(_data_dir: Path, _state: Any, probes: DoctorProbes) -> Ch
     try:
         last_backup = probes.last_backup_at()
     except Exception as exc:
-        return CheckResult("stale-backup", False, f"backup probe failed: {exc}")
+        return CheckResult(_CHECK_STALE_BACKUP, False, f"backup probe failed: {exc}")
     if last_backup is None:
         return CheckResult(
-            "stale-backup",
+            _CHECK_STALE_BACKUP,
             True,
             "no last-backup timestamp recorded (state.json schema v1 does not record one yet) — skipped",
         )
     age = time.time() - last_backup
     if age > STALE_BACKUP_SECONDS:
         return CheckResult(
-            "stale-backup",
+            _CHECK_STALE_BACKUP,
             True,
             f"the last recorded backup is {age / 86400:.0f} days old (> {STALE_BACKUP_SECONDS // 86400}d) — run `farna-control backup` and point it at the fixed data dir to refresh",
             warning=True,
         )
-    return CheckResult("stale-backup", True, f"last recorded backup is {age / 86400:.0f} days old")
+    return CheckResult(_CHECK_STALE_BACKUP, True, f"last recorded backup is {age / 86400:.0f} days old")
 
 
 # ---------------------------------------------------------------------------
@@ -984,21 +1001,21 @@ def check_provider_reachability(data_dir: Path, state: Any, probes: DoctorProbes
     """
     if state is None:
         return CheckResult(
-            "provider-reachability",
+            _CHECK_PROVIDER_REACHABILITY,
             True,
             "state.json unreadable — cannot verify model backends (launcher not running)",
             warning=True,
         )
     if not probes.launcher_running():
         return CheckResult(
-            "provider-reachability",
+            _CHECK_PROVIDER_REACHABILITY,
             True,
             "launcher not running — provider reachability check skipped",
         )
 
     if probes.provider_reachability is None:
         return CheckResult(
-            "provider-reachability",
+            _CHECK_PROVIDER_REACHABILITY,
             True,
             "provider reachability probe not wired — check skipped",
         )
@@ -1012,7 +1029,7 @@ def check_provider_reachability(data_dir: Path, state: Any, probes: DoctorProbes
         # only the exception type is safe to echo into the check detail.
         _log.warning("provider_reachability probe failed", exc_info=True)
         return CheckResult(
-            "provider-reachability",
+            _CHECK_PROVIDER_REACHABILITY,
             False,
             f"reachability probe failed: {type(exc).__name__}",
         )
@@ -1023,7 +1040,7 @@ def check_provider_reachability(data_dir: Path, state: Any, probes: DoctorProbes
 def _summarise_provider_results(results: list[dict[str, Any]]) -> CheckResult:
     """Fold per-backend probe results into one check result (pure)."""
     if not results:
-        return CheckResult("provider-reachability", True, "no model backends configured — check skipped")
+        return CheckResult(_CHECK_PROVIDER_REACHABILITY, True, "no model backends configured — check skipped")
 
     lines: list[str] = []
     any_failed = False
@@ -1045,41 +1062,95 @@ def _summarise_provider_results(results: list[dict[str, Any]]) -> CheckResult:
 
     detail = "; ".join(lines)
     if any_failed:
-        return CheckResult("provider-reachability", False, detail)
-    return CheckResult("provider-reachability", True, detail, warning=any_warning)
+        return CheckResult(_CHECK_PROVIDER_REACHABILITY, False, detail)
+    return CheckResult(_CHECK_PROVIDER_REACHABILITY, True, detail, warning=any_warning)
 
 
-def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
-    """Check 23 (FAR-3050) — the Bundled Runner workspace bridge network exists.
+def _runner_network_probes(probes: DoctorProbes) -> list[tuple[str, Callable[[], "WorkspaceNetworkReport"]]]:
+    configured = [
+        ("workspace", probes.runner_workspace_network),
+        ("mediated", probes.runner_mediated_network),
+    ]
+    return [(label, probe) for label, probe in configured if probe is not None]
 
-    Every workspace container is attached at create-time to the dedicated
-    runner workspace bridge. Compose installs declare it in
-    ``deploy/compose/runner.yml``; a NATIVE launcher install owns its Docker
-    engine directly, and the launcher now ensures the network at boot
-    (``farna.core.bundled_runner.workspace_network``). This check is the
-    operator-facing verdict on the same fact, and it is READ-ONLY — a doctor
-    run never creates the network.
 
-    Never a silent pass: a reachable engine that has no such network FAILS the
-    check (that is precisely the state where every ``sandbox_agent`` run dies
-    at container create with ``network ... not found``); an engine that cannot
-    be inspected, or one that is not configured at all, is an explicit WARNING
-    naming the reason instead of a green row. Only an unwired probe (test
-    doubles, a not-yet-bootstrapped launcher) reports an honest skip.
-    """
-    if probes.runner_workspace_network is None:
-        return CheckResult("runner-network", True, "runner workspace-network probe not wired — check skipped")
+def _probe_runner_network(label: str, probe: Callable[[], "WorkspaceNetworkReport"]) -> tuple[CheckResult, "WorkspaceNetworkReport | None"]:
     try:
-        report = probes.runner_workspace_network()
+        report = probe()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        _log.warning("runner_workspace_network probe failed", exc_info=True)
-        # Never a silent pass. Only the exception type is safe to echo: the
-        # engine URL can carry credentials (the health probe scrubs them for
-        # the same reason).
-        return CheckResult("runner-network", False, f"runner workspace-network probe failed: {type(exc).__name__}")
-    return _runner_network_result(report)
+        _log.warning("runner_%s_network probe failed", label, exc_info=True)
+        phrase = "workspace-network" if label == "workspace" else "mediated-network"
+        return CheckResult(_CHECK_RUNNER_NETWORK, False, f"runner {phrase} probe failed: {type(exc).__name__}"), None
+    return _runner_network_result(report), report if label == "mediated" else None
+
+
+def _runner_mediation_required() -> bool:
+    from farna.core.egress_mediation import EgressMediationMode, egress_mediation_mode
+
+    try:
+        return egress_mediation_mode() is EgressMediationMode.REQUIRED
+    except Exception:
+        return True
+
+
+def _mediator_probe_label(gateway: str) -> str:
+    import os
+
+    from farna.core.egress_mediation import EGRESS_MEDIATOR_PROBE_URL_ENV
+    from farna.core.egress_mediator import LISTEN_PORT
+
+    explicit = os.environ.get(EGRESS_MEDIATOR_PROBE_URL_ENV, "").strip()
+    return explicit.rstrip("/") if explicit else f"{gateway}:{LISTEN_PORT}"
+
+
+def _append_runner_mediator_result(results: list[tuple[str, CheckResult]], mediated_report: "WorkspaceNetworkReport | None", probes: DoctorProbes) -> None:
+    if mediated_report is None or mediated_report.state not in ("present", "created") or not probes.launcher_running() or not _runner_mediation_required():
+        return
+
+    gateway = mediated_report.gateway
+    if not gateway:
+        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, False, "mediated network has no bridge gateway - the native egress mediator cannot start and mediated Docker jobs will fail closed")))
+        return
+    if probes.runner_mediator_health is None:
+        return
+    try:
+        healthy = probes.runner_mediator_health(gateway)
+    except Exception:
+        _log.warning("runner_mediator_health probe failed", exc_info=True)
+        healthy = False
+    label = _mediator_probe_label(gateway)
+    if healthy:
+        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, True, f"egress mediator healthy on {label}")))
+    else:
+        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, False, f"egress mediator is not healthy on {label} - mediated Docker jobs will fail closed")))
+
+
+def _combine_runner_network_results(results: list[tuple[str, CheckResult]]) -> CheckResult:
+    if len(results) == 1:
+        return results[0][1]
+    detail = "; ".join(f"{label}: {result.detail}" for label, result in results)
+    if any(not result.ok for _label, result in results):
+        return CheckResult(_CHECK_RUNNER_NETWORK, False, detail)
+    if any(result.warning for _label, result in results):
+        return CheckResult(_CHECK_RUNNER_NETWORK, True, detail, warning=True)
+    return CheckResult(_CHECK_RUNNER_NETWORK, True, detail)
+
+
+def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
+    active = _runner_network_probes(probes)
+    if not active:
+        return CheckResult(_CHECK_RUNNER_NETWORK, True, "runner workspace-network probe not wired - check skipped")
+    results: list[tuple[str, CheckResult]] = []
+    mediated_report: WorkspaceNetworkReport | None = None
+    for label, probe in active:
+        result, report = _probe_runner_network(label, probe)
+        results.append((label, result))
+        if report is not None:
+            mediated_report = report
+    _append_runner_mediator_result(results, mediated_report, probes)
+    return _combine_runner_network_results(results)
 
 
 def _runner_network_result(report: "WorkspaceNetworkReport") -> CheckResult:
@@ -1087,19 +1158,19 @@ def _runner_network_result(report: "WorkspaceNetworkReport") -> CheckResult:
     if report.state in ("present", "created"):
         # The doctor only ever inspects; an `created` report can only come from
         # a caller that reused the mapping on an ensure result.
-        return CheckResult("runner-network", True, report.detail)
-    if report.state == "missing":
-        return CheckResult("runner-network", False, report.detail)
+        return CheckResult(_CHECK_RUNNER_NETWORK, True, report.detail)
+    if report.state in ("missing", "misconfigured"):
+        return CheckResult(_CHECK_RUNNER_NETWORK, False, report.detail)
     if report.state == "not_applicable":
         return CheckResult(
-            "runner-network",
+            _CHECK_RUNNER_NETWORK,
             True,
-            f"no Docker engine configured — the Bundled Runner tier is unavailable and there is no workspace network to verify ({report.detail})",
+            f"no Docker engine configured - the Bundled Runner tier is unavailable and there is no workspace network to verify ({report.detail})",
             warning=True,
         )
     if report.state == "unreachable":
-        return CheckResult("runner-network", True, f"could not verify the runner workspace network — {report.detail}", warning=True)
-    return CheckResult("runner-network", False, report.detail)
+        return CheckResult(_CHECK_RUNNER_NETWORK, True, f"could not verify the runner workspace network - {report.detail}", warning=True)
+    return CheckResult(_CHECK_RUNNER_NETWORK, False, report.detail)
 
 
 def _runner_workspace_network_probe() -> "WorkspaceNetworkReport":
@@ -1112,6 +1183,72 @@ def _runner_workspace_network_probe() -> "WorkspaceNetworkReport":
     from farna.core.bundled_runner.workspace_network import inspect_workspace_network, run_workspace_network
 
     return run_workspace_network(inspect_workspace_network)
+
+
+def _runner_mediated_network_probe() -> "WorkspaceNetworkReport":
+    from farna.core.bundled_runner.workspace_network import inspect_mediated_network
+
+    return inspect_mediated_network()
+
+
+def _mediator_probe_target(explicit: str, gateway: str) -> "tuple[str, bool, int, str] | None":
+    """Resolve the mediator health-probe host, scheme, port and path."""
+    from ipaddress import ip_address
+    from urllib.parse import urlsplit
+
+    from farna.core.egress_mediation import MEDIATOR_HEALTH_PATH
+    from farna.core.egress_mediator import LISTEN_PORT
+
+    if explicit:
+        parsed = urlsplit(explicit)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        https = parsed.scheme == "https"
+        port = parsed.port or (443 if https else 80)
+        base_path = parsed.path.rstrip("/")
+        path = f"{base_path}{MEDIATOR_HEALTH_PATH}" if base_path else MEDIATOR_HEALTH_PATH
+        return host, https, port, path
+    try:
+        address = ip_address(gateway)
+    except ValueError:
+        return None
+    host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+    return host, False, LISTEN_PORT, MEDIATOR_HEALTH_PATH
+
+
+def _read_mediator_health(host: str, https: bool, port: int, path: str) -> "tuple[int, object] | None":
+    """Perform one mediator health request; return (status, body) or None on error."""
+    import http.client
+    import json
+
+    connection_cls = http.client.HTTPSConnection if https else http.client.HTTPConnection
+    connection = connection_cls(host, port=port, timeout=3.0)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        connection.close()
+
+
+def _runner_mediator_health_probe(gateway: str) -> bool:
+    import http.client
+    import os
+
+    from farna.core.egress_mediation import EGRESS_MEDIATOR_PROBE_URL_ENV, MEDIATOR_SERVICE_NAME
+
+    explicit = os.environ.get(EGRESS_MEDIATOR_PROBE_URL_ENV, "").strip()
+    target = _mediator_probe_target(explicit, gateway)
+    if target is None:
+        return False
+    health = _read_mediator_health(*target)
+    if health is None:
+        return False
+    status, body = health
+    return status == http.client.OK and isinstance(body, dict) and body.get("service") == MEDIATOR_SERVICE_NAME and body.get("status") == "ok"
 
 
 def _provider_reachability_probe(data_dir: Path, state: Any) -> list[dict[str, Any]]:
@@ -1318,22 +1455,22 @@ def check_local_runner(_data_dir: Path, _state: Any, probes: DoctorProbes) -> Ch
     """
     probe = probes.local_runner_status
     if probe is None:
-        return CheckResult("local-runner", True, "local OS-sandbox probe not wired — check skipped")
+        return CheckResult(_CHECK_LOCAL_RUNNER, True, "local OS-sandbox probe not wired — check skipped")
     try:
         status = probe()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         _log.warning("local_runner_status probe failed", exc_info=True)
-        return CheckResult("local-runner", False, f"local OS-sandbox probe failed: {type(exc).__name__}")
+        return CheckResult(_CHECK_LOCAL_RUNNER, False, f"local OS-sandbox probe failed: {type(exc).__name__}")
     state = getattr(status, "state", "executor_missing")
     detail = getattr(status, "detail", "")
     if state == "available":
-        return CheckResult("local-runner", True, f"OS-sandboxed local runner available ({detail})")
+        return CheckResult(_CHECK_LOCAL_RUNNER, True, f"OS-sandboxed local runner available ({detail})")
     if state == "executor_unusable":
-        return CheckResult("local-runner", False, f"OS-sandbox executor is unusable: {detail}")
+        return CheckResult(_CHECK_LOCAL_RUNNER, False, f"OS-sandbox executor is unusable: {detail}")
     return CheckResult(
-        "local-runner",
+        _CHECK_LOCAL_RUNNER,
         True,
         "no OS-sandbox executor on this host — sandbox nodes run on Docker or E2B only (install the MXC executor to enable the OS-sandboxed local runner)",
     )
@@ -1368,30 +1505,30 @@ _CHECKS: tuple[Callable[[Path, Any, DoctorProbes], CheckResult], ...] = (
 
 # crash-time check names must match the names the checks themselves emit.
 _CRASH_NAMES: dict[str, str] = {
-    "check_data_dir": "data-dir",
+    "check_data_dir": _CHECK_DATA_DIR,
     "check_ports": "ports",
     "check_postgres": "postgres",
     "check_redis": "redis",
     "check_migrations": "migrations",
-    "check_cwd_env_influence": "env-influence",
+    "check_cwd_env_influence": _CHECK_ENV_INFLUENCE,
     "check_privileges": "privileges",
-    "check_secrets_permissions": "secrets-permissions",
-    "check_acl_permissions": "acl-permissions",
-    "check_ambient_pg_env": "ambient-pg-env",
-    "check_settings_source": "settings-source",
-    "check_cloud_sync_root": "cloud-sync-root",
+    "check_secrets_permissions": _CHECK_SECRETS_PERMISSIONS,
+    "check_acl_permissions": _CHECK_ACL_PERMISSIONS,
+    "check_ambient_pg_env": _CHECK_AMBIENT_PG_ENV,
+    "check_settings_source": _CHECK_SETTINGS_SOURCE,
+    "check_cloud_sync_root": _CHECK_CLOUD_SYNC_ROOT,
     "check_service_identity": "service",
     "check_memory_headroom": "memory",
-    "check_bundle_versions": "bundle-version",
+    "check_bundle_versions": _CHECK_BUNDLE_VERSION,
     "check_bundled_binaries": "binaries",
-    "check_port_collisions": "port-collisions",
-    "check_install_shadows": "install-shadows",
+    "check_port_collisions": _CHECK_PORT_COLLISIONS,
+    "check_install_shadows": _CHECK_INSTALL_SHADOWS,
     "check_degraded": "degraded",
     "check_tls_expiry": "tls",
-    "check_stale_backup": "stale-backup",
-    "check_provider_reachability": "provider-reachability",
-    "check_runner_workspace_network": "runner-network",
-    "check_local_runner": "local-runner",
+    "check_stale_backup": _CHECK_STALE_BACKUP,
+    "check_provider_reachability": _CHECK_PROVIDER_REACHABILITY,
+    "check_runner_workspace_network": _CHECK_RUNNER_NETWORK,
+    "check_local_runner": _CHECK_LOCAL_RUNNER,
 }
 
 _KIND_CHECK_NAME = "state-integrity"
@@ -2036,6 +2173,8 @@ def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
         env_file_pinned=_probe_env_file_pinned,
         launcher_running=partial(_probe_launcher_running, data_dir),
         runner_workspace_network=_runner_workspace_network_probe,
+        runner_mediated_network=_runner_mediated_network_probe,
+        runner_mediator_health=_runner_mediator_health_probe,
         local_runner_status=_local_runner_status_probe,
     )
 

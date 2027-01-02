@@ -1075,6 +1075,7 @@ def _make_snapshot(graph_json: dict[str, Any] | None = None) -> MagicMock:
         "edges": [],
     }
     snap.run_context_defaults = {"context_key": "context_val"}
+    snap.config_json = {}
     return snap
 
 
@@ -3481,6 +3482,7 @@ def _capacity_run(status: str = "pending") -> MagicMock:
     run = MagicMock()
     run.id = uuid.uuid4()
     run.status = status
+    run.queue_priority = 5
     run.cancellation_requested = False
     return run
 
