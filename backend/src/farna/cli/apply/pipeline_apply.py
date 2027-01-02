@@ -213,20 +213,34 @@ def resolve_workspace_id(
     """Resolve the declared ``workspace`` (name or UUID) to its workspace id.
 
     Raises :class:`ApplyEntityResolutionError` (loud; the caller blocks/fails
-    the entity) when the workspace lookup failed or the declaration does not
-    match a workspace returned by GET /api/v1/workspaces. Names match
-    case-insensitively (the server's live-name uniqueness is case-insensitive);
-    a UUID value also matches by id.
+    the entity) when the workspace lookup failed, the declaration does not
+    match a workspace returned by GET /api/v1/workspaces, or the declaration
+    is ambiguous. Names match case-insensitively (the server's live-name
+    uniqueness is case-insensitive); a UUID value also matches by id. An
+    ambiguous match includes a name or id matched by multiple workspaces, and
+    a declared value that matches one workspace by name and another by id.
     """
     workspaces_error = current_entities.get("workspaces_error")
     if workspaces_error:
         raise ApplyEntityResolutionError(f"cannot resolve workspace {entity.workspace!r}: {workspaces_error}")
     declared = entity.workspace.strip()
+    declared_key = declared.lower()
     by_name = current_entities.get("workspace_ids_by_name") or {}
     by_id = current_entities.get("workspace_ids_by_id") or {}
-    resolved = by_name.get(declared.lower())
-    if resolved is None:
-        resolved = by_id.get(declared.lower())
+    ambiguous_names = current_entities.get("ambiguous_workspace_names") or {}
+    ambiguous_ids = current_entities.get("ambiguous_workspace_ids") or {}
+    ambiguity_parts: list[str] = []
+    if declared_key in ambiguous_names:
+        ambiguity_parts.append(f"ambiguous name, {ambiguous_names[declared_key]} matches")
+    if declared_key in ambiguous_ids:
+        ambiguity_parts.append(f"ambiguous id, {ambiguous_ids[declared_key]} matches")
+    if ambiguity_parts:
+        raise ApplyEntityResolutionError(f"workspace {entity.workspace!r}: {'; '.join(ambiguity_parts)}")
+    name_match = by_name.get(declared_key)
+    id_match = by_id.get(declared_key)
+    if name_match is not None and id_match is not None and name_match != id_match:
+        raise ApplyEntityResolutionError(f"workspace {entity.workspace!r} is ambiguous: matches workspace {name_match} by name and workspace {id_match} by id")
+    resolved = name_match if name_match is not None else id_match
     if resolved is None:
         raise ApplyEntityResolutionError(f"workspace {entity.workspace!r} does not resolve to a workspace in this organisation")
     return str(resolved)
@@ -519,7 +533,6 @@ def _create_payload(
     payload: dict[str, Any] = {
         "name": entity.name,
         "description": entity.description,
-        # ADR 077 §10: explicit workspace_id is required on create.
         "workspace_id": workspace_id,
         "max_concurrent_runs": entity.max_concurrent_runs,
         "queue_priority": entity.queue_priority,

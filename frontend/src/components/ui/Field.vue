@@ -35,6 +35,8 @@ const props = withDefaults(defineProps<{
   id?: string
   /** Visible label. Omit for a control whose name comes from `aria-label`. */
   label?: string
+  /** Explicit label element id so a control can reference it by aria-labelledby. */
+  labelId?: string
   /** Persistent help text. Associated with the control but never announced. */
   help?: string
   /** Validation message. Announced with aria-live="polite". */
@@ -69,6 +71,7 @@ const props = withDefaults(defineProps<{
 
 const generatedId = nextFieldId()
 const fieldId = computed(() => props.id || generatedId)
+const resolvedLabelId = computed(() => props.labelId || `${fieldId.value}-label`)
 const helpId = computed(() => props.helpId || `${fieldId.value}-help`)
 const errorId = computed(() => props.errorId || `${fieldId.value}-error`)
 const isInvalid = computed(() => Boolean(props.error))
@@ -96,11 +99,12 @@ provide(FIELD_CONTEXT, {
 
 <template>
   <div :class="props.class">
-    <label v-if="label" :for="fieldId" :class="labelClass">
+    <label v-if="label" :id="resolvedLabelId" :for="fieldId" :class="labelClass">
       {{ label }}<span v-if="isRequired" class="text-destructive" aria-hidden="true"> *</span>
     </label>
     <slot
       :id="fieldId"
+      :label-id="resolvedLabelId"
       :described-by="describedBy"
       :invalid="isInvalid"
       :required="isRequired"

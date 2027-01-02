@@ -264,9 +264,10 @@ CAPACITY_REDISPATCH_SECONDS = 120
 # exhausted (_fail_nodeless_run). A
 # never-re-claimable zombie is ultimately bounded by the B4 mid-graph-wedge age
 # backstop.
-# canonical spelling written to ``runs.error_code`` (legacy executor_stalled
-# aliases the same registered code).
-_NODELESS_ZOMBIE_ERROR_CODE = "agent.stall"
+# FAR-1626: the nodeless zombie is a lost-worker terminalization, so it records
+# the truthful harness.worker_lost code (the same code the other lost-run paths
+# write) instead of the stall class.
+_NODELESS_ZOMBIE_ERROR_CODE = "harness.worker_lost"
 
 # FAR-1999: the durable node-deadline reaper's error code. A run whose first
 # node STARTED (``dispatch_phase='first_node_dispatched'``) but produced no node
@@ -4251,9 +4252,10 @@ async def _bound_org(org_id: uuid.UUID) -> AsyncIterator[None]:  # NOSONAR S7503
     context (and the next org's tick) never inherits it.
 
     Failures OUTSIDE the per-org loop (org collection, the pause read, the
-    liveness heartbeat) have no organisation and keep the announced
-    ``no_org_context`` drop — persisting those would need the system/unknown
-    organisation schema decision reported under FAR-1417/FAR-1484.
+    liveness heartbeat) have no organisation and are retained as unattributed
+    ERROR records, never guessed to an organisation — recording them against a
+    tenant would need the system/unknown organisation schema decision reported
+    under FAR-1417/FAR-1484.
     """
     token = org_id_var.set(str(org_id))
     try:
@@ -9259,8 +9261,9 @@ async def _record_lost_terminal_audits(entries: list[tuple[uuid.UUID, uuid.UUID]
 
     Post-commit and fail-open per run (the terminal write already landed). A
     run is recorded only when its re-selected terminal error code is a
-    worker-loss class (``harness.worker_lost`` or the claimed-but-nodeless
-    ``agent.stall``); every other terminalizer's code is skipped.
+    worker-loss class (``harness.worker_lost``, written by both the stale-run
+    arms and the claimed-but-nodeless terminalizer); every other terminalizer's
+    code is skipped.
     """
     if not entries:
         return
@@ -10185,10 +10188,10 @@ async def _reconcile_boxes(
     for org_id in org_ids:
         # FAR-1501: the whole per-org tick runs with THIS org bound so every
         # ERROR emitted below — ``read failed (org ...)``, terminalizer
-        # failures, per-row re-enqueue/Redis failures — is attributed by
-        # ErrorTrackingLogHandler instead of dropped as no_org_context.
-        # ``_bound_org`` resets in finally, so neither the pre-loop phases
-        # nor the next org's tick inherit the binding.
+        # failures, per-row re-enqueue/Redis failures — is attributed to that
+        # org by ErrorTrackingLogHandler; unbound ERROR records are retained
+        # with absent attribution. ``_bound_org`` resets in finally, so neither
+        # the pre-loop phases nor the next org's tick inherit the binding.
         async with _bound_org(org_id):
             if stage is not None:
                 stage["op"] = f"reconcile_org:{org_id}"
@@ -11832,6 +11835,22 @@ async def _sweep_agent_bundle_grants(summary: dict[str, Any]) -> None:
         _log.warning("dispatcher_reconcile.agent_bundle_grant_sweep_failed", exc_info=True)
 
 
+async def _sweep_trace_refs(summary: dict[str, Any]) -> None:
+    """Best-effort Langfuse read-back sweep for reserved trace-ref statuses."""
+    try:
+        from farna.core.langfuse_readback import verify_trace_refs_sweep
+
+        result = await verify_trace_refs_sweep(_open_system_factory())
+        for key, value in result.items():
+            summary[f"trace_refs_{key}"] = value
+        if result.get("confirmed") or result.get("absent") or result.get("stale") or result.get("errors"):
+            _log.info("dispatcher_reconcile.trace_refs_readback", extra=result)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("dispatcher_reconcile.trace_refs_readback_failed", exc_info=True)
+
+
 async def _sweep_rollback_thresholds(summary: dict[str, Any]) -> None:
     """Best-effort rollback-threshold evaluation sweep.
 
@@ -11956,6 +11975,38 @@ async def _sweep_budget_reservations(summary: dict[str, Any]) -> None:
         _log.warning("dispatcher_reconcile.budget_reservation_sweep_failed", exc_info=True)
 
 
+async def _sweep_tool_event_streams(summary: dict[str, Any]) -> None:
+    """Best-effort periodic absence sweep for reported tool-event streams."""
+    try:
+        from farna.core.guardrails.tool_event_ingest import sweep_tool_event_stream_absence
+
+        result = await sweep_tool_event_stream_absence(_open_system_factory(), engine=_get_engine())
+        summary["tool_event_streams_scanned"] = result.get("scanned", 0)
+        summary["tool_event_streams_marked_unavailable"] = result.get("marked", 0)
+        summary["tool_event_streams_notified"] = result.get("notified", 0)
+        summary["tool_event_streams_notify_failed"] = result.get("notify_failed", 0)
+        summary["tool_event_streams_errors"] = result.get("errors", 0)
+        if result.get("marked") or result.get("errors"):
+            _log.info(
+                "dispatcher_reconcile.tool_event_stream_sweep",
+                extra={
+                    "scanned": result.get("scanned", 0),
+                    "marked": result.get("marked", 0),
+                    "notified": result.get("notified", 0),
+                    "errors": result.get("errors", 0),
+                },
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        summary["tool_event_streams_scanned"] = 0
+        summary["tool_event_streams_marked_unavailable"] = 0
+        summary["tool_event_streams_notified"] = 0
+        summary["tool_event_streams_notify_failed"] = 0
+        summary["tool_event_streams_errors"] = 1
+        _log.warning("dispatcher_reconcile.tool_event_stream_sweep_failed", exc_info=True)
+
+
 async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates each arm
     redis_client: AsyncRedis, summary: dict[str, Any]
 ) -> None:
@@ -11969,6 +12020,8 @@ async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates
     await _sweep_audit_chain_continuity(redis_client, summary)
     await _sweep_run_api_keys(summary)
     await _sweep_agent_bundle_grants(summary)
+    await _sweep_trace_refs(summary)
+    await _sweep_tool_event_streams(summary)
     await _sweep_rollback_thresholds(summary)
     await _sweep_runner_dispatch_markers(summary)
     await _sweep_schema_enforcement_facts(summary)

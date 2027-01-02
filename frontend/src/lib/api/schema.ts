@@ -6447,6 +6447,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/tool-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Run Tool Event
+         * @description Ingest one reported runtime tool event for the run bound to the credential.
+         */
+        post: operations["ingest_run_tool_event_api_v1_runs__run_id__tool_events_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run_id}/agent-activity": {
         parameters: {
             query?: never;
@@ -12587,7 +12607,7 @@ export interface paths {
         };
         /**
          * List Instance Error Groups
-         * @description List the instance-scope (unattributed) error groups — system admin only.
+         * @description List system-admin errors for the selected scope.
          */
         get: operations["list_instance_error_groups_api_v1_errors_instance_get"];
         put?: never;
@@ -12607,7 +12627,7 @@ export interface paths {
         };
         /**
          * Get Instance Error Group Detail
-         * @description Read one instance-scope error group — system admin only.
+         * @description Read one system-admin error record for the selected scope.
          */
         get: operations["get_instance_error_group_detail_api_v1_errors_instance__error_id__get"];
         put?: never;
@@ -13285,6 +13305,11 @@ export interface components {
              */
             revision: number;
         };
+        /**
+         * ActionKind
+         * @enum {string}
+         */
+        ActionKind: "command" | "tool";
         /** ActivityReportFactResponse */
         ActivityReportFactResponse: {
             /** Value */
@@ -14180,6 +14205,16 @@ export interface components {
              * @default false
              */
             has_secret_key_ref: boolean;
+            /**
+             * Has Read Public Key Ref
+             * @default false
+             */
+            has_read_public_key_ref: boolean;
+            /**
+             * Has Read Secret Key Ref
+             * @default false
+             */
+            has_read_secret_key_ref: boolean;
         };
         /** AgentTraceSettingsUpdate */
         AgentTraceSettingsUpdate: {
@@ -14195,6 +14230,10 @@ export interface components {
             public_key_ref?: string | null;
             /** Secret Key Ref */
             secret_key_ref?: string | null;
+            /** Read Public Key Ref */
+            read_public_key_ref?: string | null;
+            /** Read Secret Key Ref */
+            read_secret_key_ref?: string | null;
         };
         /** AgentUpdate */
         AgentUpdate: {
@@ -17079,6 +17118,11 @@ export interface components {
         CompositeTemplateCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this composite template belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Sub Pipeline Graph Json */
@@ -17147,6 +17191,15 @@ export interface components {
              * Format: uuid
              */
             created_by: string;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -18862,6 +18915,11 @@ export interface components {
             cooldown_seconds?: number | null;
         };
         /**
+         * ErrorScope
+         * @enum {string}
+         */
+        ErrorScope: "organisation" | "unattributed";
+        /**
          * EvidenceIndex
          * @description The generated per-instance evidence index.
          */
@@ -19065,6 +19123,11 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Workspace Id
+             * @description Workspace this external agent belongs to (required).
+             */
+            workspace_id?: string | null;
+            /**
              * Runtime Kind
              * @default other
              */
@@ -19125,6 +19188,8 @@ export interface components {
             visibility: string;
             /** Owner Team Id */
             owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -21142,6 +21207,11 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Workspace Id
+             * @description Workspace this MCP server belongs to (required).
+             */
+            workspace_id?: string | null;
+            /**
              * Transport
              * @enum {string}
              */
@@ -21230,6 +21300,8 @@ export interface components {
             visibility: string;
             /** Owner Team Id */
             owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -22589,7 +22661,7 @@ export interface components {
             };
             /**
              * Config Json
-             * @description Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration.
+             * @description Optional pipeline-level configuration declaration. Carries the onboarding_job safety contract {onboarding_job: {...}} and/or an endpoint profile selection {endpoint_profile: {profile, ...}}. Validated fail-closed; empty object = no declaration.
              */
             config_json?: {
                 [key: string]: unknown;
@@ -22724,6 +22796,16 @@ export interface components {
              * @description JMESPath expression for conditional edge routing. Evaluated against pipeline state; if truthy, routes to target.
              */
             condition_expression?: string | null;
+            /**
+             * Max Iterations
+             * @description Loop edge iteration cap (non-negative integer). None or 0 means no cap.
+             */
+            max_iterations?: number | null;
+            /**
+             * Default Target
+             * @description Node id a loop edge exits to once its iteration cap or condition stops the loop.
+             */
+            default_target?: string | null;
             /**
              * Retry
              * @description Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.
@@ -22878,6 +22960,13 @@ export interface components {
              * @description Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.
              */
             timeout_seconds?: number | null;
+            /**
+             * Input Schema Json
+             * @description Inline JSON Schema defining the node's input shape.
+             */
+            input_schema_json?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Output Schema Json
              * @description Inline JSON Schema defining the node's output shape.
@@ -23440,7 +23529,7 @@ export interface components {
             } | null;
             /**
              * Config Json
-             * @description Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed.
+             * @description Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract and the optional endpoint_profile model-endpoint selection are validated fail-closed.
              */
             config_json?: {
                 [key: string]: unknown;
@@ -28765,6 +28854,57 @@ export interface components {
             /** Position */
             position?: ("off" | "available" | "on") | null;
         };
+        /** ToolEventIngestResponse */
+        ToolEventIngestResponse: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "accepted" | "duplicate";
+            /** Call Id */
+            call_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * Provenance
+             * @constant
+             */
+            provenance: "reported";
+            /** Witnessed Via */
+            witnessed_via: string;
+            /** Stream Unavailable */
+            stream_unavailable: boolean;
+        };
+        /** ToolEventRequest */
+        ToolEventRequest: {
+            /** Call Id */
+            call_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * Seam
+             * @enum {string}
+             */
+            seam: "loop" | "ingestion_edge" | "node_output_edge";
+            /** Runtime */
+            runtime: string;
+            /** Tool */
+            tool: string;
+            kind: components["schemas"]["ActionKind"];
+            /** Subject */
+            subject: string;
+            /** Args */
+            args?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "before" | "after";
+            /** Plugin Hash */
+            plugin_hash: string;
+        };
         /**
          * TraceRefResponse
          * @description One node attempt's pointer to its external trace.
@@ -29042,6 +29182,61 @@ export interface components {
             passed: number;
             /** Failed */
             failed: number;
+        };
+        /**
+         * UnattributedErrorEvent
+         * @description One aggregated unattributed error record.
+         */
+        UnattributedErrorEvent: {
+            /** Id */
+            id: string;
+            /** Attribution */
+            attribution: string;
+            /** Route */
+            route: string;
+            /** Method */
+            method?: string | null;
+            /** Status Code */
+            status_code: number;
+            /** Error Class */
+            error_class: string;
+            /** Level */
+            level: string;
+            /** Message */
+            message: string;
+            /** Stacktrace */
+            stacktrace?: string | null;
+            /** Context Json */
+            context_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Source */
+            source?: string | null;
+            /** Environment */
+            environment?: string | null;
+            /** Version */
+            version?: string | null;
+            /** Correlation Id */
+            correlation_id?: string | null;
+            /** Occurrence Count */
+            occurrence_count: number;
+            /** First Seen */
+            first_seen: string;
+            /** Last Seen */
+            last_seen: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** UnattributedErrorListResponse */
+        UnattributedErrorListResponse: {
+            /** Items */
+            items: components["schemas"]["UnattributedErrorEvent"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
         };
         /**
          * UnavailableEvidence
@@ -30165,6 +30360,11 @@ export interface components {
         farna__api__routes__parameter_schemas__SchemaCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this parameter schema belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Parameters */
@@ -30218,6 +30418,12 @@ export interface components {
              * Format: uuid
              */
             account_id: string;
+            /** Visibility */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
         };
         /** SchemaUpdate */
         farna__api__routes__parameter_schemas__SchemaUpdate: {
@@ -39704,6 +39910,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -42204,6 +42411,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -44100,6 +44308,43 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    ingest_run_tool_event_api_v1_runs__run_id__tool_events_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ToolEventRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolEventIngestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
             };
         };
     };
@@ -51994,6 +52239,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -52163,6 +52409,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -57277,10 +57524,17 @@ export interface operations {
     list_instance_error_groups_api_v1_errors_instance_get: {
         parameters: {
             query?: {
+                /** @description organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records. */
+                scope?: components["schemas"]["ErrorScope"];
+                /** @description organisation filters group status; unattributed filters numeric HTTP status_code. */
                 status?: string | null;
+                /** @description Exact level filter in both scopes. */
                 level?: string | null;
+                /** @description Exact source filter in both scopes. */
                 source?: string | null;
+                /** @description Exact environment filter in both scopes. */
                 environment?: string | null;
+                /** @description Case-insensitive substring over the error message in both scopes. */
                 search?: string | null;
                 limit?: number;
                 offset?: number;
@@ -57298,7 +57552,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorListResponse"];
+                    "application/json": components["schemas"]["ErrorListResponse"] | components["schemas"]["UnattributedErrorListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -57315,6 +57569,8 @@ export interface operations {
     get_instance_error_group_detail_api_v1_errors_instance__error_id__get: {
         parameters: {
             query?: {
+                /** @description organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records. */
+                scope?: components["schemas"]["ErrorScope"];
                 _fresh?: boolean;
             };
             header?: never;
@@ -57331,7 +57587,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorGroupDetail"];
+                    "application/json": components["schemas"]["ErrorGroupDetail"] | components["schemas"]["UnattributedErrorEvent"];
                 };
             };
             /** @description Validation Error */

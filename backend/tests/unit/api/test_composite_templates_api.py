@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
@@ -26,6 +27,7 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _TEMPLATE_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 
 
 def _make_settings() -> Settings:
@@ -53,6 +55,9 @@ def _make_template(**overrides: object) -> MagicMock:
     t.account_id = _USER_ID
     t.created_at = _NOW
     t.updated_at = _NOW
+    t.visibility = overrides.get("visibility", "org")
+    t.owner_team_id = overrides.get("owner_team_id")
+    t.workspace_id = overrides.get("workspace_id", _WORKSPACE_ID)
     return t
 
 
@@ -102,7 +107,8 @@ def client() -> Generator[TestClient, None, None]:
     mock_plan = MagicMock()
     mock_plan.feature_enabled.return_value = True
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
-    yield TestClient(app)
+    with patch("farna.api.routes.composite_templates.require_workspace_open", new_callable=AsyncMock):
+        yield TestClient(app)
     app.dependency_overrides.clear()
 
 
@@ -112,7 +118,8 @@ def unauth_client() -> Generator[TestClient, None, None]:
     mock_plan = MagicMock()
     mock_plan.feature_enabled.return_value = True
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
-    yield TestClient(app)
+    with patch("farna.api.routes.composite_templates.require_workspace_open", new_callable=AsyncMock):
+        yield TestClient(app)
     app.dependency_overrides.clear()
 
 
@@ -210,6 +217,7 @@ class TestCreateCompositeTemplate:
                 "/api/v1/composite-templates",
                 json={
                     "name": "Test Composite",
+                    "workspace_id": str(_WORKSPACE_ID),
                     "sub_pipeline_graph_json": {"nodes": [], "edges": []},
                     "parameter_ports_json": [],
                 },
@@ -234,6 +242,7 @@ class TestCreateCompositeTemplate:
                 json={
                     "name": "Full Composite",
                     "description": "A full composite template",
+                    "workspace_id": str(_WORKSPACE_ID),
                     "sub_pipeline_graph_json": {"nodes": [{"id": "n1"}], "edges": []},
                     "parameter_ports_json": [
                         {
@@ -272,7 +281,7 @@ class TestCreateCompositeTemplate:
         ):
             resp = client.post(
                 "/api/v1/composite-templates",
-                json={"name": "Odd Shape", "sub_pipeline_graph_json": graph},
+                json={"name": "Odd Shape", "workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": graph},
             )
         assert resp.status_code == 201
         create.assert_awaited_once()
@@ -281,14 +290,14 @@ class TestCreateCompositeTemplate:
     def test_empty_name_returns_422(self, client: TestClient) -> None:
         resp = client.post(
             "/api/v1/composite-templates",
-            json={"name": "", "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
+            json={"name": "", "workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
         )
         assert resp.status_code == 422
 
     def test_missing_name_returns_422(self, client: TestClient) -> None:
         resp = client.post(
             "/api/v1/composite-templates",
-            json={"sub_pipeline_graph_json": {}, "parameter_ports_json": []},
+            json={"workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
         )
         assert resp.status_code == 422
 
@@ -302,7 +311,7 @@ class TestCreateCompositeTemplate:
     def test_unauthorized_returns_4xx(self, unauth_client: TestClient) -> None:
         resp = unauth_client.post(
             "/api/v1/composite-templates",
-            json={"name": "Test", "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
+            json={"name": "Test", "workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
         )
         assert resp.status_code in (401, 403)
 
@@ -526,6 +535,7 @@ class TestCompositeOperatorFloor:
             "/api/v1/composite-templates",
             json={
                 "name": "Test",
+                "workspace_id": str(_WORKSPACE_ID),
                 "sub_pipeline_graph_json": {"nodes": [], "edges": []},
                 "parameter_ports_json": [],
             },
@@ -597,7 +607,7 @@ class TestDBErrorHandlers:
         ):
             resp = client.post(
                 "/api/v1/composite-templates",
-                json={"name": "X", "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
+                json={"name": "X", "workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
             )
         assert resp.status_code == 501
 
@@ -609,7 +619,7 @@ class TestDBErrorHandlers:
         ):
             resp = client.post(
                 "/api/v1/composite-templates",
-                json={"name": "X", "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
+                json={"name": "X", "workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
             )
         assert resp.status_code == 503
 
@@ -621,7 +631,7 @@ class TestDBErrorHandlers:
         ):
             resp = client.post(
                 "/api/v1/composite-templates",
-                json={"name": "X", "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
+                json={"name": "X", "workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": {}, "parameter_ports_json": []},
             )
         assert resp.status_code == 500
 
@@ -1331,6 +1341,7 @@ class TestCompositeTemplateMasking:
                 "/api/v1/composite-templates",
                 json={
                     "name": "Degraded",
+                    "workspace_id": str(_WORKSPACE_ID),
                     "sub_pipeline_graph_json": {
                         "nodes": [
                             {
@@ -1379,7 +1390,7 @@ class TestCompositeTemplateMasking:
                             }
                         ],
                         "edges": [],
-                    }
+                    },
                 },
             )
         assert resp.status_code == 422
@@ -1429,7 +1440,7 @@ class TestCompositeTemplateMasking:
                             }
                         ],
                         "edges": [],
-                    }
+                    },
                 },
             )
         assert resp.status_code == 422
@@ -1469,7 +1480,7 @@ class TestCompositeTemplateMasking:
                             }
                         ],
                         "edges": [],
-                    }
+                    },
                 },
             )
         assert resp.status_code == 200
@@ -1529,3 +1540,59 @@ class TestCompositeTemplateMasking:
             )
         assert resp.status_code == 200
         assert upd.await_args.args[2]["sub_pipeline_graph_json"]["nodes"] == [{"id": "n1"}]
+
+
+class TestCompositeTemplateWorkspaceScope:
+    def test_create_requires_workspace_id(self, client: TestClient) -> None:
+        with patch("farna.api.routes.composite_templates.create_composite_template", new_callable=AsyncMock) as create:
+            resp = client.post("/api/v1/composite-templates", json={"name": "No workspace", "sub_pipeline_graph_json": {"nodes": [], "edges": []}})
+        assert resp.status_code == 422
+        assert resp.json()["code"] == "workspace_required"
+        create.assert_not_awaited()
+
+    def test_create_forwards_workspace_and_validates_open(self, client: TestClient) -> None:
+        template = _make_template()
+        open_mock = AsyncMock()
+        with (
+            patch("farna.api.routes.composite_templates.require_workspace_open", open_mock),
+            patch("farna.api.routes.composite_templates.create_composite_template", new_callable=AsyncMock, return_value=template) as create,
+        ):
+            resp = client.post(
+                "/api/v1/composite-templates",
+                json={"name": "Scoped", "workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": {"nodes": [], "edges": []}},
+            )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+        open_mock.assert_awaited_once()
+        assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+        assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+    def test_list_workspace_filter_validates_open_and_forwards(self, client: TestClient) -> None:
+        from farna.db.crud.base import PageResult
+
+        page = PageResult(items=[_make_template()], total=1, page=1, page_size=20)
+        open_mock = AsyncMock()
+        with (
+            patch("farna.api.routes.composite_templates.require_workspace_open", open_mock),
+            patch("farna.api.routes.composite_templates.list_composite_templates", new_callable=AsyncMock, return_value=page) as list_mock,
+        ):
+            resp = client.get("/api/v1/composite-templates", params={"workspace_id": str(_WORKSPACE_ID)})
+        assert resp.status_code == 200, resp.text
+        open_mock.assert_awaited_once()
+        assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+        assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+    def test_update_model_does_not_expose_visibility_or_workspace_fields(self) -> None:
+        from farna.api.routes.composite_templates import CompositeTemplateUpdate
+
+        assert {"visibility", "owner_team_id", "workspace_id"}.isdisjoint(CompositeTemplateUpdate.model_fields)
+
+    def test_list_workspace_not_found(self, client: TestClient) -> None:
+        missing = HTTPException(status_code=404, detail={"error": "workspace_not_found"})
+        with (
+            patch("farna.api.routes.composite_templates.require_workspace_open", new_callable=AsyncMock, side_effect=missing),
+            patch("farna.api.routes.composite_templates.list_composite_templates", new_callable=AsyncMock),
+        ):
+            resp = client.get("/api/v1/composite-templates", params={"workspace_id": str(_WORKSPACE_ID)})
+        assert resp.status_code == 404
+        assert resp.json()["code"] == "workspace_not_found"

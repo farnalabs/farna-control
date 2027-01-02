@@ -478,6 +478,12 @@ OWNED_PAGES = {
         "frontend/src/components/LockIcon.vue",
     ),
     "/workspace-rules": "frontend/src/views/WorkspaceRulesView.vue",
+    "/workspaces": (
+        "frontend/src/views/WorkspacesView.vue",
+        "frontend/src/components/workspaces/WorkspaceFormDialog.vue",
+        "frontend/src/components/workspaces/WorkspaceDeleteDialog.vue",
+        "frontend/src/components/shared/PageHeader.vue",
+    ),
     "/system-maps": (
         "frontend/src/views/SystemMapsView.vue",
         "frontend/src/components/shared/PageHeader.vue",
@@ -677,6 +683,7 @@ OWNED_PAGES = {
         "frontend/src/components/pipeline/PipelineLostRunPolicyControl.vue",
         "frontend/src/components/pipeline/PipelineQueuePriorityControl.vue",
         "frontend/src/components/pipeline/NodeRunnerSection.vue",
+        "frontend/src/components/pipeline/NodeAgentVersionSection.vue",
         "frontend/src/components/pipeline/PipelineSnapshotTimeline.vue",
         "frontend/src/components/pipeline/PipelineNodeBadges.vue",
         "frontend/src/components/pipeline/SandboxCommandsEditor.vue",

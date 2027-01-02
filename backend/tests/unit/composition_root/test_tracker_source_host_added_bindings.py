@@ -825,7 +825,11 @@ def test_named_binding_helpers_cover_rules_projection_and_reject_unknown_identif
     assert required
     assert not optional
     assert named_binding_identifiers(Port.AGENT_RUNTIME) == ("local-process-runtime",)
-    assert named_binding_identifiers(Port.MODEL_ENDPOINT) == ("loopback-http-model-endpoint",)
+    assert named_binding_identifiers(Port.MODEL_ENDPOINT) == (
+        "loopback-http-model-endpoint",
+        "direct-provider-endpoint",
+        "external-gateway-endpoint",
+    )
     assert reference_adapter_identifier(Port.AGENT_RUNTIME) == "local-process-runtime"
     assert reference_adapter_identifier(Port.MODEL_ENDPOINT) == "loopback-http-model-endpoint"
     with pytest.raises(ReferenceBindingError):

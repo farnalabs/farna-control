@@ -204,15 +204,18 @@ trust-anchor caveat) are documented in
       `licence_not_delivered` and a still-running or concurrently leased attempt is
       503 `fulfilment_in_progress`, so Stripe redelivers (FAR-2864). A
       `subscription_cycle` renewal mints a key for the invoice's subscription line
-      period, ignoring the original `starts_at` (422 `renewal_period_unusable` when
+      period, ignoring any `starts_at` metadata (422 `renewal_period_unusable` when
       there is no single usable period); proration-type invoices mint nothing
       (FAR-2863). A first purchase is marked auto-renewing when the invoice names a
       subscription, under `parent.subscription_details` or the older top-level
-      `subscription` (FAR-2875); its chosen `starts_at` is judged on UTC against a
-      window of one day before to 91 days after the payment date (a one-day
-      tolerance at each end so a buyer in any time zone can pick the dates the
-      checkout offered), and a late payment starts the licence now rather than
-      being refused (FAR-2876).
+      `subscription` (FAR-2875); its 12-month licence always starts at the payment
+      instant and expires 12 months later, with the email stating it is active
+      now, and a `starts_at` value in the invoice, subscription or parent metadata
+      is ignored whether it is in the future, out of range or malformed, so it
+      never delays the licence or refuses the paid invoice (FAR-2874). The
+      invoice amount does not gate fulfilment: a zero-value first invoice (a fully
+      discounted subscription) still mints its 12-month key, and no free trial is
+      offered (FAR-2877).
       A delivery this process recorded while Redis was unavailable stays delivered
       for it after Redis recovers (FAR-2878),
       `checkout.session.completed` is acknowledged but NEVER fulfils (the FAR-180
@@ -260,7 +263,7 @@ trust-anchor caveat) are documented in
       deduped per Stripe event id on the shared `core.event_dedup` substrate
       under their own Redis namespace, and a failed send stays unclaimed so
       Stripe's retry can alert again. A paid `invoice.paid` refused with a 422
-      (bad `starts_at` or unusable renewal period) alerts INLINE under a bounded
+      (an unusable renewal period) alerts INLINE under a bounded
       `asyncio.wait_for`, marked ACTION REQUIRED, because a non-2xx response drops
       queued background tasks. Alert bodies render only fields Stripe already
       exposes (HTML-escaped), never a card or credential-shaped metadata value

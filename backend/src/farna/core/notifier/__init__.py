@@ -88,6 +88,7 @@ __all__ = [
     "EVENT_QUEUE_PRESSURE_WARNING",
     "EVENT_RUN_FAILED",
     "EVENT_RUN_STALLED",
+    "EVENT_TOOL_EVENT_STREAM_UNAVAILABLE",
     "EVENT_TRIGGER_DEACTIVATED",
     "EVENT_TRIGGER_STREAK_ALERT",
     "MAX_ATTEMPTS",
@@ -328,6 +329,7 @@ EVENT_CAPACITY_REDIS_PRESSURE = "capacity_redis_pressure"
 EVENT_PIPELINE_DECAY = "pipeline_decay"
 EVENT_PIPELINE_DECAY_RECOVERED = "pipeline_decay_recovered"
 EVENT_AUDIT_CHAIN_LAPSE = "audit_chain_lapse"
+EVENT_TOOL_EVENT_STREAM_UNAVAILABLE = "tool_event_stream_unavailable"
 # ADR 062 S3 — an evidence rule tripped and the pipeline's earned
 # autonomy level was automatically lowered one step (enforced behind the
 # ``autonomy_gating`` flag). Dispatched to the pipeline's owner team endpoints

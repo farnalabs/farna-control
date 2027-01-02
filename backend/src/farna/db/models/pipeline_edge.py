@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, UniqueConstraint, Uuid, event
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint, Uuid, event
 from sqlalchemy.ext.mutable import MutableDict
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -13,7 +13,7 @@ class PipelineEdge(OrgScoped):
     __tablename__ = "pipeline_edges"
     __table_args__ = (
         CheckConstraint(
-            "edge_type IN ('normal', 'reject', 'conditional')",
+            "edge_type IN ('normal', 'reject', 'conditional', 'loop')",
             name="ck_pipeline_edges_type",
         ),
         UniqueConstraint(
@@ -65,6 +65,8 @@ class PipelineEdge(OrgScoped):
     # set on the same edge. Generic JSON for cross-backend parity.
     retry: Mapped[dict[str, Any] | None] = mapped_column(MutableDict.as_mutable(JSON), nullable=True)
     on_failure_target: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    max_iterations: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    default_target: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 # ADR 070 Phase 1A safety net: any ORM insert that did not stamp

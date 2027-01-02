@@ -365,7 +365,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         error_class="agent",
         retryable=False,
         alert_severity="warning",
-        guidance="Run claimed by a worker but never dispatched a node (wedged worker); re-dispatched only when the pipeline's lost_run_policy is requeue.",
+        guidance="Run stalled with no node progress (setup-grace zombie watchdog or zero-progress sweep); re-dispatch is bounded by the retry policy and the two-execution class cap.",
         max_attempts=2,
     ),
     # --- contract (output) codes ----------------------------------------

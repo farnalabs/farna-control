@@ -41,6 +41,7 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-00000000c001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-00000000c002")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-00000000c003")
 _NODE_ID = str(uuid.UUID("00000000-0000-0000-0000-00000000c004"))
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-00000000c005")
 
 _TABLES = {
     "accounts",
@@ -65,6 +66,7 @@ _TABLES = {
     "secrets",
     "snapshot_schema_pins",
     "teams",
+    "workspaces",
 }
 
 
@@ -128,6 +130,16 @@ async def engine() -> AsyncGenerator[AsyncEngine, None]:
                 password_hash="hash",
                 auth_provider="local",
                 active=True,
+            )
+        )
+        workspaces = Base.metadata.tables["workspaces"]
+        await conn.execute(
+            workspaces.insert().values(
+                id=_WORKSPACE_ID,
+                organisation_id=_ORG_ID,
+                name="Default",
+                description="Default workspace",
+                visibility="org",
             )
         )
     yield eng
@@ -272,11 +284,11 @@ async def test_composite_template_secret_use_create_editor_and_publish(
 ) -> None:
     graph = {"nodes": [_sandbox_node()], "edges": []}
     _use_restricted()
-    denied = await client.post("/api/v1/composite-templates", json={"name": "Secret Template", "sub_pipeline_graph_json": graph})
+    denied = await client.post("/api/v1/composite-templates", json={"name": "Secret Template", "workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": graph})
     assert denied.status_code == 403, denied.text
 
     _use_admin()
-    created = await client.post("/api/v1/composite-templates", json={"name": "Secret Template", "sub_pipeline_graph_json": graph})
+    created = await client.post("/api/v1/composite-templates", json={"name": "Secret Template", "workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": graph})
     assert created.status_code == 201, created.text
     template_id = created.json()["id"]
     async with maker() as session:
@@ -896,6 +908,7 @@ async def test_agent_row_clearing_nullable_delivery_fields_and_composite_binding
             CompositeTemplate(
                 id=template_id,
                 organisation_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 account_id=_ACCOUNT_ID,
                 name="Bound template",
                 sub_pipeline_graph_json={"nodes": [template_node], "edges": []},
@@ -1114,6 +1127,7 @@ async def test_restore_endpoints_require_secret_use_even_without_secret_referenc
             CompositeTemplate(
                 id=template_id,
                 organisation_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 account_id=_ACCOUNT_ID,
                 name="Plain template",
                 sub_pipeline_graph_json={"nodes": [_sandbox_node(env={})], "edges": []},

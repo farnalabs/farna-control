@@ -15,9 +15,9 @@ as a plugin option (not in a separate config key).
 
 Default off: nothing is added unless the organisation opted into a trace
 destination. When an organisation HAS opted in but a dispatch cannot honour it
-(non-OpenCode harness, malformed existing config, unresolvable vault ref), the
-typed :class:`AgentTraceUnavailableError` surfaces the failure instead of a
-silent no-op.
+(malformed existing config, unresolvable vault ref), the typed
+:class:`AgentTraceUnavailableError` surfaces the failure instead of a silent
+no-op. Nodes that are determinably not an OpenCode harness skip tracing.
 """
 
 from __future__ import annotations
@@ -161,21 +161,28 @@ def build_agent_trace_tags(
     run_id: str,
     node_id: str,
     attempt: int,
+    instance: str | None = None,
 ) -> tuple[str, ...]:
-    """Return the farna correlation tags via the shared ``trace_refs.build_tags`` formatter."""
+    """Return the farna correlation tags via the shared ``trace_refs.build_tags`` formatter.
+
+    Three base tags without a usable ``instance`` slug; a fourth
+    ``farna:instance=<slug>`` tag is appended when one is supplied.
+    """
     for name, value in (("run_id", run_id), ("node_id", node_id)):
         if not isinstance(value, str) or not value.strip():
             raise AgentTraceUnavailableError(f"agent trace tag {name} cannot be built from an empty value")
     from farna.core.trace_refs import build_tags
 
-    return build_tags(run_id=run_id, node_id=node_id, attempt=attempt)
+    return build_tags(run_id=run_id, node_id=node_id, attempt=attempt, instance=instance)
 
 
 def attempt_number_from_attempt_key(attempt_key: str | None) -> int:
     """Return the attempt number for the ``farna:attempt`` tag.
 
     The dispatch attempt_key has the shape
-    ``run:<run_id>:node:<node_id>:<claim_count>``. This reuses the shared
+    ``run:<run_id>:node:<node_id>:<claim_count>`` where the suffix is the
+    per-node dispatch claim number (increments on re-claim/re-dispatch, not a
+    model-retry count inside one sandbox). This reuses the shared
     ``trace_refs.parse_attempt_number`` parser so the plugin tag and the
     trace-ref discovery row carry the same attempt value and cannot drift.
     """
@@ -193,8 +200,9 @@ def node_supports_opencode_trace(node_def: dict[str, Any], sandbox_mode: str) ->
     OpenCode agent, an explicit ``harness``/``agent_harness`` field wins, an
     ``opencode`` command token is determinable, and the known OpenCode sandbox
     templates (the default template or its managed prefixed variant) are
-    treated as the OpenCode runtime. Anything else is not determinable as
-    OpenCode and fails loud.
+    treated as the OpenCode runtime. Anything else returns ``False`` so the
+    caller skips tracing for that node rather than failing an unrelated
+    dispatch (script mode and an explicit non-OpenCode harness included).
     """
     if sandbox_mode == "script":
         return False, "script-mode sandbox nodes have no OpenCode agent harness"

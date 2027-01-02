@@ -292,6 +292,14 @@ INVENTORY: dict[str, PathRecord] = {
     # ``revoked_at IS NULL``. Grant mint/fetch/refusal are audited at their own
     # seams and run teardown records terminal state.
     "revoke_agent_bundle_grant_sweep": _exempt("derived_state"),
+    # FAR-3803: the Langfuse trace-ref read-back sweep. It only re-derives the
+    # verification status (confirmed/absent/stale/pending) of an existing trace
+    # pointer from its source of truth (the Langfuse observations API), using
+    # compare-and-set updates paced by ``updated_at``. No privilege or
+    # user-facing entity lifecycle changes hands: the pointer itself is written
+    # (fail-open) when the run records its trace refs, and the sweep writes
+    # nothing else.
+    "verify_trace_refs_sweep": _exempt("derived_cache"),
     # FAR-1593: materialises the org's applied guardrail config onto a newly
     # created/cloned pipeline, inside the creating request's transaction
     # (``db.crud.pipeline.create_pipeline`` / ``_clone_pipeline_config``). It is

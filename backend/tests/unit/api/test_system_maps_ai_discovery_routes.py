@@ -25,7 +25,11 @@ from farna.api.schemas.system_maps import SystemMapDiscoveryRequest
 from farna.auth.jwt import TenantPrincipal
 from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.check_engine.typed_judge import JudgeOutcome
-from farna.core.model_backend_hub import BackendNotFoundError, BackendUnavailableError
+from farna.core.model_backend_hub import (
+    BackendInitialisationError,
+    BackendNotFoundError,
+    BackendUnavailableError,
+)
 from farna.core.system_maps_ai_discovery import PROMPT_VERSION, RUBRIC_VERSION
 from farna.core.system_maps_discovery import DiscoveryDraft
 from tests.unit.api.mock_session import configure_mock_session
@@ -276,10 +280,16 @@ async def test_discover_rejects_team_scoped_backend() -> None:
     assert _detail(exc_info.value)["code"] == "model_backend_unauthorised"
 
 
-async def test_discover_reports_unavailable_backend_when_hub_skips_it() -> None:
+async def test_discover_reports_initialisation_failure_when_hub_skips_the_backend() -> None:
     backend = SimpleNamespace(id=_BACKEND_ID, owner_team_id=None, visibility="org")
     session = _inventory_session(backend_rows=[backend])
-    hub = _Hub(backend_ids=set())
+    init_error = BackendInitialisationError(
+        backend_id=_BACKEND_ID,
+        backend_name="Broken Backend",
+        reason=("BackendDecryptError: Failed to decrypt credentials with key AKIAIOSFODNN7EXAMPLE\nwith details" + "x" * 600),
+        credentials_failed=True,
+    )
+    hub = _Hub(backend_ids=set(), get_error=init_error)
 
     with (
         patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),
@@ -289,8 +299,36 @@ async def test_discover_reports_unavailable_backend_when_hub_skips_it() -> None:
     ):
         await _call(session, model_backend_id=_BACKEND_ID)
 
+    detail = _detail(exc_info.value)
     assert exc_info.value.status_code == 503
-    assert _detail(exc_info.value)["code"] == "model_backend_unavailable"
+    assert detail["code"] == "model_backend_unavailable"
+    assert detail["message"].startswith("Selected model backend could not be initialised: BackendDecryptError")
+    assert "AKIAIOSFODNN7EXAMPLE" not in detail["message"]
+    assert "\\nwith details" in detail["message"]
+    assert "\n" not in detail["message"]
+    assert "Broken Backend" not in detail["message"]
+    assert len(detail["message"]) == len("Selected model backend could not be initialised: ") + 500
+    assert hub.exited is True
+
+
+async def test_discover_reports_unknown_backend_as_unauthorised() -> None:
+    backend = SimpleNamespace(id=_BACKEND_ID, owner_team_id=None, visibility="org")
+    session = _inventory_session(backend_rows=[backend])
+    hub = _Hub(backend_ids=set(), get_error=BackendNotFoundError(_BACKEND_ID))
+
+    with (
+        patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),
+        patch.object(routes, "create_secrets_backend", return_value=MagicMock()),
+        patch.object(routes, "ModelBackendHub", new=lambda: hub),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await _call(session, model_backend_id=_BACKEND_ID)
+
+    assert exc_info.value.status_code == 403
+    assert _detail(exc_info.value) == {
+        "code": "model_backend_unauthorised",
+        "message": "Selected model backend is not active and authorised for this organisation",
+    }
     assert hub.exited is True
 
 

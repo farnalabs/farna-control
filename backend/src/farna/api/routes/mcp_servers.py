@@ -20,7 +20,7 @@ Credentials, where held, are Fernet-encrypted at rest and never returned — onl
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -53,6 +53,7 @@ from farna.db.crud.mcp_server import (
     soft_delete_mcp_server,
     update_mcp_server,
 )
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.mcp_server import APPROVAL_STATUS_APPROVED
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings, get_settings
@@ -87,6 +88,7 @@ _MAX_OBSERVED_TOOLS = 1000
 
 class McpServerCreate(TeamVisibilityMixin):
     name: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this MCP server belongs to (required).")
     transport: _Transport
     endpoint: str | None = Field(default=None, max_length=2000)
     command: str | None = Field(default=None, max_length=2000)
@@ -133,6 +135,7 @@ class McpServerResponse(BaseModel):
     last_observed_at: datetime | None = None
     visibility: str
     owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -175,6 +178,7 @@ def _to_response(server: Any) -> McpServerResponse:
         last_observed_at=server.last_observed_at,
         visibility=server.visibility,
         owner_team_id=server.owner_team_id,
+        workspace_id=server.workspace_id,
         created_at=server.created_at,
         updated_at=server.updated_at,
     )
@@ -185,6 +189,7 @@ def _to_response(server: Any) -> McpServerResponse:
 async def list_mcp_servers_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    workspace_id: Annotated[uuid.UUID | None, Query()] = None,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(_PERM_LIST),
 ) -> McpServerListResponse:
@@ -193,7 +198,15 @@ async def list_mcp_servers_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            result = await list_mcp_servers(session, organisation_id=principal.organisation_id, page=page, page_size=page_size)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
+            result = await list_mcp_servers(session, organisation_id=principal.organisation_id, workspace_id=workspace_id, page=page, page_size=page_size)
     except ProgrammingError as exc:
         _log.exception(_CODE_MCP_SERVERS_LIST)
         raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=MSG_FEATURE_NOT_AVAILABLE) from exc
@@ -232,15 +245,24 @@ async def create_mcp_server_endpoint(
     principal: TenantPrincipal = require_permission(_PERM_CREATE),
     settings: Settings = Depends(get_settings),
 ) -> McpServerResponse:
+    workspace_id = require_workspace_id(req.workspace_id)
     ciphertext = encrypt_stored_secret(req.credentials, settings.fernet_key) if req.credentials else None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             server = await create_mcp_server(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 transport=req.transport,
                 endpoint=req.endpoint,

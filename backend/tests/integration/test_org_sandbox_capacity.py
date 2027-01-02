@@ -1433,7 +1433,7 @@ async def test_zero_progress_aged_run_routes_to_nodeless_not_mid_graph(
     that cost a full investigation (FAR-1318 / run 03721c8e: three runs, all
     ``nodes: []``, all "superseded"). Now the mid-graph gate's UPDATE excludes
     the zero-progress shape, and the router fails the run through
-    ``_fail_nodeless_run`` (``executor_stalled`` -> ``agent.stall`,
+    ``_fail_nodeless_run`` (``harness.worker_lost``,
     "Claimed by SAQ but dispatched no node")."""
     from farna.core import cron_helpers as ch
     from farna.core.cron_helpers import _terminalize_aged_nodeless_zombies, _terminalize_mid_graph_wedges
@@ -1467,7 +1467,7 @@ async def test_zero_progress_aged_run_routes_to_nodeless_not_mid_graph(
 
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "failed"
-    assert code == "agent.stall"
+    assert code == "harness.worker_lost"
 
 
 async def test_node_started_aged_run_routes_to_age_gate_not_nodeless(

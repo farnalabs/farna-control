@@ -148,7 +148,8 @@ def resolve_model_class_model_id(
         gateway = gateway_declaration_from_registry(registry, identifier=str(effective_registry_path))
         resolution = _resolve_model_class_for_node(gateway, registry, cleaned, subject, endpoint=gateway.identifier)
     except ModelClassResolutionError as exc:
-        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        raw_detail = getattr(exc, "detail", None)
+        detail = raw_detail if isinstance(raw_detail, str) else str(exc)
         raise AgentVersionValidationError(
             AGENT_VERSION_MODEL_CLASS_UNRESOLVED,
             f"{subject} model_class {cleaned!r} could not be resolved: {detail}",

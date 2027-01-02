@@ -197,7 +197,7 @@ from farna.db.crud.pipeline_snapshot_versioning import (
     tag_snapshot,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
-from farna.db.crud.workspace import require_workspace_open
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -433,6 +433,8 @@ class GraphEdgeData:
     hitl_review_config_present: bool
     retry: dict[str, Any] | None
     on_failure_target: str | None
+    max_iterations: int | None
+    default_target: str | None
     source_port: str = "out"
     target_port: str = "in"
 
@@ -449,6 +451,8 @@ def _edge_to_data(edge: PipelineGraphEdge) -> GraphEdgeData:
         hitl_review_config_present="hitl_review_config" in edge.model_fields_set,
         retry=copy.deepcopy(edge.retry),
         on_failure_target=edge.on_failure_target,
+        max_iterations=edge.max_iterations,
+        default_target=edge.default_target,
         source_port=edge.source_port,
         target_port=edge.target_port,
     )
@@ -465,6 +469,8 @@ def _edge_data_to_dict(edge: GraphEdgeData) -> dict[str, Any]:
         "hitl_review_config_present": edge.hitl_review_config_present,
         "retry": edge.retry,
         "on_failure_target": edge.on_failure_target,
+        "max_iterations": edge.max_iterations,
+        "default_target": edge.default_target,
         "source_port": edge.source_port,
         "target_port": edge.target_port,
     }
@@ -480,6 +486,8 @@ def _edge_data_to_validator(edge: GraphEdgeData) -> dict[str, Any]:
         "hitl_review_config": edge.hitl_review_config,
         "retry": edge.retry,
         "on_failure_target": edge.on_failure_target,
+        "max_iterations": edge.max_iterations,
+        "default_target": edge.default_target,
         "source_port": edge.source_port,
         "target_port": edge.target_port,
     }
@@ -538,8 +546,12 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
             "CONNECTOR_MISSING_OPERATIONS",
             "EDGE_RETRY_COMPENSATION_EXCLUSIVE",
             "COMPENSATION_TARGET_NOT_FOUND",
+            "LOOP_MISSING_DEFAULT_TARGET",
+            "LOOP_DEFAULT_TARGET_NOT_FOUND",
+            "LOOP_INVALID_MAX_ITERATIONS",
             "SANDBOX_MISSING_COMMAND",
             "ONBOARDING_JOB_POLICY_INVALID",
+            "ENDPOINT_PROFILE_CONFIG_INVALID",
         ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -819,16 +831,26 @@ def _validate_pipeline_config_json(value: Any) -> dict[str, Any]:
     The optional ``onboarding_job`` safety contract is parsed here so a
     malformed or over-scoped declaration is refused with 422 rather than
     persisted; the same parser re-runs in GraphValidator at save and run time.
+    The optional ``endpoint_profile`` model-endpoint selection is validated
+    against its closed profile schema and returned normalised, so the stored
+    value is the validated one GraphValidator and run-binding mint will pin.
     """
     if not isinstance(value, dict):
         raise ValueError("config_json must be an object")
     from farna.core.onboarding_jobs import OnboardingJobPolicyError, parse_onboarding_job_policy
+    from farna.endpoint_profiles import ENDPOINT_PROFILE_CONFIG_KEY, EndpointProfileConfigurationError, endpoint_profile_from_config
 
     try:
         parse_onboarding_job_policy(value)
     except OnboardingJobPolicyError as exc:
         raise ValueError(str(exc)) from exc
-    return value
+    normalized = dict(value)
+    if ENDPOINT_PROFILE_CONFIG_KEY in normalized:
+        try:
+            normalized[ENDPOINT_PROFILE_CONFIG_KEY] = endpoint_profile_from_config(normalized[ENDPOINT_PROFILE_CONFIG_KEY])
+        except EndpointProfileConfigurationError as exc:
+            raise ValueError(str(exc)) from exc
+    return normalized
 
 
 class PipelineCreate(TeamVisibilityMixin):
@@ -893,7 +915,7 @@ class PipelineCreate(TeamVisibilityMixin):
     run_context_defaults: dict[str, Any] = Field(default_factory=dict)
     config_json: dict[str, Any] = Field(
         default_factory=dict,
-        description=("Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration."),
+        description=("Optional pipeline-level configuration declaration. Carries the onboarding_job safety contract {onboarding_job: {...}} and/or an endpoint profile selection {endpoint_profile: {profile, ...}}. Validated fail-closed; empty object = no declaration."),
     )
     default_autonomy_level: str = "manual_approval"
     max_autonomy_level: str | None = Field(
@@ -1069,7 +1091,7 @@ class PipelineUpdate(TeamVisibilityMixin):
     run_context_defaults: dict[str, Any] | None = None
     config_json: dict[str, Any] = Field(
         default_factory=dict,
-        description=("Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed."),
+        description=("Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract and the optional endpoint_profile model-endpoint selection are validated fail-closed."),
     )
     default_autonomy_level: str | None = None
     # FAR-1163: PATCH merges with the EXISTING row for the ceiling >= default
@@ -1825,6 +1847,10 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         ge=60,
         le=604800,
         description="Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.",
+    )
+    input_schema_json: dict[str, Any] | None = Field(
+        default=None,
+        description="Inline JSON Schema defining the node's input shape.",
     )
     output_schema_json: dict[str, Any] | None = Field(
         default=None,
@@ -2764,6 +2790,15 @@ class PipelineGraphEdge(BaseModel):
         max_length=500,
         description="JMESPath expression for conditional edge routing. Evaluated against pipeline state; if truthy, routes to target.",
     )
+    max_iterations: int | None = Field(
+        default=None,
+        description="Loop edge iteration cap (non-negative integer). None or 0 means no cap.",
+    )
+    default_target: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Node id a loop edge exits to once its iteration cap or condition stops the loop.",
+    )
     # FAR-2927: transition-edge retry (re-executes the source node) and
     # ``on_failure_target`` (a compensation node) are persisted on the ORM and
     # consumed by the retry/compensation wrapper, so the public write model must
@@ -2796,6 +2831,13 @@ class PipelineGraphEdge(BaseModel):
         from farna.core.pipeline_engine.retry_compensation import validate_edge_retry_field
 
         return validate_edge_retry_field(value)
+
+    @field_validator("max_iterations", mode="before")
+    @classmethod
+    def _validate_max_iterations(cls, value: Any) -> Any:
+        from farna.core.graph_validator._types import validate_edge_max_iterations
+
+        return validate_edge_max_iterations(value)
 
     @model_validator(mode="after")
     def _reject_retry_with_compensation(self) -> PipelineGraphEdge:
@@ -6264,6 +6306,8 @@ def _sub_graph_edges(edge_rows: Sequence[Any], node_ids: set[str]) -> list[dict[
             "hitl_review_config": edge.hitl_review_config,
             "retry": copy.deepcopy(edge.retry),
             "on_failure_target": edge.on_failure_target,
+            "max_iterations": getattr(edge, "max_iterations", None),
+            "default_target": getattr(edge, "default_target", None),
         }
         for edge in edge_rows
         if str(edge.source_node_id) in node_ids and str(edge.target_node_id) in node_ids
@@ -6350,9 +6394,11 @@ async def save_as_composite_endpoint(
                 org_id=principal.organisation_id,
                 graph={"nodes": sub_graph_nodes, "edges": sub_edges},
             )
+            template_workspace_id = require_workspace_id(pipeline.workspace_id)
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=template_workspace_id,
                 account_id=principal.account_id,
                 name=req.name,
                 description=req.description,
@@ -7332,13 +7378,14 @@ def _edge_row_to_validator(edge: Any) -> dict[str, Any]:
 
     The sibling endpoints build this from the request's ``GraphEdgeData`` via
     ``_edge_data_to_validator``; the node-conversion endpoints hold the
-    PERSISTED row instead, so the same seven keys (``source``/``target``/
-    ``type``/``condition_expression``/``hitl_review_config``/ports) are derived
-    from it here. The key set is deliberately identical to that helper's - the
-    validator reads ``source``/``target`` without falling back to
-    ``source_node_id`` on every path - but the row is read directly rather than
-    round-tripped through ``PipelineGraphEdge`` so a stale stored edge can
-    never turn this advisory gate into a new 422 the siblings do not raise.
+    PERSISTED row instead, so the same keys (``source``/``target``/
+    ``type``/``condition_expression``/``hitl_review_config``/failure policy/
+    loop metadata/ports) are derived from it here. The key set is deliberately
+    identical to that helper's - the validator reads ``source``/``target``
+    without falling back to ``source_node_id`` on every path - but the row is
+    read directly rather than round-tripped through ``PipelineGraphEdge`` so a
+    stale stored edge can never turn this advisory gate into a new 422 the
+    siblings do not raise.
     """
     row = _edge_to_dict(edge)
     return {
@@ -7349,6 +7396,8 @@ def _edge_row_to_validator(edge: Any) -> dict[str, Any]:
         "hitl_review_config": row.get("hitl_review_config"),
         "retry": row.get("retry"),
         "on_failure_target": row.get("on_failure_target"),
+        "max_iterations": row.get("max_iterations"),
+        "default_target": row.get("default_target"),
         "source_port": row.get("source_port") or "out",
         "target_port": row.get("target_port") or "in",
     }
@@ -7842,6 +7891,8 @@ def _edge_to_dict(e: Any) -> dict[str, Any]:
         "hitl_review_config": (dict(e.hitl_review_config) if isinstance(e.hitl_review_config, dict) else e.hitl_review_config),
         "retry": copy.deepcopy(getattr(e, "retry", None)),
         "on_failure_target": getattr(e, "on_failure_target", None),
+        "max_iterations": getattr(e, "max_iterations", None),
+        "default_target": getattr(e, "default_target", None),
         "hitl_review_config_present": True,
         "source_port": getattr(e, "source_port", "out"),
         "target_port": getattr(e, "target_port", "in"),
