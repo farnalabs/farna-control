@@ -240,22 +240,35 @@ def test_migration_carries_rls_guards_and_immutability_triggers() -> None:
 
 
 async def test_snippet_folder_live_name_is_unique_per_parent_case_insensitively(db: AsyncEngine) -> None:
+    workspace_id = uuid.uuid4()
     async with db.begin() as conn:
         org_id, _account_id = await _seed_org_and_account(conn)
         folder_id = uuid.uuid4()
-        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=folder_id, organisation_id=org_id, name="Docs", parent_id=None))
+        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=folder_id, organisation_id=org_id, workspace_id=workspace_id, name="Docs", parent_id=None))
     with pytest.raises(IntegrityError):
         async with db.begin() as conn:
-            await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, name="docs", parent_id=None))
+            await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, workspace_id=workspace_id, name="docs", parent_id=None))
     async with db.begin() as conn:
-        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, name="docs", parent_id=folder_id))
+        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, workspace_id=workspace_id, name="docs", parent_id=folder_id))
+
+
+async def test_snippet_folder_name_uniqueness_is_scoped_to_a_workspace(db: AsyncEngine) -> None:
+    first_workspace, second_workspace = uuid.uuid4(), uuid.uuid4()
+    async with db.begin() as conn:
+        org_id, _account_id = await _seed_org_and_account(conn)
+        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, workspace_id=first_workspace, name="Reports"))
+        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, workspace_id=second_workspace, name="Reports"))
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, workspace_id=second_workspace, name="reports"))
 
 
 async def test_soft_deleted_snippet_folder_does_not_block_name_reuse(db: AsyncEngine) -> None:
+    workspace_id = uuid.uuid4()
     async with db.begin() as conn:
         org_id, _account_id = await _seed_org_and_account(conn)
-        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, name="Docs", deleted_at=datetime(2026, 1, 1, tzinfo=UTC)))
-        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, name="docs"))
+        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, workspace_id=workspace_id, name="Docs", deleted_at=datetime(2026, 1, 1, tzinfo=UTC)))
+        await conn.execute(Base.metadata.tables["snippet_folders"].insert().values(id=uuid.uuid4(), organisation_id=org_id, workspace_id=workspace_id, name="docs"))
     async with db.connect() as conn:
         count = (
             await conn.execute(
@@ -730,6 +743,8 @@ def test_unique_indexes_exist_in_metadata() -> None:
     assert "uq_snippets_org_slug_live" in snippet_indexes
     folder_indexes = {index.name for index in Base.metadata.tables["snippet_folders"].indexes}
     assert "uq_snippet_folders_live_name" in folder_indexes
+    live_name_columns = [str(expr) for expr in next(index for index in Base.metadata.tables["snippet_folders"].indexes if index.name == "uq_snippet_folders_live_name").expressions]
+    assert "workspace_id" in live_name_columns
     file_indexes = {index.name for index in Base.metadata.tables["agent_version_files"].indexes}
     assert "uq_agent_version_files_version_path" in file_indexes
     version_indexes = {index.name for index in Base.metadata.tables["agent_versions"].indexes}

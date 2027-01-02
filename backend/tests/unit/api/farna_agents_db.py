@@ -14,6 +14,7 @@ from farna.db.models.agent import Agent
 from farna.db.models.audit_event import AuditEvent
 from farna.db.models.mcp_server import McpServer
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.workspace import Workspace
 
 _TABLES: tuple[str, ...] = (
     "organisations",
@@ -96,6 +97,19 @@ async def create_test_engine() -> AsyncEngine:
 def session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     """Return an async session factory bound to the test engine."""
     return async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def seed_workspace(session: AsyncSession, *, name: str = "Second", org_id: uuid.UUID = ORG_ID) -> Workspace:
+    workspace = Workspace(
+        id=uuid.uuid4(),
+        organisation_id=org_id,
+        name=name,
+        visibility="org",
+        created_by=ACCOUNT_ID,
+    )
+    session.add(workspace)
+    await session.flush()
+    return workspace
 
 
 async def seed_agent(

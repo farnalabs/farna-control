@@ -2160,6 +2160,12 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "create_lifecycle_map_from_primitive_endpoint_api_v1_libraries__primitive_id__create_lifecycle_map_post",
     },
+    # FAR-3808 folder workspace containment (batch 3): pipeline and schema
+    # folder list/create responses carry workspace_id and require/filter it.
+    {"path": "/api/v1/pipeline-folders", "method": "get", "operation_id": "list_folders_endpoint_api_v1_pipeline_folders_get"},
+    {"path": "/api/v1/pipeline-folders", "method": "post", "operation_id": "create_folder_endpoint_api_v1_pipeline_folders_post", "status": "201"},
+    {"path": "/api/v1/schema-folders", "method": "get", "operation_id": "list_folders_endpoint_api_v1_schema_folders_get"},
+    {"path": "/api/v1/schema-folders", "method": "post", "operation_id": "create_folder_endpoint_api_v1_schema_folders_post", "status": "201"},
 )
 
 
@@ -5625,11 +5631,60 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "modelId": "gpt-4o-mini",
         "files": [{"path": "personas/builder.yaml", "content": "name: builder\n"}],
     },
+    "/api/v1/pipeline-folders": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Delivery",
+        "parent_id": None,
+        "sort_order": 0,
+        "account_id": "00000000-0000-0000-0000-0000000000a1",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/pipeline-folders": [
+        {
+            "id": "00000000-0000-0000-0000-000000000071",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Delivery",
+            "parent_id": None,
+            "sort_order": 0,
+            "account_id": "00000000-0000-0000-0000-0000000000a1",
+            "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
+    "/api/v1/schema-folders": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Events",
+        "parent_id": None,
+        "sort_order": 0,
+        "account_id": "00000000-0000-0000-0000-0000000000a1",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/schema-folders": [
+        {
+            "id": "00000000-0000-0000-0000-000000000071",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Events",
+            "parent_id": None,
+            "sort_order": 0,
+            "account_id": "00000000-0000-0000-0000-0000000000a1",
+            "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
     "/api/v1/snippet-folders": {
         "id": "00000000-0000-0000-0000-000000000071",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
         "name": "Review guidance",
         "parent_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
@@ -5639,6 +5694,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "organisation_id": "00000000-0000-0000-0000-000000000001",
             "name": "Review guidance",
             "parent_id": None,
+            "workspace_id": "00000000-0000-0000-0000-0000000000c1",
             "created_at": "2026-01-02T03:04:05Z",
             "updated_at": "2026-01-02T03:04:05Z",
         }
@@ -5648,6 +5704,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "organisation_id": "00000000-0000-0000-0000-000000000001",
         "name": "Review guidance",
         "parent_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
@@ -9128,7 +9185,10 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "check_dataset":
         seeded = await integration_client.post(
             "/api/v1/check-datasets",
-            json={"name": f"contract-dataset-{uuid.uuid4().hex[:8]}"},
+            json={
+                "name": f"contract-dataset-{uuid.uuid4().hex[:8]}",
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/check-datasets -> {seeded.status_code}: {seeded.text}"
@@ -9136,7 +9196,10 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "check_suite":
         seeded = await integration_client.post(
             "/api/v1/check-suites",
-            json={"name": f"contract-suite-{uuid.uuid4().hex[:8]}"},
+            json={
+                "name": f"contract-suite-{uuid.uuid4().hex[:8]}",
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/check-suites -> {seeded.status_code}: {seeded.text}"
@@ -9210,7 +9273,12 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "snippet":
         seeded = await integration_client.post(
             "/api/v1/snippets",
-            json={"name": f"contract-snippet-{uuid.uuid4().hex[:8]}", "slug": f"contract-snippet-{uuid.uuid4().hex[:8]}", "kind": "role"},
+            json={
+                "name": f"contract-snippet-{uuid.uuid4().hex[:8]}",
+                "slug": f"contract-snippet-{uuid.uuid4().hex[:8]}",
+                "kind": "role",
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/snippets -> {seeded.status_code}: {seeded.text}"
@@ -9218,7 +9286,10 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "snippet_folder":
         seeded = await integration_client.post(
             "/api/v1/snippet-folders",
-            json={"name": f"contract-folder-{uuid.uuid4().hex[:8]}"},
+            json={
+                "name": f"contract-folder-{uuid.uuid4().hex[:8]}",
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/snippet-folders -> {seeded.status_code}: {seeded.text}"

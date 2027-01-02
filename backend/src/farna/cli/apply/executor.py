@@ -259,6 +259,14 @@ class _PipelineBundle(NamedTuple):
     workspaces_error: str | None
 
 
+def _snippet_folder_entry(folder: dict[str, Any]) -> dict[str, str | None]:
+    workspace_raw = folder.get("workspace_id")
+    return {
+        "id": str(folder["id"]),
+        "workspace_id": str(workspace_raw) if workspace_raw is not None else None,
+    }
+
+
 class ApplyExecutor:
     """Executes an ApplyConfig against the live HTTP API."""
 
@@ -432,14 +440,14 @@ class ApplyExecutor:
                 "tags": list(item.get("tags") or []),
                 "versions": versions,
             }
-        folders: dict[str, list[str]] = {}
+        folders: dict[str, list[dict[str, str | None]]] = {}
         folders_error: str | None = None
         if any(snippet.folder is not None for snippet in config.entities.snippets):
             try:
                 folder_list = self._get_list("/snippet-folders")
                 for folder in folder_list:
                     if isinstance(folder, dict) and folder.get("id") is not None and folder.get("name"):
-                        folders.setdefault(str(folder["name"]).lower(), []).append(str(folder["id"]))
+                        folders.setdefault(str(folder["name"]).lower(), []).append(_snippet_folder_entry(folder))
             except ApplyHttpError as exc:
                 folders_error = str(exc)
                 _log.warning("apply.fetch_snippet_folders_failed: %s", folders_error)

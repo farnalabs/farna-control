@@ -23,15 +23,17 @@ async def create_folder(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     account_id: uuid.UUID,
     parent_id: uuid.UUID | None = None,
 ) -> SchemaFolder:
     if parent_id is not None:
-        await assert_parent_exists(session, SchemaFolder, parent_id)
+        await assert_parent_exists(session, SchemaFolder, parent_id, workspace_id=workspace_id)
         await check_parent_depth(session, SchemaFolder, parent_id)
     folder = SchemaFolder(
         organisation_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         account_id=account_id,
         parent_id=parent_id,
@@ -41,10 +43,13 @@ async def create_folder(
     return folder
 
 
-async def list_folders(session: AsyncSession, *, org_id: uuid.UUID) -> list[SchemaFolder]:
+async def list_folders(session: AsyncSession, *, org_id: uuid.UUID, workspace_id: uuid.UUID | None = None) -> list[SchemaFolder]:
     # FAR-2686: explicit organisation predicate, never RLS alone. There are no
     # shared/sentinel-org folders; REQUIRED so a caller cannot fall back.
-    result = await session.execute(select(SchemaFolder).where(SchemaFolder.organisation_id == org_id).order_by(SchemaFolder.sort_order, SchemaFolder.name))
+    stmt = select(SchemaFolder).where(SchemaFolder.organisation_id == org_id)
+    if workspace_id is not None:
+        stmt = stmt.where(SchemaFolder.workspace_id == workspace_id)
+    result = await session.execute(stmt.order_by(SchemaFolder.sort_order, SchemaFolder.name))
     return list(result.scalars().all())
 
 
@@ -69,7 +74,7 @@ async def update_folder(
         if new_parent_id is not None:
             if new_parent_id == folder_id:
                 raise ValueError("A folder cannot be its own parent")
-            await assert_parent_exists(session, SchemaFolder, new_parent_id)
+            await assert_parent_exists(session, SchemaFolder, new_parent_id, workspace_id=folder.workspace_id)
             if await folder_is_ancestor(session, SchemaFolder, new_parent_id, folder_id):
                 raise ValueError("A folder cannot be moved under one of its own descendants")
             await check_parent_depth(session, SchemaFolder, new_parent_id)
@@ -117,6 +122,8 @@ async def move_schema_to_folder(
         # collapses a cross-org folder to None via RLS → same 422 below).
         if organisation_id is not None and folder.organisation_id != organisation_id:
             raise ValueError(f"Folder not found: {folder_id}")
+        if folder.workspace_id != schema.workspace_id:
+            raise ValueError(f"Folder belongs to a different workspace: {folder_id}")
     schema.folder_id = folder_id
     await session.flush()
     return schema

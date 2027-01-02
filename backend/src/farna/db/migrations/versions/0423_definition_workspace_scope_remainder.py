@@ -1,14 +1,21 @@
-"""Workspace containment for the remaining Phase 1 definition items (ADR 077 / FAR-3808).
+"""Workspace containment for the remaining Phase 1 definition items and folders (ADR 077 / FAR-3808).
 
 Adds ``workspace_id`` (containment FK, ON DELETE RESTRICT) to the ten Phase 1
 definition item tables — ``agents``, ``model_backends``,
 ``connector_instances``, ``environment_profiles``, ``schemas``,
 ``check_suites``, ``check_datasets``, ``snippets``, ``lifecycle_maps`` and
-``system_maps`` — and backfills every existing row to its organisation's
-``Default`` workspace. ``agents``, ``schemas`` and ``snippets`` — which carried
-no team-visibility pair — also acquire ``visibility`` (default ``'org'``) and
-``owner_team_id`` (NULL, org-visible) with the house CHECK constraints. No
-ceiling or team-private workspace behaviour is introduced in Phase 1.
+``system_maps`` — and to the three folder tables — ``pipeline_folders``,
+``schema_folders`` and ``snippet_folders`` — and backfills every existing row to
+its organisation's ``Default`` workspace. ``agents``, ``schemas`` and
+``snippets`` — which carried no team-visibility pair — also acquire
+``visibility`` (default ``'org'``) and ``owner_team_id`` (NULL, org-visible)
+with the house CHECK constraints. Folder tables carry no visibility or
+``owner_team_id``. ``snippet_folders`` live-name uniqueness moves to the
+workspace: ``uq_snippet_folders_live_name`` is rebuilt over
+``(organisation_id, workspace_id, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'), lower(name))``
+with the ``deleted_at IS NULL`` predicate, so two workspaces may hold the same
+folder name while a workspace still refuses a duplicate live name. No ceiling
+or team-private workspace behaviour is introduced in Phase 1.
 
 Expand-only shape
 -----------------
@@ -21,10 +28,11 @@ pipeline pattern).
 
 RLS handling and role precondition
 ----------------------------------
-``workspaces`` (0413), ``agents`` and ``system_maps`` (0351 baseline) have
-FORCE ROW LEVEL SECURITY. The upgrade temporarily switches FORCE off on those
-tables and restores it before returning; an aborted transaction rolls the
-switch back with the rest of the migration.
+``workspaces`` (0413), ``agents`` and ``system_maps`` (0351 baseline) and
+``snippet_folders`` (0399) have FORCE ROW LEVEL SECURITY. The upgrade
+temporarily switches FORCE off on those tables and restores it before
+returning; an aborted transaction rolls the switch back with the rest of the
+migration.
 
 The migration connection should normally be a PostgreSQL superuser. Helm runs
 ``bootstrap_role`` first, and migrations transfer table ownership to
@@ -44,8 +52,9 @@ live organisation lacks a Default workspace, or any table's row count changed.
 
 Downgrade
 ---------
-Drops the added constraints, indexes and columns. **DATA LOSS**: workspace
-assignments written or backfilled here are discarded.
+Drops the added constraints, indexes and columns and restores the original
+``uq_snippet_folders_live_name`` index without ``workspace_id``. **DATA LOSS**:
+workspace assignments written or backfilled here are discarded.
 
 Revision ID: 0423_definition_workspace_scope_remainder
 Revises: 0422_pipeline_edge_loop_fields
@@ -69,7 +78,7 @@ _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _BATCH_SIZE = 500
 _MIN_UUID = "00000000-0000-0000-0000-000000000000"
 _NEW_VISIBILITY_TABLES: tuple[str, ...] = ("agents", "schemas", "snippets")
-_WORKSPACE_TABLES: tuple[str, ...] = (
+_DEFINITION_TABLES: tuple[str, ...] = (
     "agents",
     "model_backends",
     "connector_instances",
@@ -81,7 +90,18 @@ _WORKSPACE_TABLES: tuple[str, ...] = (
     "lifecycle_maps",
     "system_maps",
 )
-_FORCE_RLS_TABLES: tuple[str, ...] = ("workspaces", "agents", "system_maps")
+_FOLDER_TABLES: tuple[str, ...] = (
+    "pipeline_folders",
+    "schema_folders",
+    "snippet_folders",
+)
+_WORKSPACE_TABLES: tuple[str, ...] = (*_DEFINITION_TABLES, *_FOLDER_TABLES)
+_FORCE_RLS_TABLES: tuple[str, ...] = ("workspaces", "agents", "system_maps", "snippet_folders")
+
+_SNIPPET_FOLDER_LIVE_NAME_INDEX = "uq_snippet_folders_live_name"
+_DROP_SNIPPET_FOLDER_NAME_INDEX_SQL = "DROP INDEX IF EXISTS public.uq_snippet_folders_live_name"
+_CREATE_SNIPPET_FOLDER_NAME_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_snippet_folders_live_name ON public.snippet_folders (organisation_id, workspace_id, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'), lower(name)) WHERE deleted_at IS NULL"
+_RESTORE_SNIPPET_FOLDER_NAME_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_snippet_folders_live_name ON public.snippet_folders (organisation_id, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'), lower(name)) WHERE deleted_at IS NULL"
 
 _SEED_DEFAULT_WORKSPACES_SQL = """
 INSERT INTO public.workspaces (organisation_id, name, description, visibility)
@@ -193,6 +213,13 @@ def _add_workspace_columns(bind: sa.Connection) -> None:
         sql = f"ALTER TABLE public.{table} VALIDATE CONSTRAINT {table}_workspace_id_fkey"
         # migration-gate: additive-sql
         op.execute(sql)
+
+
+def _rebuild_snippet_folder_name_index() -> None:
+    # migration-gate: additive-sql
+    op.execute(_DROP_SNIPPET_FOLDER_NAME_INDEX_SQL)
+    # migration-gate: additive-sql
+    op.execute(_CREATE_SNIPPET_FOLDER_NAME_INDEX_SQL)
 
 
 def _add_workspace_checks() -> None:
@@ -307,6 +334,7 @@ def upgrade() -> None:
         _add_workspace_columns(bind)
         _verify(bind, before)
         _add_workspace_checks()
+        _rebuild_snippet_folder_name_index()
     except BaseException:
         failed = True
         raise
@@ -316,6 +344,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_index(_SNIPPET_FOLDER_LIVE_NAME_INDEX, table_name="snippet_folders", if_exists=True)
     for raw_table in _WORKSPACE_TABLES:
         table = _validate_identifier(raw_table)
         op.drop_constraint(f"ck_{table}_workspace_id_required", table, type_="check", if_exists=True)
@@ -330,3 +359,5 @@ def downgrade() -> None:
         op.drop_constraint(f"ck_{table}_visibility", table, type_="check", if_exists=True)
         op.drop_column(table, "owner_team_id", if_exists=True)
         op.drop_column(table, "visibility", if_exists=True)
+    # migration-gate: additive-sql
+    op.execute(_RESTORE_SNIPPET_FOLDER_NAME_INDEX_SQL)

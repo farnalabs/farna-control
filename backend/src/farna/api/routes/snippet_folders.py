@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from farna.core.agent_snippet_service import create_folder_service, delete_folde
 from farna.core.audit_coverage import audited
 from farna.db.crud.agent_errors import AgentNotFoundError
 from farna.db.crud.snippet_folder import get_snippet_folder, list_snippet_folders
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.rls import set_rls_org, set_rls_user_context
 
 router = APIRouter(prefix="/api/v1/snippet-folders", tags=["snippet-folders"])
@@ -27,6 +28,7 @@ router = APIRouter(prefix="/api/v1/snippet-folders", tags=["snippet-folders"])
 class SnippetFolderCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     parent_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
 
 
 class SnippetFolderUpdate(BaseModel):
@@ -39,6 +41,7 @@ class SnippetFolderResponse(BaseModel):
     organisation_id: uuid.UUID
     name: str
     parent_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -48,13 +51,22 @@ class SnippetFolderResponse(BaseModel):
 @router.get("")
 @handle_db_errors("snippet_folders.list")
 async def list_snippet_folders_endpoint(
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(SNIPPET_LIST_PERMISSION),
 ) -> list[SnippetFolderResponse]:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
-        folders = await list_snippet_folders(session, org_id=principal.organisation_id)
+        if workspace_id is not None:
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
+        folders = await list_snippet_folders(session, org_id=principal.organisation_id, workspace_id=workspace_id)
     return [SnippetFolderResponse.model_validate(folder) for folder in folders]
 
 
@@ -70,12 +82,21 @@ async def create_snippet_folder_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> SnippetFolderResponse:
+    workspace_id = require_workspace_id(req.workspace_id)
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await require_workspace_open(
+            session,
+            workspace_id=workspace_id,
+            org_id=principal.organisation_id,
+            account_id=principal.account_id,
+            org_role=principal.org_role,
+        )
         folder = await create_folder_service(
             session,
             org_id=principal.organisation_id,
+            workspace_id=workspace_id,
             account_id=principal.account_id,
             name=req.name,
             parent_id=req.parent_id,

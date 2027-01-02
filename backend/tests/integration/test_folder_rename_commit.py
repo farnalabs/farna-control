@@ -22,6 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
+from tests.integration._workspace import default_workspace_id
 
 os.environ.setdefault("FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED", "false")
 os.environ.setdefault("REDIS_URL", "")
@@ -134,10 +135,11 @@ class TestPipelineFolderRenameCommit:
         org_id = await _seed_org(db_engine)
         user_id = await _seed_user(db_engine, org_id)
         headers = {"Authorization": f"Bearer {_token(org_id, user_id)}"}
+        workspace_id = await default_workspace_id(db_engine, org_id)
 
         create_resp = await integration_client.post(
             "/api/v1/pipeline-folders",
-            json={"name": "Original", "parent_id": None},
+            json={"name": "Original", "parent_id": None, "workspace_id": str(workspace_id)},
             headers=headers,
         )
         assert create_resp.status_code == 201, create_resp.text
@@ -165,10 +167,11 @@ class TestPipelineFolderRenameCommit:
         org_id = await _seed_org(db_engine)
         user_id = await _seed_user(db_engine, org_id)
         headers = {"Authorization": f"Bearer {_token(org_id, user_id)}"}
+        workspace_id = await default_workspace_id(db_engine, org_id)
 
         create_resp = await integration_client.post(
             "/api/v1/pipeline-folders",
-            json={"name": "Sortable", "parent_id": None},
+            json={"name": "Sortable", "parent_id": None, "workspace_id": str(workspace_id)},
             headers=headers,
         )
         assert create_resp.status_code == 201, create_resp.text

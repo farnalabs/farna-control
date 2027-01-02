@@ -2083,7 +2083,7 @@ entities:
     def test_snippet_folder_invalid_entries_are_ignored(self) -> None:
         _mock_core(schemas=[], backends=[])
         respx.get(f"{_BASE}/api/v1/snippets", params=_CURSOR_PARAMS).respond(json={"items": [], "total": 0, "next_cursor": None, "has_more": False})
-        respx.get(f"{_BASE}/api/v1/snippet-folders").respond(json=["bad", {"bad": 1}, {"id": _SCHEMA_ID, "name": "Guides"}])
+        respx.get(f"{_BASE}/api/v1/snippet-folders").respond(json=["bad", {"bad": 1}, {"id": _SCHEMA_ID, "name": "Guides", "workspace_id": "00000000-0000-0000-0000-0000000000a0"}])
         config = """
 api_version: farna.dev/v1
 entities:

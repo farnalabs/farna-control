@@ -95,6 +95,7 @@ def _folder_dict(folder: SnippetFolder) -> dict[str, Any]:
         "organisation_id": str(folder.organisation_id),
         "name": folder.name,
         "parent_id": str(folder.parent_id) if folder.parent_id else None,
+        "workspace_id": str(folder.workspace_id) if folder.workspace_id else None,
         "created_at": _snippet_iso(folder.created_at),
         "updated_at": _snippet_iso(folder.updated_at),
     }
@@ -380,30 +381,58 @@ async def set_snippet_tags(snippet_id: str, tags: list[str]) -> dict[str, Any]:
         return {"snippet_id": str(sid), "tags": [tag.name for tag in tag_rows]}
 
 
-@mcp.tool(description="List snippet folders in the organisation.")
+@mcp.tool(description="List snippet folders in the organisation, optionally filtered by workspace.")
 @_RETRY_DB
 @agent_mcp_tool("list_snippet_folders", "Failed to list snippet folders")
-async def list_snippet_folders() -> dict[str, Any]:
+async def list_snippet_folders(workspace_id: str | None = None) -> dict[str, Any]:
     org_id = _ctx_org_id_val()
+    parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+    if workspace_err is not None:
+        return workspace_err
     async with _session(org_id) as s:
-        folders = await db_list_snippet_folders(s, org_id=org_id)
+        if parsed_workspace_id is not None:
+            from farna.db.crud.workspace import require_workspace_open
+
+            await require_workspace_open(
+                s,
+                workspace_id=parsed_workspace_id,
+                org_id=org_id,
+                account_id=_ctx_user_id_val(),
+                org_role=_ctx_role_val(),
+            )
+        folders = await db_list_snippet_folders(s, org_id=org_id, workspace_id=parsed_workspace_id)
         return {"items": [_folder_dict(folder) for folder in folders]}
 
 
-@mcp.tool(description="Create a snippet folder.")
+@mcp.tool(description="Create a snippet folder in a workspace.")
 @mcp_audited("api_access_mcp", "snippet_folder", fail_closed=False)
 @_RETRY_DB
 @agent_mcp_tool("create_snippet_folder", "Failed to create snippet folder")
-async def create_snippet_folder(name: str, parent_id: str | None = None) -> dict[str, Any]:
+async def create_snippet_folder(name: str, parent_id: str | None = None, workspace_id: str | None = None) -> dict[str, Any]:
     org_id = _ctx_org_id_val()
     account_id = _ctx_user_id_val()
     parsed_parent, parent_err = _parse_or_error(parent_id, "parent_id") if parent_id else (None, None)
     if parent_err:
         return parent_err
+    parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+    if workspace_err is not None:
+        return workspace_err
+    if parsed_workspace_id is None:
+        return {"error": "workspace_required", "detail": "workspace_id is required"}
+    from farna.db.crud.workspace import require_workspace_open
+
     async with _session(org_id) as s:
+        await require_workspace_open(
+            s,
+            workspace_id=parsed_workspace_id,
+            org_id=org_id,
+            account_id=account_id,
+            org_role=_ctx_role_val(),
+        )
         folder = await create_folder_service(
             s,
             org_id=org_id,
+            workspace_id=parsed_workspace_id,
             account_id=account_id,
             name=name,
             parent_id=parsed_parent,

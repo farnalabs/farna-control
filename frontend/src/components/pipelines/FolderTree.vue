@@ -189,6 +189,7 @@ import { useI18n } from 'vue-i18n'
 import { useApi } from '@/composables/useApi'
 import { formatApiError } from '../../lib/api/formatError'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../../lib/api/folders'
+import { resolveDefaultWorkspaceId } from '../../lib/api/workspaces'
 import InputText from 'primevue/inputtext'
 import Select from '../shared/AppSelect.vue'
 import FormDialog from '../shared/FormDialog.vue'
@@ -363,7 +364,8 @@ async function handleCreate() {
   creating.value = true
   createError.value = null
   try {
-    const body: Record<string, unknown> = { name: newFolderName.value.trim() }
+    const workspace_id = await resolveDefaultWorkspaceId()
+    const body: Record<string, unknown> = { name: newFolderName.value.trim(), workspace_id }
     if (newFolderParentId.value && newFolderParentId.value !== 'null') {
       body.parent_id = newFolderParentId.value
     }

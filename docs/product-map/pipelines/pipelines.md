@@ -80,12 +80,17 @@ pipeline CRUD and the versioned snapshot endpoints (`feat-pipelines-pipeline-ver
 - [x] Pipeline CRUD is team/org scoped and versioned, with copy errors surfaced
       (`crud.feature`, `test_pipeline_copy_errors.py`, `test_pipeline_patch_updated_at.py`)
       <!-- behaviour: pipelines-02 | tests: backend/tests/unit/api/test_pipeline_copy_errors.py, backend/tests/unit/api/test_pipeline_patch_updated_at.py -->
-- [x] Folder security model (ADR 038): `PipelineFolder` is org-scoped only – no
-      `owner_team_id`, no `visibility`, no security cascade. Pipeline ownership
-      is explicit on the pipeline; folders are a UI organization concept. Any
-      future proposal for folder-level security must address ADR 038's rationale
-      for rejecting folders-as-security.
-      <!-- behaviour: pipelines-03 | tests: none -->
+- [x] Folder security and workspace containment (ADR 038, ADR 077 §5):
+      `PipelineFolder` carries `workspace_id` (NOT NULL, FK ON DELETE RESTRICT,
+      backfilled to the Default workspace) and has no `owner_team_id`, no
+      `visibility`, no security cascade. Folder create requires an explicit open
+      `workspace_id` (missing gives 422 `workspace_required`), list accepts an
+      optional `workspace_id` filter, responses carry `workspace_id`, a folder
+      parent must live in the same workspace and organisation, and a pipeline
+      assigned to a folder must share that folder's workspace. Pipeline
+      ownership is explicit on the pipeline; folders are a UI organization
+      concept, not a security boundary.
+      <!-- behaviour: pipelines-03 | tests: backend/tests/unit/api/test_pipelines_endpoint.py::test_create_folder_requires_workspace_id, backend/tests/unit/api/test_pipelines_endpoint.py::test_create_folder_validates_workspace_open_and_forwards, backend/tests/unit/api/test_pipelines_endpoint.py::test_list_folders_workspace_filter_validates_open_and_forwards, backend/tests/unit/api/test_pipelines_endpoint.py::test_pipeline_folder_parent_workspace_guard, backend/tests/unit/db/crud/test_database_crud_coverage_batch8_unit.py::test_pipeline_folder_crud_all_paths -->
 - [x] Node types – standard agent, manual (pauses the run to `awaiting_human` and
       resumes with the human's output), HITL gate (interrupts the run to
       `awaiting_human` for approval) – are authorable and execute per type

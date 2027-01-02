@@ -343,17 +343,6 @@ async def create_pipeline(
     reliability_owner_id = options.get("reliability_owner_id")
     request_id = options.get("request_id")
     config_json = options.get("config_json") or {}
-    if folder_id is not None:
-        from farna.db.models.pipeline_folder import PipelineFolder
-
-        folder = await session.execute(
-            select(PipelineFolder).where(
-                PipelineFolder.id == folder_id,
-                PipelineFolder.organisation_id == org_id,
-            )
-        )
-        if folder.scalar_one_or_none() is None:
-            raise ValueError(f"Folder not found in this organisation: {folder_id}")
     max_concurrent_runs = validate_max_concurrent_runs(max_concurrent_runs)
     queue_priority = validate_queue_priority(queue_priority, field="queue_priority")
     threshold = normalize_circuit_breaker_threshold(circuit_breaker_threshold)
@@ -383,6 +372,20 @@ async def create_pipeline(
         account_id=account_id,
         org_role=options.get("org_role"),
     )
+    if folder_id is not None:
+        from farna.db.models.pipeline_folder import PipelineFolder
+
+        folder = await session.execute(
+            select(PipelineFolder).where(
+                PipelineFolder.id == folder_id,
+                PipelineFolder.organisation_id == org_id,
+            )
+        )
+        folder_row = folder.scalar_one_or_none()
+        if folder_row is None:
+            raise ValueError(f"Folder not found in this organisation: {folder_id}")
+        if folder_row.workspace_id != workspace_id:
+            raise ValueError(f"Folder belongs to a different workspace: {folder_id}")
     pipeline = Pipeline(
         organisation_id=org_id,
         name=name,

@@ -31,7 +31,7 @@ _DELETED_AT_IS_NULL = "deleted_at IS NULL"
 
 
 class SnippetFolder(SoftDeleteMixin, OrgScoped):
-    """Org-scoped folder for snippets; folder names are unique per live parent."""
+    """Org-scoped folder for snippets; folder names are unique per live workspace parent."""
 
     __tablename__ = "snippet_folders"
     __table_args__ = (
@@ -46,6 +46,7 @@ class SnippetFolder(SoftDeleteMixin, OrgScoped):
         Index(
             "uq_snippet_folders_live_name",
             text("organisation_id"),
+            text("workspace_id"),
             text("coalesce(parent_id, '00000000-0000-0000-0000-000000000000')"),
             text("lower(name)"),
             unique=True,
@@ -57,6 +58,7 @@ class SnippetFolder(SoftDeleteMixin, OrgScoped):
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     parent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True, default=None)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
 
 
 class Snippet(SoftDeleteMixin, OrgScoped):

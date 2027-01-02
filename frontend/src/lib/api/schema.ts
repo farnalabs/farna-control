@@ -19411,6 +19411,11 @@ export interface components {
             name: string;
             /** Parent Id */
             parent_id?: string | null;
+            /**
+             * Workspace Id
+             * @description Workspace this folder belongs to (required).
+             */
+            workspace_id?: string | null;
         };
         /** FolderMove */
         FolderMove: {
@@ -19440,6 +19445,8 @@ export interface components {
              * Format: uuid
              */
             account_id: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -27445,6 +27452,8 @@ export interface components {
             name: string;
             /** Parent Id */
             parent_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
         };
         /** SnippetFolderResponse */
         SnippetFolderResponse: {
@@ -27462,6 +27471,8 @@ export interface components {
             name: string;
             /** Parent Id */
             parent_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -38338,6 +38349,7 @@ export interface operations {
     list_folders_endpoint_api_v1_pipeline_folders_get: {
         parameters: {
             query?: {
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -39381,6 +39393,7 @@ export interface operations {
     list_snippet_folders_endpoint_api_v1_snippet_folders_get: {
         parameters: {
             query?: {
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -41557,6 +41570,7 @@ export interface operations {
     list_folders_endpoint_api_v1_schema_folders_get: {
         parameters: {
             query?: {
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;

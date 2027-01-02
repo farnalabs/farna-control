@@ -36,6 +36,7 @@ entities:
 _BASE_SNIPPET_ID = "00000000-0000-0000-0000-000000000101"
 _FOLDER_ID = "00000000-0000-0000-0000-000000000201"
 _VERSION_ID = "00000000-0000-0000-0000-000000000301"
+_DEFAULT_WORKSPACE_ID = "00000000-0000-0000-0000-0000000000a0"
 
 
 def _snippet_item(
@@ -94,7 +95,7 @@ def _mock_lists(
     for snippet_id, version_items in (versions or {}).items():
         respx.get(f"{_BASE}/api/v1/snippets/{snippet_id}/versions", params=_CURSOR_PARAMS).respond(json={"items": version_items, "total": len(version_items), "next_cursor": None, "has_more": False})
     if folders is not None:
-        respx.get(f"{_BASE}/api/v1/snippet-folders").respond(json=folders)
+        respx.get(f"{_BASE}/api/v1/snippet-folders").respond(json=[{"workspace_id": _DEFAULT_WORKSPACE_ID, **folder} for folder in folders])
 
 
 def _run(config_text: str, *, dry_run: bool) -> dict:
@@ -294,6 +295,50 @@ entities:
         assert "cannot resolve snippet folder" in failed["blocked"][0]["reason"]
 
     @respx.mock
+    def test_folder_resolution_is_scoped_to_the_declared_workspace(self) -> None:
+        _mock_lists(
+            [],
+            folders=[
+                {"id": "00000000-0000-0000-0000-000000000999", "name": "Guides", "workspace_id": "00000000-0000-0000-0000-000000000099"},
+                {"id": _FOLDER_ID, "name": "Guides", "workspace_id": _DEFAULT_WORKSPACE_ID},
+            ],
+        )
+        report = _run(_SNIPPET_CONFIG, dry_run=True)
+        assert _names(report, "created") == ["role-base"]
+        assert not report["blocked"]
+
+    @respx.mock
+    def test_folder_without_workspace_id_does_not_match_the_default_workspace(self) -> None:
+        _base_mock([], [])
+        respx.get(f"{_BASE}/api/v1/snippets", params=_CURSOR_PARAMS).respond(json={"items": [], "total": 0, "next_cursor": None, "has_more": False})
+        respx.get(f"{_BASE}/api/v1/snippet-folders").respond(json=[{"id": _FOLDER_ID, "name": "Guides", "parent_id": None}])
+        report = _run(_SNIPPET_CONFIG, dry_run=True)
+        blocked = [entry for entry in report["blocked"] if entry["kind"] == KIND_SNIPPET]
+        assert len(blocked) == 1
+        assert "not found in this workspace" in blocked[0]["reason"]
+
+    @respx.mock
+    def test_unresolvable_declared_workspace_blocks_folder_resolution(self) -> None:
+        _mock_lists([], folders=[{"id": _FOLDER_ID, "name": "Guides"}])
+        config = """
+api_version: farna.dev/v1
+entities:
+  snippets:
+    - slug: role-base
+      name: Base role
+      kind: role
+      workspace: Missing Workspace
+      folder: Guides
+      versions:
+        - version: 1
+          body: "Base role.\\n"
+"""
+        report = _run(config, dry_run=True)
+        blocked = [entry for entry in report["blocked"] if entry["kind"] == KIND_SNIPPET]
+        assert len(blocked) == 1
+        assert "cannot resolve snippet workspace" in blocked[0]["reason"]
+
+    @respx.mock
     def test_version_allocation_mismatch_fails_entity(self) -> None:
         _mock_lists([], folders=[{"id": _FOLDER_ID, "name": "Guides", "parent_id": None}])
         respx.post(f"{_BASE}/api/v1/snippets").respond(status_code=201, json=_snippet_item())
@@ -379,7 +424,16 @@ class TestSnippetAdditionalCoverage:
         with httpx.Client() as client:
             executor = ApplyExecutor(_BASE, "key", client=client)
             with pytest.raises(ValueError, match="not found"):
-                snippet_apply._apply_one_snippet(executor, config.entities.snippets[0], "created", {"snippet_folders": {}})
+                snippet_apply._apply_one_snippet(
+                    executor,
+                    config.entities.snippets[0],
+                    "created",
+                    {
+                        "snippet_folders": {},
+                        "workspace_ids_by_name": {"default": _DEFAULT_WORKSPACE_ID},
+                        "workspace_ids_by_id": {_DEFAULT_WORKSPACE_ID: _DEFAULT_WORKSPACE_ID},
+                    },
+                )
 
     @respx.mock
     def test_folder_change_is_patched_and_existing_version_skipped(self) -> None:

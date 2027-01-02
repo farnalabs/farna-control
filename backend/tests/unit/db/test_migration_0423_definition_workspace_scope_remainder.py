@@ -1,4 +1,4 @@
-"""Migration 0422 scopes the remaining definition items to workspaces, expand-only (FAR-3808)."""
+"""Migration 0423 scopes the remaining definition items and folders to workspaces, expand-only (FAR-3808)."""
 
 from __future__ import annotations
 
@@ -35,6 +35,9 @@ _TABLES = (
     "snippets",
     "lifecycle_maps",
     "system_maps",
+    "pipeline_folders",
+    "schema_folders",
+    "snippet_folders",
 )
 
 
@@ -59,12 +62,14 @@ def test_migration_adds_workspace_and_visibility_columns_and_verifies() -> None:
     assert module.revision == "0423_definition_workspace_scope_remainder"
     assert module.down_revision == "0422_pipeline_edge_loop_fields"
     assert module._WORKSPACE_TABLES == _TABLES
+    assert module._FOLDER_TABLES == ("pipeline_folders", "schema_folders", "snippet_folders")
     assert module._NEW_VISIBILITY_TABLES == ("agents", "schemas", "snippets")
-    assert module._FORCE_RLS_TABLES == ("workspaces", "agents", "system_maps")
+    assert module._FORCE_RLS_TABLES == ("workspaces", "agents", "system_maps", "snippet_folders")
     assert "'Default', 'Default workspace', 'org'" in source
     assert "workspace_id IS NULL" in source
     assert "ck_{table}_workspace_id_required" in source
     assert "ck_{table}_team_owner" in source
+    assert "uq_snippet_folders_live_name ON public.snippet_folders (organisation_id, workspace_id" in source
 
 
 def test_backfill_cursor_uses_the_max_returned_id_not_return_order() -> None:
@@ -382,7 +387,25 @@ CREATE TABLE public.system_maps (
     id uuid PRIMARY KEY,
     organisation_id uuid NOT NULL,
     name varchar(255) NOT NULL
-)
+);
+CREATE TABLE public.pipeline_folders (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL
+);
+CREATE TABLE public.schema_folders (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL
+);
+CREATE TABLE public.snippet_folders (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL,
+    parent_id uuid,
+    deleted_at timestamptz
+);
+CREATE UNIQUE INDEX uq_snippet_folders_live_name ON public.snippet_folders (organisation_id, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'), lower(name)) WHERE deleted_at IS NULL
 """
 
 
@@ -407,6 +430,9 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
         "snippets": [(uuid.uuid4(), org_a), (uuid.uuid4(), org_a)],
         "lifecycle_maps": [(uuid.uuid4(), org_b)],
         "system_maps": [(uuid.uuid4(), org_a)],
+        "pipeline_folders": [(uuid.uuid4(), org_a), (uuid.uuid4(), org_b)],
+        "schema_folders": [(uuid.uuid4(), org_b)],
+        "snippet_folders": [(uuid.uuid4(), org_a), (uuid.uuid4(), org_a)],
     }
     with engine.begin() as conn:
         conn.exec_driver_sql(_PRE_0422_DDL)
@@ -439,13 +465,33 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
             assert owned == 0
         checked = conn.execute(sa.text("SELECT conname, convalidated FROM pg_constraint WHERE conname LIKE 'ck_%_workspace_id_required' OR conname LIKE '%_workspace_id_fkey' ORDER BY conname")).all()
         required_names = {f"ck_{table}_workspace_id_required" for table in module._WORKSPACE_TABLES}
-        assert len([row for row in checked if row.conname in required_names]) == 10
+        assert len([row for row in checked if row.conname in required_names]) == 13
         assert all(row.convalidated is True for row in checked if row.conname in required_names)
         fk_names = {f"{table}_workspace_id_fkey" for table in module._WORKSPACE_TABLES} | {f"{table}_owner_team_id_fkey" for table in module._NEW_VISIBILITY_TABLES}
         fks = conn.execute(sa.text("SELECT conname, convalidated, confdeltype FROM pg_constraint WHERE conname = ANY(:names)"), {"names": list(fk_names)}).all()
         assert {row.conname for row in fks} == fk_names
         assert all(row.convalidated is True for row in fks)
         assert {row.confdeltype for row in fks} == {"r"}
+        folder_indexdef = conn.execute(sa.text("SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_snippet_folders_live_name'")).scalar_one()
+        assert "workspace_id" in folder_indexdef
+        assert "deleted_at IS NULL" in folder_indexdef
+        second_workspace = uuid.uuid4()
+        conn.execute(
+            sa.text("INSERT INTO workspaces (id, organisation_id, name, visibility) VALUES (:id, :org, 'Second', 'org')"),
+            {"id": second_workspace, "org": org_a},
+        )
+        for workspace_id, name in ((defaults[org_a], "Reports"), (second_workspace, "Reports")):
+            conn.execute(
+                sa.text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :org, :ws, :name)"),
+                {"id": uuid.uuid4(), "org": org_a, "ws": workspace_id, "name": name},
+            )
+        sp = conn.begin_nested()
+        with pytest.raises(sa.exc.IntegrityError):
+            conn.execute(
+                sa.text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :org, :ws, :name)"),
+                {"id": uuid.uuid4(), "org": org_a, "ws": defaults[org_a], "name": "reports"},
+            )
+        sp.rollback()
 
     with engine.begin() as conn:
         for table, entries in rows.items():

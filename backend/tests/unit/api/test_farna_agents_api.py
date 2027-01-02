@@ -31,6 +31,7 @@ from tests.unit.api.farna_agents_db import (
     create_test_engine,
     seed_model_backend,
     seed_schema,
+    seed_workspace,
     session_factory,
 )
 
@@ -156,12 +157,14 @@ def _version_payload(**overrides: Any) -> dict[str, Any]:
 
 def test_snippet_folders_tags_and_versions_api(api: tuple[TestClient, AsyncEngine, Any]) -> None:
     client, _engine, _factory = api
-    folder_resp = client.post("/api/v1/snippet-folders", json={"name": "Guides"})
+    folder_resp = client.post("/api/v1/snippet-folders", json={"name": "Guides", "workspace_id": str(WORKSPACE_ID)})
     assert folder_resp.status_code == 201, folder_resp.text
     folder = folder_resp.json()
-    child_resp = client.post("/api/v1/snippet-folders", json={"name": "Python", "parent_id": folder["id"]})
+    assert folder["workspace_id"] == str(WORKSPACE_ID)
+    child_resp = client.post("/api/v1/snippet-folders", json={"name": "Python", "parent_id": folder["id"], "workspace_id": str(WORKSPACE_ID)})
     assert child_resp.status_code == 201
     child = child_resp.json()
+    assert child["workspace_id"] == str(WORKSPACE_ID)
     assert client.get("/api/v1/snippet-folders").status_code == 200
     assert client.get(f"/api/v1/snippet-folders/{folder['id']}").status_code == 200
     assert client.get(f"/api/v1/snippet-folders/{uuid.uuid4()}").status_code == 404
@@ -243,7 +246,7 @@ def test_snippet_folders_tags_and_versions_api(api: tuple[TestClient, AsyncEngin
     assert client.delete(f"/api/v1/snippets/{snippet['id']}").status_code == 404
     assert client.delete(f"/api/v1/snippet-folders/{child['id']}").status_code == 204
     assert client.delete(f"/api/v1/snippet-folders/{folder['id']}").status_code == 204
-    bad_cycle = client.post("/api/v1/snippet-folders", json={"name": "Orphan", "parent_id": str(uuid.uuid4())})
+    bad_cycle = client.post("/api/v1/snippet-folders", json={"name": "Orphan", "parent_id": str(uuid.uuid4()), "workspace_id": str(WORKSPACE_ID)})
     assert bad_cycle.status_code == 422
 
 
@@ -1282,6 +1285,52 @@ def test_secret_reference_in_snippet_body_requires_secret_use(
     app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: restricted
     denied_version = client.post(f"/api/v1/snippets/{snippet_id}/versions", json={"body": "Use {{ secrets.SNIPPET_KEY }} again."})
     assert denied_version.status_code == 403, denied_version.text
+
+
+def test_create_snippet_folder_requires_workspace_id(api: tuple[TestClient, AsyncEngine, Any]) -> None:
+    client, _engine, _factory = api
+    response = client.post("/api/v1/snippet-folders", json={"name": "No Workspace"})
+    assert response.status_code == 422
+    assert response.json()["code"] == "workspace_required"
+
+
+def test_snippet_folder_workspace_filter_and_cross_workspace_guard(api: tuple[TestClient, AsyncEngine, Any]) -> None:
+    client, _engine, factory = api
+
+    async def _second_workspace() -> uuid.UUID:
+        async with factory() as session, session.begin():
+            workspace = await seed_workspace(session, name=f"Second-{uuid.uuid4().hex[:6]}")
+            return workspace.id
+
+    other_workspace_id = asyncio.run(_second_workspace())
+    first = client.post("/api/v1/snippet-folders", json={"name": "Guides", "workspace_id": str(WORKSPACE_ID)})
+    assert first.status_code == 201, first.text
+    second = client.post("/api/v1/snippet-folders", json={"name": "Guides", "workspace_id": str(other_workspace_id)})
+    assert second.status_code == 201, second.text
+
+    filtered = client.get("/api/v1/snippet-folders", params={"workspace_id": str(other_workspace_id)})
+    assert filtered.status_code == 200, filtered.text
+    assert [item["id"] for item in filtered.json()] == [second.json()["id"]]
+    unknown_filter = client.get("/api/v1/snippet-folders", params={"workspace_id": str(uuid.uuid4())})
+    assert unknown_filter.status_code == 404
+    unknown_create = client.post("/api/v1/snippet-folders", json={"name": "Unknown", "workspace_id": str(uuid.uuid4())})
+    assert unknown_create.status_code == 404
+
+    crossed_child = client.post(
+        "/api/v1/snippet-folders",
+        json={"name": "Child", "parent_id": second.json()["id"], "workspace_id": str(WORKSPACE_ID)},
+    )
+    assert crossed_child.status_code == 422
+    assert "different workspace" in crossed_child.text
+    crossed_move = client.patch(f"/api/v1/snippet-folders/{first.json()['id']}", json={"parent_id": second.json()["id"]})
+    assert crossed_move.status_code == 422
+    assert "different workspace" in crossed_move.text
+    crossed_snippet = client.post(
+        "/api/v1/snippets",
+        json={"name": "Crossed", "slug": "crossed-folder", "kind": "role", "workspace_id": str(WORKSPACE_ID), "folder_id": second.json()["id"]},
+    )
+    assert crossed_snippet.status_code == 422
+    assert "different workspace" in crossed_snippet.text
 
 
 def test_create_snippet_requires_workspace_id(api: tuple[TestClient, AsyncEngine, Any]) -> None:

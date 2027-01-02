@@ -634,7 +634,7 @@ describe('AgentSnippetsView', () => {
     setNativeValue('snippet-folder-name', 'Security')
     clickDialogButton('snippet-folder-save')
     await flushPromises()
-    expect(postMock).toHaveBeenCalledWith('/api/v1/snippet-folders', { body: { name: 'Security' } })
+    expect(postMock).toHaveBeenCalledWith('/api/v1/snippet-folders', { body: { name: 'Security', workspace_id: 'ws-1' } })
     expect(wrapper.find('[data-testid="snippet-folder-folder-2"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="snippet-status"]').text()).toBe(tr('views.AgentSnippetsView.status_folder_created'))
   })

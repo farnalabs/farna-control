@@ -21,12 +21,15 @@ from farna.db.models.tier_catalog import FeatureFlagCatalog, TierCatalog
 
 ORG = uuid.uuid4()
 ACCOUNT = uuid.uuid4()
+WORKSPACE = uuid.uuid4()
+OTHER_WORKSPACE = uuid.uuid4()
 
 
-def result(*, one=None, scalar=None, rows=None) -> MagicMock:
+def result(*, one=None, scalar=None, rows=None, first=None) -> MagicMock:
     value = MagicMock()
     value.scalar_one_or_none.return_value = one
     value.scalar_one.return_value = scalar
+    value.first.return_value = first
     scalar_rows = rows or []
     value.scalars.return_value.all.return_value = scalar_rows
     value.scalars.return_value.__iter__.return_value = iter(scalar_rows)
@@ -46,26 +49,39 @@ def session(*results: MagicMock) -> MagicMock:
 @pytest.mark.asyncio
 async def test_pipeline_folder_crud_all_paths() -> None:
     parent_id = uuid.uuid4()
-    folder = await pipeline_folder.create_folder(session(result(one=parent_id), result(one=None)), org_id=ORG, name="x", account_id=ACCOUNT, parent_id=parent_id)
+    folder = await pipeline_folder.create_folder(
+        session(result(first=(parent_id, WORKSPACE)), result(one=None)),
+        org_id=ORG,
+        workspace_id=WORKSPACE,
+        name="x",
+        account_id=ACCOUNT,
+        parent_id=parent_id,
+    )
     assert isinstance(folder, PipelineFolder)
+    assert folder.workspace_id == WORKSPACE
 
-    existing = PipelineFolder(organisation_id=ORG, name="old", account_id=ACCOUNT)
+    existing = PipelineFolder(id=uuid.uuid4(), organisation_id=ORG, workspace_id=WORKSPACE, name="old", account_id=ACCOUNT)
     folder_db = session(result(one=existing))
     assert await pipeline_folder.get_folder(folder_db, existing.id) is existing
     assert await pipeline_folder.update_folder(session(result(one=existing)), existing.id, {"name": "new", "parent_id": None}) is existing
     assert existing.name == "new"
     assert await pipeline_folder.update_folder(session(result(one=None)), uuid.uuid4(), {}) is None
 
-    pipeline = MagicMock(id=uuid.uuid4(), folder_id=None)
+    pipeline = MagicMock(id=uuid.uuid4(), folder_id=None, workspace_id=WORKSPACE)
     moved = session(result(one=pipeline), result(one=existing))
     assert await pipeline_folder.move_pipeline_to_folder(moved, pipeline.id, existing.id) is pipeline
     assert pipeline.folder_id == existing.id
     with pytest.raises(ValueError, match="Folder not found"):
         await pipeline_folder.move_pipeline_to_folder(session(result(one=pipeline), result(one=None)), pipeline.id, uuid.uuid4())
+    other_folder = PipelineFolder(id=uuid.uuid4(), organisation_id=ORG, workspace_id=OTHER_WORKSPACE, name="other", account_id=ACCOUNT)
+    with pytest.raises(ValueError, match="different workspace"):
+        await pipeline_folder.move_pipeline_to_folder(session(result(one=pipeline), result(one=other_folder)), pipeline.id, other_folder.id)
     assert await pipeline_folder.move_pipeline_to_folder(session(result(one=None)), uuid.uuid4(), None) is None
 
     listed = session(result(rows=[existing]))
     assert await pipeline_folder.list_folders(listed, org_id=ORG) == [existing]
+    filtered = session(result(rows=[existing]))
+    assert await pipeline_folder.list_folders(filtered, org_id=ORG, workspace_id=WORKSPACE) == [existing]
     assert await pipeline_folder.delete_folder(session(result(one=None)), uuid.uuid4()) is False
     delete_db = session(result(one=existing), result(rows=[]), result(rows=[]))
     assert await pipeline_folder.delete_folder(delete_db, existing.id) is True
@@ -75,15 +91,23 @@ async def test_pipeline_folder_crud_all_paths() -> None:
 @pytest.mark.asyncio
 async def test_schema_folder_crud_all_paths() -> None:
     parent_id = uuid.uuid4()
-    folder = await schema_folder.create_folder(session(result(one=parent_id), result(one=None)), org_id=ORG, name="x", account_id=ACCOUNT, parent_id=parent_id)
+    folder = await schema_folder.create_folder(
+        session(result(first=(parent_id, WORKSPACE)), result(one=None)),
+        org_id=ORG,
+        workspace_id=WORKSPACE,
+        name="x",
+        account_id=ACCOUNT,
+        parent_id=parent_id,
+    )
     assert isinstance(folder, SchemaFolder)
+    assert folder.workspace_id == WORKSPACE
 
-    existing = SchemaFolder(organisation_id=ORG, name="old", account_id=ACCOUNT)
+    existing = SchemaFolder(id=uuid.uuid4(), organisation_id=ORG, workspace_id=WORKSPACE, name="old", account_id=ACCOUNT)
     assert await schema_folder.get_folder(session(result(one=existing)), existing.id) is existing
     assert await schema_folder.update_folder(session(result(one=existing)), existing.id, {"name": "new", "parent_id": None}) is existing
     assert await schema_folder.update_folder(session(result(one=None)), uuid.uuid4(), {}) is None
 
-    schema = MagicMock(id=uuid.uuid4(), folder_id=None)
+    schema = MagicMock(id=uuid.uuid4(), folder_id=None, workspace_id=WORKSPACE)
     assert await schema_folder.move_schema_to_folder(session(result(one=schema), result(one=existing)), schema.id, existing.id, ORG) is schema
     assert schema.folder_id == existing.id
     with pytest.raises(ValueError, match="Folder not found"):
@@ -91,9 +115,14 @@ async def test_schema_folder_crud_all_paths() -> None:
     foreign_folder = SimpleNamespace(organisation_id=uuid.uuid4())
     with pytest.raises(ValueError, match="Folder not found"):
         await schema_folder.move_schema_to_folder(session(result(one=schema), result(one=foreign_folder)), schema.id, uuid.uuid4(), ORG)
+    other_workspace_folder = SimpleNamespace(organisation_id=ORG, workspace_id=OTHER_WORKSPACE)
+    with pytest.raises(ValueError, match="different workspace"):
+        await schema_folder.move_schema_to_folder(session(result(one=schema), result(one=other_workspace_folder)), schema.id, existing.id, ORG)
     assert await schema_folder.move_schema_to_folder(session(result(one=None)), uuid.uuid4(), None) is None
 
     assert await schema_folder.list_folders(session(result(rows=[existing])), org_id=ORG) == [existing]
+    filtered = session(result(rows=[existing]))
+    assert await schema_folder.list_folders(filtered, org_id=ORG, workspace_id=WORKSPACE) == [existing]
     assert await schema_folder.delete_folder(session(result(one=None)), uuid.uuid4()) is False
     delete_db = session(result(one=existing), result(rows=[]), result(rows=[]))
     assert await schema_folder.delete_folder(delete_db, existing.id) is True

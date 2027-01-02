@@ -278,11 +278,11 @@ async def test_delete_organisation_purges_snippet_versions_folders_and_snippets(
     tag_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Root', NULL)"),
+            text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Root', NULL)"),
             {"id": str(folder_id), "oid": str(org_id)},
         )
         await conn.execute(
-            text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Child', :pid)"),
+            text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Child', :pid)"),
             {"id": str(child_folder_id), "oid": str(org_id), "pid": str(folder_id)},
         )
         await conn.execute(

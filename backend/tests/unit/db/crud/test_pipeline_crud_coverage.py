@@ -138,13 +138,33 @@ class TestCreatePipeline:
 
     async def test_raises_on_missing_folder(self) -> None:
         session = _mock_session(MagicMock(scalar_one_or_none=MagicMock(return_value=None)))
-        with pytest.raises(ValueError, match="Folder not found"):
+        with (
+            patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()),
+            pytest.raises(ValueError, match="Folder not found"),
+        ):
             await create_pipeline(
                 session,
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
                 workspace_id=uuid.uuid4(),
+                folder_id=uuid.uuid4(),
+            )
+
+    async def test_rejects_folder_in_another_workspace(self) -> None:
+        workspace_id = uuid.uuid4()
+        folder = MagicMock(workspace_id=uuid.uuid4())
+        session = _mock_session(MagicMock(scalar_one_or_none=MagicMock(return_value=folder)))
+        with (
+            patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()),
+            pytest.raises(ValueError, match="different workspace"),
+        ):
+            await create_pipeline(
+                session,
+                org_id=uuid.uuid4(),
+                name="test",
+                account_id=uuid.uuid4(),
+                workspace_id=workspace_id,
                 folder_id=uuid.uuid4(),
             )
 

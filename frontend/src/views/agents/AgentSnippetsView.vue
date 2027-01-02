@@ -508,7 +508,8 @@ async function saveFolder() {
   savingFolder.value = true
   folderError.value = ''
   try {
-    const response = await api.POST('/api/v1/snippet-folders', { body: { name: folderName.value } })
+    const workspace_id = await resolveDefaultWorkspaceId()
+    const response = await api.POST('/api/v1/snippet-folders', { body: { name: folderName.value, workspace_id } })
     if (response.error) throw response.error
     folderEditorOpen.value = false
     statusMessage.value = t('views.AgentSnippetsView.status_folder_created')

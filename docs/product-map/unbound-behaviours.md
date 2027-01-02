@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 987 of 1177 ticked behaviours (611 node, 150 feature, 226 module strength).
+Bound today: 990 of 1179 ticked behaviours (614 node, 150 feature, 226 module strength).
 Weak bindings (module-only): 226. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -399,8 +399,6 @@ Derived status: `partial`
 
 - `pipelines-01` - Pipeline creation supports minimal, LLM-node, manual-node and run_context-default
   - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `pipelines-03` - Folder security model (ADR 038): `PipelineFolder` is org-scoped only – no
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/pipelines/router-hitl-nodes.md
 
@@ -546,7 +544,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 611  Feature: 150  Module (weak): 226
+Node: 614  Feature: 150  Module (weak): 226
 
 ### Weak (module-only) bindings
 

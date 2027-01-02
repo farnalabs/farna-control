@@ -78,12 +78,20 @@ async def _audit(
     )
 
 
-async def _validate_folder(session: AsyncSession, folder_id: uuid.UUID | None, *, org_id: uuid.UUID) -> None:
+async def _validate_folder(
+    session: AsyncSession,
+    folder_id: uuid.UUID | None,
+    *,
+    org_id: uuid.UUID,
+    workspace_id: uuid.UUID | None,
+) -> None:
     if folder_id is None:
         return
     folder = await get_snippet_folder(session, folder_id, org_id=org_id)
     if folder is None:
         raise AgentValidationError("Snippet folder does not exist in this organisation")
+    if folder.workspace_id != workspace_id:
+        raise AgentValidationError("Snippet folder belongs to a different workspace")
 
 
 async def create_snippet_service(
@@ -103,7 +111,7 @@ async def create_snippet_service(
 ) -> tuple[Snippet, SnippetVersion | None, list[Tag]]:
     """Create a snippet identity and optionally its first immutable version."""
     validated_slug = _validated_slug(slug)
-    await _validate_folder(session, folder_id, org_id=org_id)
+    await _validate_folder(session, folder_id, org_id=org_id, workspace_id=workspace_id)
     if body is not None:
         await enforce_snippet_secret_use(
             session,
@@ -221,7 +229,7 @@ async def update_snippet_service(
 ) -> Snippet:
     """Update a snippet's metadata and audit the change."""
     if "folder_id" in updates:
-        await _validate_folder(session, updates["folder_id"], org_id=org_id)
+        await _validate_folder(session, updates["folder_id"], org_id=org_id, workspace_id=snippet.workspace_id)
     updated = await update_snippet(session, snippet.id, updates, org_id=org_id)
     if updated is None:
         raise AgentNotFoundError(_SNIPPET_NOT_FOUND)
@@ -285,12 +293,13 @@ async def create_folder_service(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     account_id: uuid.UUID | None,
     name: str,
     parent_id: uuid.UUID | None,
 ) -> SnippetFolder:
     """Create a snippet folder and audit it."""
-    folder = await create_snippet_folder(session, org_id=org_id, name=name, parent_id=parent_id)
+    folder = await create_snippet_folder(session, org_id=org_id, workspace_id=workspace_id, name=name, parent_id=parent_id)
     await _audit(
         session,
         org_id=org_id,

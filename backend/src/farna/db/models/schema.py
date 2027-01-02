@@ -21,6 +21,7 @@ class SchemaFolder(OrgScoped):
     parent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("schema_folders.id", ondelete="CASCADE"), index=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     account_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey(_FK_ACCOUNTS_ID, ondelete="RESTRICT"), nullable=False, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     parent: Mapped["SchemaFolder | None"] = relationship("SchemaFolder", remote_side="SchemaFolder.id", back_populates="children")
     children: Mapped[list["SchemaFolder"]] = relationship("SchemaFolder", remote_side="SchemaFolder.parent_id", back_populates="parent")

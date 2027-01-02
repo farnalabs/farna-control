@@ -28,6 +28,7 @@ from tests.unit.api.farna_agents_db import (
     seed_agent,
     seed_mcp_server,
     seed_secret,
+    seed_workspace,
     session_factory,
 )
 
@@ -78,12 +79,20 @@ async def _seed_agent(session: AsyncSession) -> Any:
 
 
 async def test_snippet_tools_end_to_end(mcp_env: Any, registry: None) -> None:
-    folder = await farna_snippets.create_snippet_folder(name="Guides")
+    folder = await farna_snippets.create_snippet_folder(name="Guides", workspace_id=str(WORKSPACE_ID))
     assert folder["name"] == "Guides"
-    child = await farna_snippets.create_snippet_folder(name="Python", parent_id=folder["id"])
+    assert folder["workspace_id"] == str(WORKSPACE_ID)
+    child = await farna_snippets.create_snippet_folder(name="Python", parent_id=folder["id"], workspace_id=str(WORKSPACE_ID))
     assert child["parent_id"] == folder["id"]
     folders = await farna_snippets.list_snippet_folders()
     assert len(folders["items"]) == 2
+    filtered_folders = await farna_snippets.list_snippet_folders(workspace_id=str(WORKSPACE_ID))
+    assert len(filtered_folders["items"]) == 2
+    assert (await farna_snippets.list_snippet_folders(workspace_id="bad"))["error"] == "invalid_id"
+    missing_folder_workspace = await farna_snippets.create_snippet_folder(name="Missing Workspace")
+    assert missing_folder_workspace["error"] == "workspace_required"
+    bad_folder_workspace = await farna_snippets.create_snippet_folder(name="Bad Workspace", workspace_id="bad")
+    assert bad_folder_workspace["error"] == "invalid_id"
     updated_folder = await farna_snippets.update_snippet_folder(child["id"], name="Python Guides")
     assert updated_folder["name"] == "Python Guides"
     wrong = await farna_snippets.update_snippet_folder("not-a-uuid")
@@ -94,8 +103,16 @@ async def test_snippet_tools_end_to_end(mcp_env: Any, registry: None) -> None:
     assert reparented["parent_id"] == folder["id"]
     missing = await farna_snippets.update_snippet_folder(str(uuid.uuid4()), name="Missing")
     assert missing["error"] == "not_found"
-    bad_parent = await farna_snippets.create_snippet_folder(name="Orphan", parent_id="bad")
+    bad_parent = await farna_snippets.create_snippet_folder(name="Orphan", parent_id="bad", workspace_id=str(WORKSPACE_ID))
     assert bad_parent["error"] == "invalid_id"
+
+    async with mcp_env() as session, session.begin():
+        other_workspace = await seed_workspace(session, name="Second")
+    other_folder = await farna_snippets.create_snippet_folder(name="Guides", workspace_id=str(other_workspace.id))
+    assert other_folder["workspace_id"] == str(other_workspace.id)
+    crossed = await farna_snippets.create_snippet_folder(name="Child", parent_id=other_folder["id"], workspace_id=str(WORKSPACE_ID))
+    assert crossed["error"] == "validation_failed"
+    assert "different workspace" in crossed["detail"]
 
     created = await farna_snippets.create_snippet(
         name="House Style",

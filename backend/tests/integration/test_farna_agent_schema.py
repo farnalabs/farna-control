@@ -436,15 +436,15 @@ async def test_snippet_folder_cycle_and_self_parent_are_rejected(db_engine: Asyn
         grandchild_id = uuid.uuid4()
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Root', NULL)"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Root', NULL)"),
                 {"id": str(root_id), "oid": str(org_a)},
             )
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Child', :pid)"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Child', :pid)"),
                 {"id": str(child_id), "oid": str(org_a), "pid": str(root_id)},
             )
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Grandchild', :pid)"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Grandchild', :pid)"),
                 {"id": str(grandchild_id), "oid": str(org_a), "pid": str(child_id)},
             )
         with pytest.raises(DBAPIError):
@@ -465,11 +465,11 @@ async def test_live_folder_name_and_case_insensitive_file_path_are_unique(db_eng
     async with _two_orgs(db_engine) as (org_a, _org_b, account_id):
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name, deleted_at) VALUES (:id, :oid, 'Docs', CURRENT_TIMESTAMP)"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, deleted_at) VALUES (:id, :oid, test_default_workspace(:oid), 'Docs', CURRENT_TIMESTAMP)"),
                 {"id": str(uuid.uuid4()), "oid": str(org_a)},
             )
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Docs')"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Docs')"),
                 {"id": str(uuid.uuid4()), "oid": str(org_a)},
             )
             agent_id = await _agent(conn, org_a, account_id, "agent-a")
@@ -481,7 +481,7 @@ async def test_live_folder_name_and_case_insensitive_file_path_are_unique(db_eng
         with pytest.raises(IntegrityError):
             async with db_engine.begin() as conn:
                 await conn.execute(
-                    text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'docs')"),
+                    text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'docs')"),
                     {"id": str(uuid.uuid4()), "oid": str(org_a)},
                 )
         with pytest.raises(IntegrityError):
@@ -557,7 +557,7 @@ async def test_rls_isolates_new_tables_across_organisations(
             await conn.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_a)})
             with pytest.raises(DBAPIError):
                 await conn.execute(
-                    text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Cross')"),
+                    text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Cross')"),
                     {"id": str(uuid.uuid4()), "oid": str(org_b)},
                 )
             await transaction.rollback()
@@ -578,12 +578,12 @@ async def test_cross_org_tenant_guards_reject_foreign_folder_backend_and_schema(
         async with db_engine.begin() as conn:
             folder_b = uuid.uuid4()
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Foreign')"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Foreign')"),
                 {"id": str(folder_b), "oid": str(org_b)},
             )
             folder_a = uuid.uuid4()
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Local')"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Local')"),
                 {"id": str(folder_a), "oid": str(org_a)},
             )
             backend_b = await _model_backend(conn, org_b, account_id)
@@ -736,7 +736,7 @@ async def test_rls_isolates_all_new_tables_across_organisations(db_engine: Async
             for org_id in (org_a, org_b):
                 folder_id = uuid.uuid4()
                 await conn.execute(
-                    text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Folder')"),
+                    text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Folder')"),
                     {"id": str(folder_id), "oid": str(org_id)},
                 )
                 snippet_id = await _snippet(conn, org_id, f"snippet-{org_id.hex[:8]}")
