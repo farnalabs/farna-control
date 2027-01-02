@@ -10,6 +10,7 @@ import uuid
 
 import pytest
 
+from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
 from farna.core.egress_broker import (
     EGRESS_BROKER_AUDIENCE_ENV,
     EGRESS_BROKER_TOKEN_ENV,
@@ -64,6 +65,36 @@ def test_build_sandbox_envs_issues_broker_token_instead_of_runner_bindings(monke
     opencode_config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
     assert set(opencode_config["provider"]) == {"openai", "anthropic"}
     assert opencode_config["provider"]["openai"]["options"]["apiKey"] == env[EGRESS_BROKER_TOKEN_ENV]
+
+
+def test_build_sandbox_envs_seals_the_frozen_run_endpoint_profile() -> None:
+    snapshots = build_slot_snapshots(
+        endpoint_profile={"profile": "gateway", "base_url": "https://gateway.example.test/"},
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        env = _build_sandbox_envs(
+            run_id="run-profile",
+            pipeline_id="pipe-1",
+            org_id="org-1",
+            input_json="{}",
+            sandbox_mode="llm",
+            env_vars_extra={},
+            runner_bindings={"OPENAI_API_KEY": "binding-key"},
+            sandbox_timeout=120,
+        )
+    finally:
+        clear_run_binding_snapshot()
+
+    claims = default_egress_broker().verify_token(
+        env[EGRESS_BROKER_TOKEN_ENV],
+        run_id="run-profile",
+        audience="model-egress",
+    )
+    assert claims.endpoint_profile == {
+        "profile": "gateway",
+        "base_url": "https://gateway.example.test",
+    }
 
 
 def test_build_sandbox_envs_refuses_script_mode_runner_bindings():

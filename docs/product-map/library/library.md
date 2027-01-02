@@ -140,8 +140,8 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
-The shipped catalogue is **fifteen `library_collection` entries among
-eighty built-in primitives**, including the three stack-independent
+The shipped catalogue is **sixteen `library_collection` entries among
+eighty-two built-in primitives**, including the three stack-independent
 generic default roles (`implementer`, `reviewer`, `fixer`). Simplest Workflow
 is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
@@ -242,6 +242,26 @@ collision semantics as install, so preflight and install agree.
 These entries publish a working configured starter factory. They make no
 benchmark-efficacy superiority claim; efficacy measurement is a separate gate.
 Pinned by `backend/tests/unit/core/test_starter_factory_bundle.py` and
+`backend/tests/unit/library_service/test_catalogue_naming.py`.
+
+### Reviewer Starter optional stack pack (FAR-3726)
+
+The optional reviewer-only stack pack **Reviewer Starter** (`reviewer-starter`)
+ships the reviewer slice only: it is not the default starter package and makes
+no efficacy claim. It contains the non-executable `reviewer-base` v1 blueprint,
+the `python-reviewer` v1 and `vue-typescript-reviewer` v1 specializations (shared
+reviewer role/work/evidence/safety/verdict-contract snippets plus the Python and
+TypeScript/Vue stack presets and scoped migration safety guidance) and the
+`reviewer-starter-review-pipeline` template. A fresh organisation with only a
+model backend preflights and installs it idempotently; the base materialises
+before the children with parent links resolved and is never bound to a node; the
+review node binds `python-reviewer` by default and both reviewers are installed so
+a TypeScript/Vue repository can repoint the node to `vue-typescript-reviewer`
+(the `reviewer_picker` mapping names both slugs). The bundle declares no connector
+requirement, secret reference or hosted endpoint. It is the reviewer-only slice
+backed by the FAR-3705 per-target evidence, not a claim that the full six-agent
+roster is publishable. Pinned by
+`backend/tests/unit/core/test_reviewer_starter_bundle.py` and
 `backend/tests/unit/library_service/test_catalogue_naming.py`.
 
 ## Known Gaps

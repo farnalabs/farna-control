@@ -1,6 +1,7 @@
 """Global fixtures for all unit tests."""
 
 import linecache
+import logging
 import os
 import sys
 from collections.abc import Generator
@@ -12,9 +13,44 @@ import pytest
 from tests.helpers.audit_session import install_audit_session_double
 from tests.unit._e2b_sandbox_bridge import install_bridge
 
-os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://localhost/test")
-os.environ.setdefault("SECRET_KEY", "a" * 32)
-os.environ.setdefault("FARNA_CONTROL_ADMIN_PASSWORD", "test")
+_ENV_PATCHER = pytest.MonkeyPatch()
+
+
+def _bootstrap_unit_env() -> None:
+    for name, value in (
+        ("DATABASE_URL", "postgresql+asyncpg://localhost/test"),
+        ("SECRET_KEY", "a" * 32),
+        ("FARNA_CONTROL_ADMIN_PASSWORD", "test"),
+    ):
+        if name not in os.environ:
+            _ENV_PATCHER.setenv(name, value)
+
+
+_bootstrap_unit_env()
+
+
+@pytest.fixture(autouse=True)
+def _restore_root_logging() -> Generator[None, None, None]:
+    root = logging.getLogger()
+    handlers = list(root.handlers)
+    level = root.level
+    yield
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+    for handler in handlers:
+        root.addHandler(handler)
+    root.setLevel(level)
+    from farna.core.logging_config import ErrorTrackingLogHandler
+
+    ErrorTrackingLogHandler._last_write_time.clear()
+
+
+@pytest.fixture(autouse=True)
+def _guard_unattributed_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import logging_config as _logging_config
+    from tests.helpers.unattributed_persistence_guard import install_unattributed_persistence_guard
+
+    install_unattributed_persistence_guard(monkeypatch, _logging_config)
 
 
 @pytest.fixture(autouse=True)
@@ -182,7 +218,7 @@ class _ProvisionedSystemSettings:
     touching the lru-cached real :class:`Settings`.
     """
 
-    system_database_url = "postgresql+asyncpg://localhost/modulo-system-unit-test"
+    system_database_url = "postgresql+asyncpg://localhost/farna-control-system-unit-test"
     # FAR-1524: get_or_create_system_engine passes this to create_async_engine
     # as pool_recycle; the stub must expose it just like the real Settings.
     db_pool_recycle_seconds = 1500

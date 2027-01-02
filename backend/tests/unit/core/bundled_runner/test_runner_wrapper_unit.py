@@ -559,6 +559,7 @@ def test_write_provenance_with_and_without_lock_and_write_error(tmp_path: Path, 
 def test_harness_env_includes_opencode_paths_only_when_present(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENCODE_CONFIG", raising=False)
     monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
     monkeypatch.setenv("FARNA_CONTROL_URL", "https://control")
     monkeypatch.setenv("KEEP", "yes")
     manifest = _manifest()
@@ -576,6 +577,126 @@ def test_harness_env_includes_opencode_paths_only_when_present(tmp_path: Path, m
 
     other = rw._harness_env(tmp_path, _manifest(harness="claudecode"))
     assert "OPENCODE_CONFIG" not in other
+
+
+_TRACE_PLUGIN_PACKAGE = "@langfuse/opencode-observability-plugin"
+_TRACE_PLUGIN_FILE_URL = "file:///opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin/dist/index.js"
+
+
+def test_preinstalled_trace_plugin_path_is_the_runner_image_file_url() -> None:
+    assert rw.PREINSTALLED_TRACE_PLUGIN_PATH == "/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin/dist/index.js"
+    assert rw._file_url_for_path(Path(rw.PREINSTALLED_TRACE_PLUGIN_PATH)) == _TRACE_PLUGIN_FILE_URL
+
+
+def test_rewrite_trace_plugin_config_preserves_options_and_unrelated_plugins() -> None:
+    content = json.dumps(
+        {
+            "provider": {"broker": True},
+            "plugin": [
+                "other-plugin",
+                [_TRACE_PLUGIN_PACKAGE, {"tags": ["farna:run_id=r1", "farna:node_id=n1"]}],
+                ["another-plugin", {"enabled": True}],
+                _TRACE_PLUGIN_PACKAGE,
+            ],
+        }
+    )
+
+    rewritten = rw.rewrite_trace_plugin_config(content, _TRACE_PLUGIN_FILE_URL)
+
+    parsed = json.loads(rewritten)
+    assert parsed["provider"] == {"broker": True}
+    assert parsed["plugin"] == [
+        "other-plugin",
+        [_TRACE_PLUGIN_FILE_URL, {"tags": ["farna:run_id=r1", "farna:node_id=n1"]}],
+        ["another-plugin", {"enabled": True}],
+        _TRACE_PLUGIN_FILE_URL,
+    ]
+
+
+def test_rewrite_trace_plugin_config_matches_versioned_specs_only() -> None:
+    content = json.dumps(
+        {
+            "plugin": [
+                f"{_TRACE_PLUGIN_PACKAGE}@0.7.0",
+                [f"{_TRACE_PLUGIN_PACKAGE}@0.7.0", {"debug": True}],
+                f"{_TRACE_PLUGIN_PACKAGE}-extra",
+                "@other/plugin@1.0.0",
+                [123, {"x": 1}],
+            ]
+        }
+    )
+
+    parsed = json.loads(rw.rewrite_trace_plugin_config(content, _TRACE_PLUGIN_FILE_URL))
+
+    assert parsed["plugin"] == [
+        _TRACE_PLUGIN_FILE_URL,
+        [_TRACE_PLUGIN_FILE_URL, {"debug": True}],
+        f"{_TRACE_PLUGIN_PACKAGE}-extra",
+        "@other/plugin@1.0.0",
+        [123, {"x": 1}],
+    ]
+
+
+def test_rewrite_trace_plugin_config_is_idempotent_and_rewrites_duplicates() -> None:
+    content = json.dumps({"plugin": [_TRACE_PLUGIN_PACKAGE, [f"{_TRACE_PLUGIN_PACKAGE}@0.7.0", {"tags": ["t"]}]]})
+
+    once = rw.rewrite_trace_plugin_config(content, _TRACE_PLUGIN_FILE_URL)
+    twice = rw.rewrite_trace_plugin_config(once, _TRACE_PLUGIN_FILE_URL)
+
+    assert twice == once
+    assert json.loads(once)["plugin"] == [_TRACE_PLUGIN_FILE_URL, [_TRACE_PLUGIN_FILE_URL, {"tags": ["t"]}]]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        "[]",
+        json.dumps({"provider": {}}),
+        json.dumps({"plugin": "not-a-list"}),
+        json.dumps({"plugin": ["other-plugin", f"{_TRACE_PLUGIN_PACKAGE}-extra"]}),
+    ],
+    ids=["invalid-json", "not-object", "no-plugin-key", "plugin-not-list", "no-matching-entry"],
+)
+def test_rewrite_trace_plugin_config_leaves_invalid_or_unmatched_content_unchanged(content: str) -> None:
+    assert rw.rewrite_trace_plugin_config(content, _TRACE_PLUGIN_FILE_URL) == content
+
+
+def test_harness_env_rewrites_trace_plugin_when_preinstalled_file_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin_file = tmp_path / "preinstalled" / "index.js"
+    plugin_file.parent.mkdir()
+    plugin_file.write_text("export default {}\n", encoding="utf-8")
+    monkeypatch.setattr(rw, "PREINSTALLED_TRACE_PLUGIN_PATH", str(plugin_file))
+    content = json.dumps({"plugin": [[_TRACE_PLUGIN_PACKAGE, {"tags": ["farna:run_id=r1"]}]]})
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", content)
+
+    env = rw._harness_env(tmp_path, _manifest())
+
+    plugin_url = "file:///" + plugin_file.as_posix().lstrip("/")
+    assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["plugin"] == [[plugin_url, {"tags": ["farna:run_id=r1"]}]]
+
+
+def test_harness_env_keeps_trace_package_spec_when_preinstalled_file_is_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rw, "PREINSTALLED_TRACE_PLUGIN_PATH", str(tmp_path / "absent" / "index.js"))
+    content = json.dumps({"plugin": [[_TRACE_PLUGIN_PACKAGE, {"tags": ["farna:run_id=r1"]}]]})
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", content)
+
+    env = rw._harness_env(tmp_path, _manifest())
+
+    assert env["OPENCODE_CONFIG_CONTENT"] == content
+
+
+def test_harness_env_leaves_non_opencode_trace_config_untouched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin_file = tmp_path / "preinstalled" / "index.js"
+    plugin_file.parent.mkdir()
+    plugin_file.write_text("export default {}\n", encoding="utf-8")
+    monkeypatch.setattr(rw, "PREINSTALLED_TRACE_PLUGIN_PATH", str(plugin_file))
+    content = json.dumps({"plugin": [_TRACE_PLUGIN_PACKAGE]})
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", content)
+
+    env = rw._harness_env(tmp_path, _manifest(harness="claudecode"))
+
+    assert env["OPENCODE_CONFIG_CONTENT"] == content
 
 
 def test_run_branches_in_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -42,7 +42,7 @@ def _check_constraint(table: Any, name: str) -> CheckConstraint:
 def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
     migration = _load_migration()
     head = assert_single_linear_head(script_directory())
-    assert head == "0421_definition_workspace_scope"
+    assert head == "0422_pipeline_edge_loop_fields"
     assert migration.revision != head
     assert migration.down_revision is not None
     assert script_directory().get_revision(migration.down_revision) is not None

@@ -92,7 +92,8 @@ run-name: "K8s conformance - ${{ github.event_name == 'schedule' && format('cron
 
 on:
   pull_request:
-    branches: [main]
+    # No base-branch filter (FAR-3843): a stacked PR whose base is a feature
+    # branch must run the same PR gates as a main-based PR.
     # FAR-1527: trigger-level filter so the kind leg's runner does not even
     # START on PRs that cannot touch the conformance surface. The list mirrors
     # the step-level `Detect changed paths` PATHS below exactly (a path in one

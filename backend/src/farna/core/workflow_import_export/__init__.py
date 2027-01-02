@@ -77,6 +77,7 @@ from farna.db.models.schema import Schema, SchemaVersion
 from farna.db.models.snippet import Snippet, SnippetVersion
 from farna.db.models.team import Team
 from farna.db.models.trigger import Trigger
+from farna.endpoint_profiles import EndpointProfileConfigurationError, endpoint_profile_from_pipeline_config
 from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, read_pipeline_queue_priority
 from farna.util import sanitise_log_value as _sanitise_log_value
 
@@ -350,6 +351,8 @@ async def _fetch_and_project_edges(session: AsyncSession, pipeline_id: uuid.UUID
             "hitl_review_config": e.hitl_review_config,
             "retry": e.retry,
             "on_failure_target": e.on_failure_target,
+            "max_iterations": getattr(e, "max_iterations", None),
+            "default_target": getattr(e, "default_target", None),
         }
         for e in edges
     ]
@@ -1107,6 +1110,8 @@ async def _fetch_and_project_edges_v2(session: AsyncSession, pipeline_id: uuid.U
             "hitl_review_config": e.hitl_review_config,
             "retry": e.retry,
             "on_failure_target": e.on_failure_target,
+            "max_iterations": getattr(e, "max_iterations", None),
+            "default_target": getattr(e, "default_target", None),
         }
         for e in edges
     ]
@@ -1679,6 +1684,10 @@ async def materialize_import(
     try:
         parse_onboarding_job_policy(imported_config)
     except OnboardingJobPolicyError as exc:
+        raise ValueError(str(exc)) from exc
+    try:
+        endpoint_profile_from_pipeline_config(imported_config)
+    except EndpointProfileConfigurationError as exc:
         raise ValueError(str(exc)) from exc
     await enforce_graph_secret_use(
         session,
@@ -2900,6 +2909,8 @@ def _materialize_edges(
             hitl_review_config=ed.get("hitl_review_config"),
             retry=ed.get("retry"),
             on_failure_target=ed.get("on_failure_target"),
+            max_iterations=ed.get("max_iterations"),
+            default_target=ed.get("default_target"),
             source_port=ed.get("source_port", "out"),
             target_port=ed.get("target_port", "in"),
         )

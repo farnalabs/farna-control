@@ -801,11 +801,15 @@ def test_manifest_names_additional_tracker_and_source_host_bindings() -> None:
         ("source_host", "gitlab"),
         ("agent_runtime", "local-process-runtime"),
         ("model_endpoint", "loopback-http-model-endpoint"),
+        ("model_endpoint", "direct-provider-endpoint"),
+        ("model_endpoint", "external-gateway-endpoint"),
     }
     assert additional[("tracker", "jira")].contract_version == "1.0"
     assert additional[("source_host", "gitlab")].contract_version == "1.0"
     assert additional[("agent_runtime", "local-process-runtime")].contract_version == "1.0"
     assert additional[("model_endpoint", "loopback-http-model-endpoint")].contract_version == "1.0"
+    assert additional[("model_endpoint", "direct-provider-endpoint")].contract_version == "1.0"
+    assert additional[("model_endpoint", "external-gateway-endpoint")].contract_version == "1.0"
     capabilities = {(entry.port, entry.adapter): entry for entry in manifest.capabilities}
     assert capabilities[("tracker", "jira")].status == "supported"
     assert capabilities[("tracker", "jira")].proof.startswith("conformance-kit:tracker:sha256:")
@@ -815,6 +819,10 @@ def test_manifest_names_additional_tracker_and_source_host_bindings() -> None:
     assert capabilities[("agent_runtime", "local-process-runtime")].proof.startswith("conformance-kit:agent_runtime:sha256:")
     assert capabilities[("model_endpoint", "loopback-http-model-endpoint")].status == "supported"
     assert capabilities[("model_endpoint", "loopback-http-model-endpoint")].proof.startswith("conformance-kit:model_endpoint:sha256:")
+    assert capabilities[("model_endpoint", "direct-provider-endpoint")].status == "supported"
+    assert capabilities[("model_endpoint", "direct-provider-endpoint")].proof.startswith("conformance-kit:model_endpoint:sha256:")
+    assert capabilities[("model_endpoint", "external-gateway-endpoint")].status == "supported"
+    assert capabilities[("model_endpoint", "external-gateway-endpoint")].proof.startswith("conformance-kit:model_endpoint:sha256:")
 
 
 def test_manifest_records_both_second_bindings_with_matching_adapter_manifests() -> None:
