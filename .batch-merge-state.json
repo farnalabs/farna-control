@@ -121,6 +121,47 @@
       "title": "chore(FAR-3849): FAR-3831 review nits for backup gate docs, tests and wording"
     }
   ],
+  "failed_at": "2027-01-02T10:26:53Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 165007039991,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165007227546,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165014464020,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 165007039991,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165007227546,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165014464020,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 53282132295
+  },
   "included": [
     {
       "head_ref": "deliver/far-3563-review-pr-final",
@@ -141,10 +182,11 @@
     "batch_size": 1,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 53282132295,
-  "updated_at": "2027-01-02T10:04:38Z",
+  "updated_at": "2027-01-02T10:26:53Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5101,
   "version": 1
 }
