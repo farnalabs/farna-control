@@ -468,6 +468,18 @@ def _validated_number(value: str) -> str:
         raise CodeSourceValidationError(str(exc)) from exc
 
 
+_REVIEW_DECISIONS = frozenset({"approve", "request_changes", "comment"})
+_GITHUB_REVIEW_EVENTS = {"approve": "APPROVE", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
+_GITEA_REVIEW_EVENTS = {"approve": "APPROVED", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
+
+
+def _review_event(decision_key: str, events: Mapping[str, str], provider: str) -> str:
+    event = events.get(decision_key)
+    if event is None:
+        raise CodeSourceValidationError(f"{provider} review decision must be one of approve, request_changes, comment")
+    return event
+
+
 class CodeSourceAdapter:
     """Provider-neutral operations over one authenticated connector.
 
@@ -762,10 +774,7 @@ class CodeSourceAdapter:
         decision_key = decision.strip().lower() if isinstance(decision, str) else ""
         filters = self._repository_filters(repository, owner)
         if self.provider is CodeSourceProvider.GITHUB:
-            events = {"approve": "APPROVE", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
-            event = events.get(decision_key)
-            if event is None:
-                raise CodeSourceValidationError("github review decision must be one of approve, request_changes, comment")
+            event = _review_event(decision_key, _GITHUB_REVIEW_EVENTS, "github")
             return await self._write("post_pull_request_review", "pr_review", {**filters, "pull_number": safe_number, "event": event, "body": body})
         if self.provider is CodeSourceProvider.GITLAB:
             if decision_key == "comment":
@@ -774,13 +783,10 @@ class CodeSourceAdapter:
                 raise CodeSourceValidationError("gitlab review decision must be one of approve, request_changes, comment")
             return await self._write("post_pull_request_review", "mr_review", {**filters, "iid": safe_number, "decision": decision_key, "body": body})
         if self.provider is CodeSourceProvider.GITEA or self.provider is CodeSourceProvider.FORGEJO:
-            events = {"approve": "APPROVED", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
-            event = events.get(decision_key)
-            if event is None:
-                raise CodeSourceValidationError(f"{self.provider.value} review decision must be one of approve, request_changes, comment")
+            event = _review_event(decision_key, _GITEA_REVIEW_EVENTS, self.provider.value)
             return await self._write("post_pull_request_review", "review", {**filters, "pull_number": safe_number, "index": safe_number, "event": event, "body": body})
         if self.provider is CodeSourceProvider.BITBUCKET:
-            if decision_key not in {"approve", "request_changes", "comment"}:
+            if decision_key not in _REVIEW_DECISIONS:
                 raise CodeSourceValidationError("bitbucket review decision must be one of approve, request_changes, comment")
             return await self._write("post_pull_request_review", "pull_review", {**filters, "pull_number": safe_number, "decision": decision_key, "body": body})
         raise UnsupportedCodeSourceCapabilityError(self.provider, CodeSourceCapability.POST_PULL_REQUEST_REVIEW)

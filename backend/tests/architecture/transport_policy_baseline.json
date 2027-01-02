@@ -79,6 +79,7 @@
     "tests/unit/connectors/test_circleci.py",
     "tests/unit/connectors/test_code_source_hub.py",
     "tests/unit/connectors/test_code_source_providers.py",
+    "tests/unit/connectors/test_code_source_review_reads.py",
     "tests/unit/connectors/test_codeclimate.py",
     "tests/unit/connectors/test_confluence.py",
     "tests/unit/connectors/test_connector_credential_redaction.py",

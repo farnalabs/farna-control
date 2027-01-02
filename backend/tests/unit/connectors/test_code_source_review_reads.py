@@ -144,7 +144,6 @@ async def test_gitlab_review_reads_and_changes_normalisation() -> None:
     connector = GitLabConnector(token="glpat_test")
     adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITLAB, owner="group", repository="repo")
     project = "group%2Frepo"
-    respx.get("https://gitlab.com/oauth/token/info").mock(return_value=httpx.Response(200, json={"scope": ["api"]}))
     respx.get(f"{_GL}/projects/{project}/merge_requests/7").mock(
         return_value=httpx.Response(
             200,
