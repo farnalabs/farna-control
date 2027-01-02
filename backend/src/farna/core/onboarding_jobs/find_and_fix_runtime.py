@@ -886,11 +886,7 @@ class _LocalGitSandbox:
             timeout = max(0.001, min(float(timeout_seconds), timeout))
         started = time.monotonic()
         metadata_before = await asyncio.to_thread(self._git_metadata_snapshot)
-        # Canonicalize the scratch directory: the sandbox request resolves the
-        # allow-listed readwrite paths (temp_dir), so HOME/TMPDIR must match the
-        # resolved path (on macOS /var is a symlink to /private/var).
-        scratch_root = await asyncio.to_thread(tempfile.mkdtemp, prefix="farna-control-find-fix-tmp-")
-        scratch_dir = await asyncio.to_thread(os.path.realpath, scratch_root)
+        scratch_dir = await asyncio.to_thread(tempfile.mkdtemp, prefix="farna-control-find-fix-tmp-")
         policy = SandboxPolicy(
             workspace_dir=str(self._root.resolve()),
             temp_dir=scratch_dir,

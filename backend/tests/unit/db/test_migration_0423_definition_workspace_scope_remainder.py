@@ -24,6 +24,15 @@ from tests.unit.db._migration_graph import assert_single_linear_head, script_dir
 
 _MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0423_definition_workspace_scope_remainder.py"
 _PG_URL_ENV = "FARNA_0423_TEST_PG_URL"
+_PRODUCTION_FORCE_RLS_TABLES = (
+    "workspaces",
+    "agents",
+    "system_maps",
+    "snippet_folders",
+    "snippets",
+    "check_suites",
+    "check_datasets",
+)
 _TABLES = (
     "agents",
     "model_backends",
@@ -64,7 +73,16 @@ def test_migration_adds_workspace_and_visibility_columns_and_verifies() -> None:
     assert module._WORKSPACE_TABLES == _TABLES
     assert module._FOLDER_TABLES == ("pipeline_folders", "schema_folders", "snippet_folders")
     assert module._NEW_VISIBILITY_TABLES == ("agents", "schemas", "snippets")
-    assert module._FORCE_RLS_TABLES == ("workspaces", "agents", "system_maps", "snippet_folders")
+    assert module._FORCE_RLS_TABLES == _PRODUCTION_FORCE_RLS_TABLES
+    assert module._FORCE_RLS_TABLES == (
+        "workspaces",
+        "agents",
+        "system_maps",
+        "snippet_folders",
+        "snippets",
+        "check_suites",
+        "check_datasets",
+    )
     assert "'Default', 'Default workspace', 'org'" in source
     assert "workspace_id IS NULL" in source
     assert "ck_{table}_workspace_id_required" in source
@@ -108,21 +126,31 @@ def test_backfill_rejects_an_unknown_table_name() -> None:
 
 
 class _ScalarResult:
-    def __init__(self, value: int) -> None:
+    def __init__(self, value: Any) -> None:
         self._value = value
 
-    def scalar_one(self) -> int:
+    def scalar_one(self) -> Any:
         return self._value
 
 
 class _VerifyBind:
-    def __init__(self, *, missing: int = 0, after: int = 2, missing_orgs: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        missing: int = 0,
+        after: int = 2,
+        missing_orgs: int = 0,
+        force_rls_tables: str | None = None,
+    ) -> None:
         self.missing = missing
         self.after = after
         self.missing_orgs = missing_orgs
+        self.force_rls_tables = force_rls_tables
 
-    def execute(self, statement: Any) -> _ScalarResult:
+    def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _ScalarResult:
         sql = str(statement)
+        if "relforcerowsecurity" in sql:
+            return _ScalarResult(self.force_rls_tables)
         if "workspace_id IS NULL" in sql:
             return _ScalarResult(self.missing)
         if "FROM public.organisations" in sql:
@@ -144,6 +172,14 @@ def test_verify_fails_on_missing_workspace_count_change_or_missing_default() -> 
         module._verify(_VerifyBind(missing_orgs=1), before)
     with pytest.raises(RuntimeError, match="without a Default workspace"):
         module._verify(_VerifyBind(missing=1, missing_orgs=1), before)
+
+
+def test_verify_fails_when_force_rls_is_still_enabled() -> None:
+    module = _load_migration()
+    before = dict.fromkeys(module._WORKSPACE_TABLES, 2)
+
+    with pytest.raises(RuntimeError, match="FORCE ROW LEVEL SECURITY is still enabled on snippets"):
+        module._verify(_VerifyBind(force_rls_tables="snippets"), before)
 
 
 class _PrivBind:
@@ -438,7 +474,7 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
         conn.exec_driver_sql(_PRE_0422_DDL)
         migrate_owner = f"m0422_owner_{uuid.uuid4().hex[:10]}"
         conn.exec_driver_sql(f'CREATE ROLE "{migrate_owner}" NOSUPERUSER NOLOGIN BYPASSRLS')
-        for table in module._FORCE_RLS_TABLES:
+        for table in _PRODUCTION_FORCE_RLS_TABLES:
             conn.exec_driver_sql(f'ALTER TABLE public.{table} OWNER TO "{migrate_owner}"')
             conn.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
             conn.exec_driver_sql(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
@@ -449,7 +485,7 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
                 _insert_row(conn, table, row_id, org_id)
         with Operations.context(MigrationContext.configure(conn)):
             module.upgrade()
-        force_flags = conn.execute(sa.text("SELECT relname, relforcerowsecurity FROM pg_class WHERE relname = ANY(:names)"), {"names": list(module._FORCE_RLS_TABLES)}).all()
+        force_flags = conn.execute(sa.text("SELECT relname, relforcerowsecurity FROM pg_class WHERE relname = ANY(:names)"), {"names": list(_PRODUCTION_FORCE_RLS_TABLES)}).all()
         assert all(row.relforcerowsecurity is True for row in force_flags)
 
         defaults = {row.organisation_id: row.id for row in conn.execute(sa.text("SELECT id, organisation_id FROM workspaces WHERE lower(name) = 'default'")).all()}
@@ -528,18 +564,13 @@ def test_upgrade_works_under_non_bypass_owner_role(pg_url: str) -> None:
             conn.exec_driver_sql(f'GRANT USAGE, CREATE ON SCHEMA public TO "{role}"')
             conn.exec_driver_sql(f'SET LOCAL ROLE "{role}"')
             conn.exec_driver_sql(_PRE_0422_DDL)
-            conn.exec_driver_sql(
-                """
-                ALTER TABLE public.workspaces ENABLE ROW LEVEL SECURITY;
-                ALTER TABLE public.workspaces FORCE ROW LEVEL SECURITY;
-                CREATE POLICY rls_team_isolation ON public.workspaces FOR ALL
-                    USING (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid)
-                    WITH CHECK (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid);
-                """
-            )
             conn.execute(sa.text("INSERT INTO organisations (id) VALUES (:a)"), {"a": org_id})
             for table in module._WORKSPACE_TABLES:
                 _insert_row(conn, table, row_id if table == "agents" else uuid.uuid4(), org_id)
+            for table in _PRODUCTION_FORCE_RLS_TABLES:
+                conn.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
+                conn.exec_driver_sql(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+                conn.exec_driver_sql(f"CREATE POLICY rls_team_isolation ON public.{table} FOR ALL USING (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid) WITH CHECK (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid)")
             with Operations.context(MigrationContext.configure(conn)):
                 module.upgrade()
         assert test_engine is not None
@@ -547,7 +578,8 @@ def test_upgrade_works_under_non_bypass_owner_role(pg_url: str) -> None:
             assignment = conn.execute(sa.text("SELECT workspace_id FROM agents WHERE id = :id"), {"id": row_id}).scalar_one()
             assert assignment is not None
             assert conn.execute(sa.text("SELECT count(*) FROM workspaces WHERE lower(name) = 'default'")).scalar_one() == 1
-            force = conn.execute(sa.text("SELECT relname, relforcerowsecurity FROM pg_class WHERE relname = ANY(:names)"), {"names": list(module._FORCE_RLS_TABLES)}).all()
+            force = conn.execute(sa.text("SELECT relname, relforcerowsecurity FROM pg_class WHERE relname = ANY(:names)"), {"names": list(_PRODUCTION_FORCE_RLS_TABLES)}).all()
+            assert {row.relname for row in force} == set(_PRODUCTION_FORCE_RLS_TABLES)
             assert all(row.relforcerowsecurity is True for row in force)
     finally:
         if test_engine is not None:
@@ -577,7 +609,7 @@ def test_upgrade_rejects_non_superuser_owner_split_with_clear_precondition(pg_ur
             conn.exec_driver_sql(f'GRANT USAGE ON SCHEMA public TO "{owner_role}"')
             for table in ("agents", "schemas"):
                 conn.exec_driver_sql(f'ALTER TABLE public.{table} OWNER TO "{owner_role}"')
-            for table in module._FORCE_RLS_TABLES:
+            for table in _PRODUCTION_FORCE_RLS_TABLES:
                 conn.exec_driver_sql(f'ALTER TABLE public.{table} OWNER TO "{split_role}"')
                 conn.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
                 conn.exec_driver_sql(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")

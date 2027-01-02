@@ -459,6 +459,10 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
       }
     } catch (err: unknown) {
       if (requestId !== requestToken) return
+      if (err instanceof Error && err.name === 'DefaultWorkspaceResolutionError') {
+        handleConnectFailure('workspace_resolution', updatingId)
+        return
+      }
       handleConnectFailure(classifySourceError(err, undefined, 'connect'), updatingId)
     } finally {
       connectSaving.value = false

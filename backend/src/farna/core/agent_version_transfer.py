@@ -1361,7 +1361,7 @@ async def apply_agent_version_plan(
     and attribute change this function made.
     """
     snippet_workspace_id = agent.workspace_id
-    if plan.new_snippets and snippet_workspace_id is None and session.get_bind().dialect.name == "postgresql":
+    if plan.new_snippets and snippet_workspace_id is None:
         from farna.db.crud.workspace import ensure_default_workspace
 
         snippet_workspace = await ensure_default_workspace(session, org_id=org_id, created_by=created_by)

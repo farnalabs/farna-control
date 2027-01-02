@@ -28,9 +28,10 @@ pipeline pattern).
 
 RLS handling and role precondition
 ----------------------------------
-``workspaces`` (0413), ``agents`` and ``system_maps`` (0351 baseline) and
+``workspaces`` (0413), ``agents`` and ``system_maps`` (0351 baseline),
+``check_suites`` and ``check_datasets`` (0386), and ``snippets`` and
 ``snippet_folders`` (0399) have FORCE ROW LEVEL SECURITY. The upgrade
-temporarily switches FORCE off on those tables and restores it before
+temporarily switches FORCE off on all seven tables and restores it before
 returning; an aborted transaction rolls the switch back with the rest of the
 migration.
 
@@ -47,8 +48,10 @@ table, can SELECT ``public.organisations`` and holds REFERENCES on
 Verification
 ------------
 The migration captures each table's row count before the change and fails
-(rolling the whole migration back) if any row is left without a workspace, any
-live organisation lacks a Default workspace, or any table's row count changed.
+(rolling the whole migration back) if FORCE RLS is still enabled on any
+workspace-scoped table when verification runs (which would make row counts
+RLS-filtered), if any row is left without a workspace, if any live organisation
+lacks a Default workspace, or if any table's row count changed.
 
 Downgrade
 ---------
@@ -96,7 +99,15 @@ _FOLDER_TABLES: tuple[str, ...] = (
     "snippet_folders",
 )
 _WORKSPACE_TABLES: tuple[str, ...] = (*_DEFINITION_TABLES, *_FOLDER_TABLES)
-_FORCE_RLS_TABLES: tuple[str, ...] = ("workspaces", "agents", "system_maps", "snippet_folders")
+_FORCE_RLS_TABLES: tuple[str, ...] = (
+    "workspaces",
+    "agents",
+    "system_maps",
+    "snippet_folders",
+    "snippets",
+    "check_suites",
+    "check_datasets",
+)
 
 _SNIPPET_FOLDER_LIVE_NAME_INDEX = "uq_snippet_folders_live_name"
 _DROP_SNIPPET_FOLDER_NAME_INDEX_SQL = "DROP INDEX IF EXISTS public.uq_snippet_folders_live_name"
@@ -237,6 +248,21 @@ def _add_workspace_checks() -> None:
 
 
 def _verify(bind: sa.Connection, before: dict[str, int]) -> None:
+    # migration-gate: data-only
+    still_forced = bind.execute(
+        sa.text(
+            """
+            SELECT string_agg(relname, ', ' ORDER BY relname)
+            FROM pg_class
+            WHERE relnamespace = to_regnamespace('public')
+              AND relname = ANY(:names)
+              AND relforcerowsecurity
+            """
+        ),
+        {"names": [*_WORKSPACE_TABLES, "workspaces"]},
+    ).scalar_one()
+    if still_forced:
+        raise RuntimeError(f"0423_definition_workspace_scope_remainder: FORCE ROW LEVEL SECURITY is still enabled on {still_forced}; row counts would be RLS-filtered")
     orgs_without_default = sa.text(
         """
         SELECT count(*)

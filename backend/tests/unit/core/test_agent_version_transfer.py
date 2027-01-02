@@ -1537,7 +1537,6 @@ async def test_materialize_assigns_default_workspace_when_agent_has_none(
     default_workspace = uuid.UUID("00000000-0000-0000-0000-0000000000d9")
     ensure = AsyncMock(return_value=SimpleNamespace(id=default_workspace))
     monkeypatch.setattr("farna.db.crud.workspace.ensure_default_workspace", ensure)
-    monkeypatch.setattr(session, "get_bind", lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
     ad = _ad(
         agent_version=1,
         agent_version_status="draft",

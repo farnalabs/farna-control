@@ -6,9 +6,13 @@ const postMock = vi.hoisted(() => vi.fn())
 const patchMock = vi.hoisted(() => vi.fn())
 const deleteMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../lib/api/workspaces', () => ({
-  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
-}))
+vi.mock('../../lib/api/workspaces', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../lib/api/workspaces')>()
+  return {
+    ...actual,
+    resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+  }
+})
 
 vi.mock('@/lib/api/client', () => ({
   api: {
@@ -19,6 +23,7 @@ vi.mock('@/lib/api/client', () => ({
   },
 }))
 
+import { DefaultWorkspaceResolutionError, resolveDefaultWorkspaceId } from '../../lib/api/workspaces'
 import { useSourceForgeConnection } from '../../composables/useSourceForgeConnection'
 
 function ok(data: unknown, status = 200) {
@@ -58,9 +63,23 @@ beforeEach(() => {
   postMock.mockReset()
   patchMock.mockReset()
   deleteMock.mockReset()
+  vi.mocked(resolveDefaultWorkspaceId).mockReset()
+  vi.mocked(resolveDefaultWorkspaceId).mockResolvedValue('ws-1')
 })
 
 describe('useSourceForgeConnection', () => {
+  it('classifies a default-workspace resolution failure without posting the connector', async () => {
+    vi.mocked(resolveDefaultWorkspaceId).mockRejectedValueOnce(new DefaultWorkspaceResolutionError('workspace_none_available'))
+    const connection = makeConnection()
+    connection.token.value = 'tok'
+
+    await connection.connectNew()
+
+    expect(postMock).not.toHaveBeenCalled()
+    expect(connection.connectError.value).toBe('workspace_resolution')
+    expect(connection.connectSaving.value).toBe(false)
+  })
+
   it('refuses to connect when the goal is unsupported by the provider capabilities', () => {
     const connection = useSourceForgeConnection({
       goal: () => 'review_pr',

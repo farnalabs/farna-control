@@ -31,7 +31,7 @@ from farna.core.secret_use import (
 )
 from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
 from farna.db.models.library_primitive import LibraryPrimitive
-from farna.db.models.snippet import Snippet, SnippetVersion
+from farna.db.models.snippet import SnippetVersion
 from tests.integration.conftest import _create_database, _drop_database, _with_database
 
 pytestmark = pytest.mark.integration
@@ -202,14 +202,17 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                 ),
                 {"id": str(_PROFILE_ID), "org": str(_ORG_ID), "acct": str(_ACCOUNT_ID)},
             )
-            session.add(
-                Snippet(
-                    id=_SNIPPET_ID,
-                    organisation_id=_ORG_ID,
-                    name="Grandfather Snippet",
-                    slug="grandfather-snippet",
-                    kind="guidance",
-                )
+            # Raw insert: this test runs against the pre-0422 schema, before the
+            # FAR-3808 visibility/owner_team_id/workspace_id columns exist on snippets.
+            await session.execute(
+                text("INSERT INTO snippets (id, organisation_id, name, slug, kind) VALUES (:id, :org, :name, :slug, :kind)"),
+                {
+                    "id": str(_SNIPPET_ID),
+                    "org": str(_ORG_ID),
+                    "name": "Grandfather Snippet",
+                    "slug": "grandfather-snippet",
+                    "kind": "guidance",
+                },
             )
             session.add(
                 SnippetVersion(

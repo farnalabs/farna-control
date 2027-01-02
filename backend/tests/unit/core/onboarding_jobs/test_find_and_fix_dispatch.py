@@ -3553,12 +3553,7 @@ async def test_local_adapter_prunes_ref_paths_and_respects_limit_and_walk_case(t
     assert [item["path"] for item in pruned.items] == ["src/calc.py"]
     limited = await adapter.list_files(ref="main", limit=1)
     assert len(limited.items) == 1
-    # Nested so the directory name can differ from .git only by case: a
-    # case-insensitive filesystem (macOS) cannot hold .GIT beside the .git
-    # created by the init above.
-    nested = tmp_path / "nested"
-    nested.mkdir()
-    weird = nested / ".GIT"
+    weird = tmp_path / ".GIT"
     weird.mkdir()
     (weird / "hidden.py").write_text("hidden\n", encoding="utf-8")
     walked = await adapter.list_files(limit=50)
