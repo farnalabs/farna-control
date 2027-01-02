@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "bb87bfd75dd9d7f0b4ceb8d5c882a9946d4d692e",
-  "batch_head_sha": "23187af5e3ab8bd797255ce84dd04948e0d6f801",
+  "batch_head_sha": "f2777703149faa8b21359ed7c1677a48216488ca",
   "batch_id": "1798890206-91f00ec5",
   "branch": "batch/1798890206-91f00ec5",
-  "checkpointed_at": "2027-01-02T11:43:49Z",
+  "checkpointed_at": "2027-01-02T11:43:52Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 2,
       "pr_number": 5100
+    },
+    {
+      "checkpointed_at": "2027-01-02T11:43:52Z",
+      "head_sha": "f2777703149faa8b21359ed7c1677a48216488ca",
+      "included_count": 3,
+      "pending_count": 1,
+      "pr_number": 5102
     }
   ],
   "created_at": "2027-01-02T11:43:26Z",
@@ -149,13 +156,7 @@
       ],
       "number": 5100,
       "title": "chore(FAR-3849): FAR-3831 review nits for backup gate docs, tests and wording"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3850-directory-panel-order",
       "head_sha": "8bc00b35873726af52f7fb40eacc66c441b8ffa5",
@@ -166,7 +167,13 @@
       ],
       "number": 5102,
       "title": "fix(FAR-3850): move Directory membership check panel to bottom of Users page"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3841-worker-drain",
       "head_sha": "2b996885dadcd7a47dcff56c8d35c946321ff336",
@@ -184,6 +191,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-02T11:43:49Z",
+  "updated_at": "2027-01-02T11:43:52Z",
   "version": 1
 }
