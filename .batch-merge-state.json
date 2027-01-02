@@ -15,6 +15,7 @@
       "pr_number": 5089
     }
   ],
+  "continuation_run_id": "98db7213-96c9-4eac-acee-dbd1df5d1f09",
   "created_at": "2027-01-01T23:30:31Z",
   "dispatched_at": "2027-01-01T23:31:07Z",
   "excluded": [
@@ -136,10 +137,11 @@
   "phase": "validated",
   "previous_run_ids": [],
   "run_id": 53216653034,
-  "updated_at": "2027-01-02T00:00:37Z",
+  "updated_at": "2027-01-02T00:00:39Z",
   "validated_at": "2027-01-02T00:00:37Z",
   "validated_run_id": 53216653034,
   "validation_conclusion": "success",
   "validation_pr_number": 5090,
+  "validation_resume_continuation_run_id": "98db7213-96c9-4eac-acee-dbd1df5d1f09",
   "version": 1
 }
