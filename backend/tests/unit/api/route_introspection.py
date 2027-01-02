@@ -99,12 +99,17 @@ new human-only / non-mk_ admin read is the two-step path:
      `read routes total` together — a stale or inconsistent header fails closed);
   b) obtain the human-applied per-PR GitHub label
      `{READ_CREDENTIAL_APPROVAL_LABEL}` on THIS PR. CI reads the approval from
-     the trusted pull_request event payload; the merge train accepts it only via
-     the `approved_read_credential_addition` caller input (default false).
+     the trusted pull_request event payload, bound to the event's PR number; the
+     merge train accepts it only via the `approved_read_credential_addition`
+     caller input (default empty), a JSON array of {{"pr", "routes"}} objects
+     binding each approved `<METHOD> <path>` route to its owning PR (never a
+     branch-wide boolean).
 
 The approval is per-PR and external to the diff: a diff cannot approve itself,
-and a label on a different PR does not approve this one. Removing the label
-reverts to shrink-only, so the same added entry fails again. A kind change on
+and a label on a different PR does not approve this one. On the merge train one
+labelled PR cannot authorise another PR's added route, because each approved
+route names its owning PR. Removing the label reverts to shrink-only, so the
+same added entry fails again. A kind change on
 an existing route and a new `shared_secret` route outside `/scim/v2/` NEVER use
 this path and fail even with the label (the SCIM shared-secret route addition
 remains sanctioned separately).
@@ -349,8 +354,9 @@ def load_read_credential_allowlist(path: Path | None = None) -> dict[tuple[str, 
     at the moment the ratchet landed. The FAR-2699 shrink-only-baseline guard
     (``scripts/run_check_ratchet_baseline.py``) compares it against the base
     revision: an entry ADDED for an existing route fails CI, unless it is a
-    justified five-field ``jwt_only`` addition with the per-PR
-    ``read-credential-addition-approved`` label (FAR-3769), while a new
+    justified five-field ``jwt_only`` addition approved for that PR and route
+    via the per-PR ``read-credential-addition-approved`` label or the
+    per-PR/per-route merge-train marker (FAR-3769), while a new
     ``shared_secret`` SCIM read under ``/scim/v2/`` is sanctioned separately
     (SCIM is a machine-only channel whose only credential is the shared secret).
     """
