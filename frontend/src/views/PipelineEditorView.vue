@@ -2508,7 +2508,7 @@ import {
   codePointLength,
   findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
 } from '../composables/legacyHitlIssues'
-import { formatApiError, throwOnError } from '../lib/api/formatError'
+import { formatApiError } from '../lib/api/formatError'
 import { usePlanStore } from '../stores/planStore'
 
 import FormDialog from '../components/shared/FormDialog.vue'
@@ -2545,9 +2545,7 @@ import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/
 import { useApi } from '../composables/useApi'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { usePipelineEditorPermissions } from '../composables/usePipelineEditorPermissions'
-import { randomUuid } from '../lib/randomId'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
-import { spotlight } from '../composables/useSpotlight'
 import { useEnvironmentProfilesStore } from '../stores/environmentProfiles'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
@@ -2569,6 +2567,7 @@ import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelin
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
 import { onTextInput, textValue } from './parameterValues'
 import { usePipelineEditorCatalog } from '../composables/usePipelineEditorCatalog'
+import { usePipelineEditorNodeActions } from '../composables/usePipelineEditorNodeActions'
 import { usePipelineEditorNodeInspector } from '../composables/usePipelineEditorNodeInspector'
 import { usePipelineEditorPipelineActions } from '../composables/usePipelineEditorPipelineActions'
 import { usePipelineEditorPipelineSettings } from '../composables/usePipelineEditorPipelineSettings'
@@ -3338,151 +3337,6 @@ const nodeTypeOptions = [
   // correctly via convertBackendNode. Re-add once a config editor lands.
 ]
 
-function startEmptyStateWalkthrough() {
-  spotlight.start([
-    { targetTestId: 'pipeline-editor-empty-add-node', message: t('views.PipelineEditorView.empty_state_walkthrough_add_node') },
-    { targetTestId: 'pipeline-editor-canvas', message: t('views.PipelineEditorView.empty_state_walkthrough_canvas') },
-    { targetTestId: 'pipeline-editor-arrange-graph', message: t('views.PipelineEditorView.empty_state_walkthrough_arrange') },
-  ])
-}
-
-function openTemplateLibrary() {
-  void router.push({ name: 'library', query: { type: 'pipeline_template' } })
-}
-
-function addNode(nodeType: 'agent' | 'router' | 'hitl' | 'connector' = newNodeType.value) {
-  if (graphReadOnly.value) return
-  const id = randomUuid()
-  const newNode: CanvasNodeProjection = {
-    id, type: nodeType, position: { x: 250, y: 100 },
-    data: { label: t('views.PipelineEditorView.new_node_label'), description: '', node_type: nodeType, hitl_config: null, policy_gate: null, parameter_set_id: null, parameter_overrides: null, hasCapabilityScope: false, connector_binding: null, router_config: null },
-  }
-  flowNodes.value = [...flowNodes.value, newNode]
-  const rawNode: EditorNode = {
-    id,
-    node_type: nodeType,
-    label: t('views.PipelineEditorView.new_node_label'),
-    description: '',
-    position: { x: 250, y: 100 },
-  }
-  if (nodeType === 'connector') {
-    // The binding skeleton lets the inspector render its controls immediately;
-    // the author must still choose an instance and a resource before the save
-    // is accepted (the backend rejects an incomplete connector binding).
-    rawNode.connector_binding = { type: '', instance_id: '', operation: 'query' }
-  }
-  rawNodes.value = [...rawNodes.value, rawNode]
-  canvasAnnouncement.value = t('views.PipelineEditorView.canvas_node_added')
-}
-
-function openAgentPicker() {
-  convertError.value = null
-  pickerAgentId.value = '__all__'
-  pickerConnectorId.value = '__all__'
-  showAgentPicker.value = true
-}
-
-function openRevertDialog() {
-  revertError.value = null
-  revertSnapshotId.value = '__all__'
-  showRevertDialog.value = true
-}
-
-function openSaveAsComposite() {
-  showSaveAsDropdown.value = false
-  saveAsName.value = ''
-  saveAsDescription.value = ''
-  saveAsSelectedNodeIds.value = rawNodes.value.map((n) => n.id)
-  saveAsError.value = null
-  showSaveAsComposite.value = true
-}
-
-async function handleSaveAsComposite() {
-  if (isViewing.value || !canCreatePipeline.value) return
-  if (!saveAsName.value || saveAsSelectedNodeIds.value.length === 0) return
-  saving.value = true
-  saveAsError.value = null
-  try {
-    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/save-as-composite', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: {
-        name: saveAsName.value,
-        description: saveAsDescription.value || null,
-        selected_node_ids: saveAsSelectedNodeIds.value,
-      },
-      signal,
-    })))
-    showSaveAsComposite.value = false
-    router.push({ name: 'library' })
-  } catch (e: unknown) {
-    saveAsError.value = formatApiError(e)
-  } finally {
-    saving.value = false
-  }
-}
-
-function onAgentChange() {
-  pickerConnectorId.value = '__all__'
-}
-
-async function convertToAgent() {
-  if (graphReadOnly.value) return
-  if (!canConvert.value || !selectedNodeData.value) return
-  convertError.value = null
-  try {
-    const nodeId = selectedNodeData.value.id
-    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent', {
-      params: { path: { pipeline_id: pipelineId, node_id: nodeId } },
-      body: {
-        agent_id: pickerAgentId.value,
-        // FAR-1141: `operation` / `dispatch_action` are now part of the
-        // generated ConnectorBinding contract (they used to be silently
-        // dropped on save). A converted agent node performs a plain query
-        // binding, which is exactly the API default — stated explicitly so
-        // the wire payload matches the schema instead of relying on it.
-        connector_binding: {
-          type: connectors.value.find(c => c.id === pickerConnectorId.value)?.connector_type_id || '',
-          instance_id: pickerConnectorId.value,
-          operation: 'query' as const,
-          dispatch_action: 'trigger_run' as const,
-        },
-        // The contract requires a model backend; an agent without one cannot convert.
-        model_backend_id: selectedAgent.value?.model_backend_id ?? '',
-      },
-      signal,
-    })))
-    showAgentPicker.value = false
-    await loadGraph()
-    selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
-  } catch (e: unknown) {
-    convertError.value = formatApiError(e)
-  }
-}
-
-async function revertToManual() {
-  if (graphReadOnly.value) return
-  if (revertSnapshotId.value === '__all__' || !selectedNodeData.value) return
-  revertError.value = null
-  revertLoading.value = true
-  try {
-    const nodeId = selectedNodeData.value.id
-    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual', {
-      params: {
-        path: { pipeline_id: pipelineId, node_id: nodeId },
-        query: { snapshot_id: revertSnapshotId.value },
-      },
-      signal,
-    })))
-    showRevertDialog.value = false
-    await loadGraph()
-    selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
-  } catch (e: unknown) {
-    revertError.value = formatApiError(e)
-  } finally {
-    revertLoading.value = false
-  }
-}
-
 provide(PIPELINE_TEAM_NAMES_KEY, teamNamesById)
 provide(PIPELINE_CONNECTORS_KEY, connectors)
 void loadOwnerTeamsIfEntitled()
@@ -3694,6 +3548,53 @@ const {
   flowNodes,
   displayNodes,
   canvasRef,
+})
+
+// FAR-3293: the node palette, manual-to-agent conversion and save-as-composite
+// actions live in usePipelineEditorNodeActions. Called after the historic view
+// composable so `isViewing` (a save-as guard) is already declared, and before
+// the canvas-key composable, which takes `addNode`.
+const {
+  startEmptyStateWalkthrough,
+  openTemplateLibrary,
+  addNode,
+  openAgentPicker,
+  openRevertDialog,
+  openSaveAsComposite,
+  handleSaveAsComposite,
+  onAgentChange,
+  convertToAgent,
+  revertToManual,
+} = usePipelineEditorNodeActions({
+  pipelineId,
+  router,
+  newNodeType,
+  graphReadOnly,
+  flowNodes,
+  rawNodes,
+  canvasAnnouncement,
+  convertError,
+  pickerAgentId,
+  pickerConnectorId,
+  showAgentPicker,
+  revertError,
+  revertSnapshotId,
+  showRevertDialog,
+  showSaveAsDropdown,
+  saveAsName,
+  saveAsDescription,
+  saveAsSelectedNodeIds,
+  saveAsError,
+  showSaveAsComposite,
+  saving,
+  isViewing,
+  canCreatePipeline,
+  canConvert,
+  selectedNodeData,
+  selectedAgent,
+  connectors,
+  loadGraph,
+  revertLoading,
 })
 
 const {
