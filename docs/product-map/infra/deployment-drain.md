@@ -12,6 +12,7 @@ code:
   - backend/src/farna/db/migrations/versions/0381_runs_admission_deferred.py
   - backend/src/farna/core/dispatch.py
   - backend/src/farna/core/pipeline_execution.py
+  - backend/src/farna/core/deploy_drain_gate.py
   - backend/src/farna/db/crud/_gate_advisory_lock.py
   - deploy/supervisor/supervisord.conf
   - deploy/compose/docker-compose.prod.yml
@@ -31,9 +32,11 @@ unit-tests:
   - backend/tests/unit/db/test_journey_create_run.py
   - backend/tests/unit/db/test_deployment_drain_deferral.py
   - backend/tests/unit/test_dispatch.py
+  - backend/tests/unit/core/test_deploy_drain_gate.py
   - backend/tests/architecture/test_compose_stop_grace.py
   - backend/tests/integration/test_far1862_pending_reclaim_coverage.py
   - backend/tests/integration/test_runner_capacity_gate.py
+  - backend/tests/integration/test_deploy_drain_claim_gate.py
 bdd: []
 depends-on: [feat-container-deployment, feat-runs, feat-core-runtime-provider-core]
 status: covered
@@ -195,16 +198,34 @@ manifest `features:` registry.
       A floor pin fails if any window shrinks.
       <!-- behaviour: deployment-drain-17 | tests: backend/tests/architecture/test_compose_stop_grace.py::test_every_worker_service_stop_window_outlasts_the_drain, backend/tests/architecture/test_compose_stop_grace.py::test_all_in_one_container_window_exceeds_supervisords_sequential_budget, backend/tests/architecture/test_compose_stop_grace.py::test_release_bundle_keeps_the_stop_window, backend/tests/architecture/test_compose_stop_grace.py::test_supervisord_worker_stop_window_outlasts_the_drain -->
 
+- [x] While a deployment drain is active the SAQ runs worker does not CLAIM new
+      sandbox-graph executions: `execute_run` calls the claim-time gate before
+      claiming, which parks a `pending`, non-cancelled run whose frozen snapshot
+      graph contains a `sandbox_agent` node (`admission_deferred_at` stamped,
+      `dispatched_at` / `dispatcher` / `heartbeat_at` cleared, status still
+      `pending`) and returns `deferred_deploy_drain`; an inactive or absent
+      drain is one flag read with no run query, a non-sandbox graph,
+      non-pending status, cancellation request or missing run proceeds to the
+      ordinary claim path, and a flag read error propagates (fail hard). The
+      parked row is released after the drain clears by the existing drain
+      mechanics (`dispatch_run`'s hold, the reconcile pending leg, the FAR-3149
+      nudge); in-flight runs finish untouched and the FAR-1627 shutdown handback
+      is unchanged (FAR-3841).
+      <!-- behaviour: deployment-drain-18 | tests: backend/tests/unit/core/test_deploy_drain_gate.py::test_active_drain_with_pending_sandbox_run_defers_and_parks_row, backend/tests/unit/core/test_deploy_drain_gate.py::test_execute_run_returns_deferred_without_claiming, backend/tests/unit/core/test_deploy_drain_gate.py::test_flag_read_error_propagates_fail_hard, backend/tests/unit/core/test_deploy_drain_gate.py::test_inactive_drain_returns_false_without_any_run_row, backend/tests/integration/test_deploy_drain_claim_gate.py::test_active_drain_defers_pending_sandbox_run, backend/tests/integration/test_deploy_drain_claim_gate.py::test_deferred_row_survives_the_never_dispatched_sweep_and_is_reconciled -->
+
 ## Known Gaps
 
 
 - **No manifest route, admin UI or MCP tool.** The drain is a `curl`-only
   operational control consumed by the deploy workflow, so an operator can only
   inspect or toggle it with the bearer token and the endpoint.
-- **The drain does not stop running work.** It only refuses new sandbox
-  pipeline runs (an interactive one) or defers a fire-originated one. Already-running sandbox runs keep going, and the workflow
-  separately waits for the live population to drain (bounded by the deploy
-  step's own timeout). There is no cancel-on-drain.
+- **The drain does not cancel running work.** It refuses new sandbox pipeline
+  runs (an interactive one), defers a fire-originated one, and since FAR-3841
+  the SAQ runs worker's claim-time gate stops it CLAIMING a new sandbox-graph
+  execution while the drain is active (parking the pending row with
+  `admission_deferred_at`). Already-running sandbox runs keep going until they
+  finish, and the workflow separately waits for the live population to drain
+  (bounded by the deploy step's own timeout). There is no cancel-on-drain.
 - **The sandbox-node scan is top-level and fail-open.** `_graph_contains_sandbox_agent`
   returns `False` for a non-dict graph or a missing `nodes` list, so a malformed
   snapshot would be admitted during a drain. Normal creation always expands a
