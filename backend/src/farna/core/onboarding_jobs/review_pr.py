@@ -555,7 +555,6 @@ async def _post_review(
 
 
 def _mask_review(review: GeneratedReview) -> GeneratedReview:
-    """Mask credential-shaped values in model-generated review text before use."""
     return GeneratedReview(
         decision=review.decision,
         summary=mask_prompt_secrets(review.summary),

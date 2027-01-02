@@ -1720,12 +1720,6 @@ class GitLabConnector(ConnectorBase):
             ) from exc
 
     async def _post_mr_note_without_prior_side_effect(self, encoded: str, mr_iid: Any, body: Any) -> dict[str, Any]:
-        """Post the review-body note when no approval was withdrawn.
-
-        An HTTP failure here happened before any side effect, so it must not be
-        reported as a partial write. A response that cannot be parsed after the
-        note POST was accepted is a partial write with no known id.
-        """
         r = await self._call_api(
             "POST",
             f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
@@ -1748,10 +1742,6 @@ class GitLabConnector(ConnectorBase):
         ``ValueError`` (401/403 auth, network, exhausted retries) is a real
         failure and propagates — silently treating it as "nothing to unapprove"
         would post the note while the stale approval stands.
-
-        Returns whether an approval was withdrawn and the identifier the
-        withdrawal response reported (when any), so a later note failure can
-        report a partial write with the applied side effect's identifier.
         """
         try:
             r = await self._call_api(

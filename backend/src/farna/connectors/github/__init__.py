@@ -1646,8 +1646,8 @@ class GitHubConnector(ConnectorBase):
         return self._result([{"diff": r.text}], r, total=1)
 
     async def _query_pr_reviews(self, q: ConnectorQuery) -> ConnectorResult:
-        owner_repo = self._require_filter(q.filters, "repo", "pr_reviews")
-        pull_number = self._require_filter(q.filters, "pull_number", "pr_reviews")
+        owner_repo = self._require_filter(q.filters, "repo", "pull_reviews")
+        pull_number = self._require_filter(q.filters, "pull_number", "pull_reviews")
         params: dict[str, Any] = {"per_page": q.limit}
         page = _cursor_page(q.cursor)
         if page is not None:
