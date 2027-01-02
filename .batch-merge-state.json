@@ -134,6 +134,37 @@
       "title": "chore(FAR-3849): FAR-3831 review nits for backup gate docs, tests and wording"
     }
   ],
+  "failed_at": "2027-01-02T11:07:31Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 165027886994,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165027930853,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 165027886994,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165027930853,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 53285736098
+  },
   "included": [
     {
       "head_ref": "deliver/far-3563-review-pr-final",
@@ -154,7 +185,7 @@
     "batch_size": 1,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     53282132295
   ],
@@ -199,7 +230,8 @@
   ],
   "repair_commit": "a2027c2b55b321d255285278b191262abd9461b5",
   "run_id": 53285736098,
-  "updated_at": "2027-01-02T10:38:51Z",
+  "updated_at": "2027-01-02T11:07:31Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5101,
   "version": 1
 }
