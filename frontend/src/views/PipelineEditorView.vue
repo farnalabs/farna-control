@@ -3550,10 +3550,6 @@ const {
   canvasRef,
 })
 
-// FAR-3293: the node palette, manual-to-agent conversion and save-as-composite
-// actions live in usePipelineEditorNodeActions. Called after the historic view
-// composable so `isViewing` (a save-as guard) is already declared, and before
-// the canvas-key composable, which takes `addNode`.
 const {
   startEmptyStateWalkthrough,
   openTemplateLibrary,

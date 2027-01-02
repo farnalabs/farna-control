@@ -48,6 +48,26 @@ function makeNode(overrides: Partial<EditorNode> = {}): EditorNode {
   return { id: 'node-manual', node_type: 'manual', label: 'Manual Step', description: '', ...overrides }
 }
 
+function makeFlowNode(id: string): CanvasNodeProjection {
+  return {
+    id,
+    type: 'agent',
+    position: { x: 0, y: 0 },
+    data: {
+      label: 'Existing',
+      description: '',
+      node_type: 'agent',
+      hitl_config: null,
+      policy_gate: null,
+      parameter_set_id: null,
+      parameter_overrides: null,
+      hasCapabilityScope: false,
+      connector_binding: null,
+      router_config: null,
+    },
+  }
+}
+
 interface SetupOptions {
   graphReadOnly?: boolean
   newNodeType?: NodePaletteType
@@ -99,8 +119,6 @@ function setup(options: SetupOptions = {}) {
   const loadGraph = vi.fn(async () => true)
   const revertLoading = ref(false)
 
-  // Mirrors the view's two derivations so the guard tests exercise the same
-  // conditions the editor evaluates.
   const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
   const selectedAgent = computed(() => agents.value.find((a) => a.id === pickerAgentId.value) || null)
 
@@ -161,8 +179,6 @@ function setup(options: SetupOptions = {}) {
     isViewingFlag,
     canCreatePipelineFlag,
     selectedNodeData,
-    agents,
-    connectors,
     loadGraph,
     revertLoading,
   }
@@ -209,7 +225,8 @@ describe('usePipelineEditorNodeActions — openTemplateLibrary', () => {
 
 describe('usePipelineEditorNodeActions — addNode', () => {
   it('does nothing while the graph is read-only', () => {
-    const ctx = setup({ graphReadOnly: true })
+    const ctx = setup()
+    ctx.graphReadOnlyFlag.value = true
 
     ctx.actions.addNode('agent')
 
@@ -220,12 +237,16 @@ describe('usePipelineEditorNodeActions — addNode', () => {
   })
 
   it('appends a canvas projection and a raw node of the palette type', () => {
-    const ctx = setup()
+    const ctx = setup({
+      flowNodes: [makeFlowNode('node-existing')],
+      rawNodes: [makeNode({ id: 'node-existing', node_type: 'agent', label: 'Existing' })],
+    })
 
     ctx.actions.addNode()
 
     expect(uuidMock).toHaveBeenCalledTimes(1)
     expect(ctx.flowNodes.value).toStrictEqual([
+      makeFlowNode('node-existing'),
       {
         id: NEW_NODE_ID,
         type: 'agent',
@@ -245,6 +266,7 @@ describe('usePipelineEditorNodeActions — addNode', () => {
       },
     ])
     expect(ctx.rawNodes.value).toStrictEqual([
+      { id: 'node-existing', node_type: 'agent', label: 'Existing', description: '' },
       {
         id: NEW_NODE_ID,
         node_type: 'agent',
@@ -257,7 +279,8 @@ describe('usePipelineEditorNodeActions — addNode', () => {
   })
 
   it('uses the palette selection when no explicit type is passed', () => {
-    const ctx = setup({ newNodeType: 'hitl' })
+    const ctx = setup()
+    ctx.newNodeType.value = 'hitl'
 
     ctx.actions.addNode()
 
@@ -343,10 +366,10 @@ describe('usePipelineEditorNodeActions — openSaveAsComposite', () => {
 describe('usePipelineEditorNodeActions — handleSaveAsComposite', () => {
   it('returns early while a historic version is shown', async () => {
     const ctx = setup({
-      isViewing: true,
       saveAsName: 'My Composite',
       saveAsSelectedNodeIds: ['node-1'],
     })
+    ctx.isViewingFlag.value = true
 
     await ctx.actions.handleSaveAsComposite()
 
@@ -357,10 +380,10 @@ describe('usePipelineEditorNodeActions — handleSaveAsComposite', () => {
 
   it('returns early without the create permission', async () => {
     const ctx = setup({
-      canCreatePipeline: false,
       saveAsName: 'My Composite',
       saveAsSelectedNodeIds: ['node-1'],
     })
+    ctx.canCreatePipelineFlag.value = false
 
     await ctx.actions.handleSaveAsComposite()
 
@@ -681,6 +704,19 @@ describe('usePipelineEditorNodeActions — revertToManual', () => {
     await ctx.actions.revertToManual()
 
     expect(ctx.revertError.value).toBe('revert_denied')
+    expect(ctx.showRevertDialog.value).toBe(true)
+    expect(ctx.loadGraph).not.toHaveBeenCalled()
+    expect(ctx.revertLoading.value).toBe(false)
+  })
+
+  it('sets revertError from a thrown failure and resets revertLoading', async () => {
+    postMock.mockRejectedValue(new Error('revert_network_failure'))
+    const ctx = revertSetup()
+    ctx.showRevertDialog.value = true
+
+    await ctx.actions.revertToManual()
+
+    expect(ctx.revertError.value).toBe('revert_network_failure')
     expect(ctx.showRevertDialog.value).toBe(true)
     expect(ctx.loadGraph).not.toHaveBeenCalled()
     expect(ctx.revertLoading.value).toBe(false)

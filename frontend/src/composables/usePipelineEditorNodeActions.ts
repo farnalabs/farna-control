@@ -9,26 +9,6 @@ import type { CanvasNodeProjection } from '../types/pipeline-graph-projection'
 import type { AgentRecord, ConnectorRecord, EditorNode } from '../views/pipelineEditorTypes'
 import { spotlight } from './useSpotlight'
 
-/**
- * FAR-3293: the pipeline editor's node palette, manual-to-agent conversion and
- * save-as-composite actions.
- *
- * Extracted from PipelineEditorView so that view stays inside its complexity
- * budget. Behaviour is unchanged:
- *
- * - `addNode` appends a matching pair (a CanvasNodeProjection on the canvas and
- *   an EditorNode in the raw graph) at the fixed palette position, so the
- *   inspector has a node to edit before the first save. A connector node also
- *   gets the binding skeleton the inspector's controls need.
- * - `openAgentPicker` / `openRevertDialog` / `openSaveAsComposite` reset their
- *   dialog state on open, `onAgentChange` resets the connector pick, and
- *   `startEmptyStateWalkthrough` / `openTemplateLibrary` drive the empty-state
- *   actions.
- * - `handleSaveAsComposite`, `convertToAgent` and `revertToManual` POST through
- *   the typed client (`throwOnError` rejects a resolved error envelope) and
- *   surface failure through their inline dialog error. Both node mutations
- *   reload the graph and reselect the refreshed node by id.
- */
 export interface UsePipelineEditorNodeActionsOptions {
   pipelineId: string
   router: Router
