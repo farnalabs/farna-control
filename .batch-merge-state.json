@@ -130,6 +130,127 @@
       "title": "feat(FAR-3808): workspace scoping for the remaining ten definition tables and three folder tables"
     }
   ],
+  "failed_at": "2027-01-02T12:15:32Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 165042131627,
+      "name": "Validation: frontend unit parity (4 workers)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165042131652,
+      "name": "Validation: frontend unit (shard 2/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165042301400,
+      "name": "Validation: integration shard 3/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165042301467,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165042301470,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165042301502,
+      "name": "Validation: backend unit (shard 6/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165042301510,
+      "name": "Validation: integration shard 1/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165042301512,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165042301523,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165042301544,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 165050452500,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 165042131627,
+        "name": "Validation: frontend unit parity (4 workers)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165042131652,
+        "name": "Validation: frontend unit (shard 2/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165042301400,
+        "name": "Validation: integration shard 3/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165042301467,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165042301470,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165042301502,
+        "name": "Validation: backend unit (shard 6/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165042301510,
+        "name": "Validation: integration shard 1/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165042301512,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165042301523,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165042301544,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 165050452500,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 53293207291
+  },
   "included": [
     {
       "head_ref": "deliver/far-1626-requeue-policy",
@@ -188,10 +309,11 @@
     "batch_size": 4,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 53293207291,
-  "updated_at": "2027-01-02T11:50:08Z",
+  "updated_at": "2027-01-02T12:15:32Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5105,
   "version": 1
 }
