@@ -1058,3 +1058,35 @@ describe('AdminUsersView — system admin management (FAR-3577)', () => {
     expect(wrapper.text()).toContain('Failed to update system admin')
   })
 })
+
+describe('AdminUsersView — directory check panel placement (FAR-3850)', () => {
+  it('renders the directory check panel after the users page content and outside the feature gate', async () => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    baseMocks()
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = mount(AdminUsersView, {
+      global: {
+        plugins: [[VueQueryPlugin, { queryClient }]],
+        stubs: {
+          FeatureGate: { template: '<div data-testid="feature-gate-stub"><slot /></div>' },
+          DirectoryCheckPanel: { template: '<div data-testid="directory-check-panel-stub" />' },
+          Select: { template: '<div />' },
+          Dialog: {
+            template: '<div class="p-dialog"><slot name="header" /><slot /><slot name="footer" /></div>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const panel = wrapper.find('[data-testid="directory-check-panel-stub"]')
+    const gate = wrapper.find('[data-testid="feature-gate-stub"]')
+    const table = wrapper.find('table')
+    expect(panel.exists()).toBe(true)
+    expect(gate.element.contains(panel.element)).toBe(false)
+    const relation = table.element.compareDocumentPosition(panel.element)
+    expect(relation & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})

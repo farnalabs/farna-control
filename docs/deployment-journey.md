@@ -111,7 +111,7 @@ entrypoint `deploy/supervisor/entrypoint.sh`) and the backend image
 A schema-changing deploy on `backend/entrypoint.sh` with
 `FARNA_CONTROL_SNAPSHOT_DIR` unset requires a fresh
 `FARNA_CONTROL_UPGRADE_BACKUP_ACK` (bound to the target release and to a backup
-taken within the last 24 hours) before it migrates (see the upgrade runbook).
+at most 24 hours old) before it migrates (see the upgrade runbook).
 A provider-managed backup is a valid recovery point (Fly Postgres WAL backups
 listed by `fly postgres backup list`, Fly Managed Postgres, Railway Postgres);
 record the newest DONE backup's id as the backup reference and its completion

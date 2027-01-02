@@ -337,7 +337,7 @@ class TestInFlightDispatchExcludedFromNodelessBackstop:
         row = self._inflight_row(started_minutes_ago=40)
         summary = {"nodeless_failed": 0, "nodeless_redispatched": 0, "nodeless_capped": 0, "skipped": 0}
 
-        with patch.object(ch, "get_settings", return_value=MagicMock(saq_nodeless_redispatch_budget=4)):
+        with patch.object(ch, "get_settings", return_value=MagicMock()):
             handled = await ch._reconcile_nodeless_repair(
                 AsyncMock(),
                 MagicMock(),

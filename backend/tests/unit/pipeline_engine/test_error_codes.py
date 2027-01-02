@@ -269,27 +269,33 @@ def test_is_retryable_transient_codes_true():
 @pytest.mark.parametrize(
     "code",
     [
-        "harness.worker_lost",
         "harness.executor_failed",
         "harness.dispatch_failed",
         "harness.heartbeat_stale",
     ],
 )
 def test_transient_infrastructure_harness_codes_capped_at_two_executions(code: str):
-    """FAR-3653: the four transient infrastructure harness classes stay
-    RETRYABLE and carry a two-execution class cap (exactly one retry)."""
+    """FAR-3653: the transient infrastructure harness classes stay RETRYABLE
+    and carry a two-execution class cap (exactly one retry)."""
     spec = ERROR_CODE_REGISTRY[code]
     assert spec.retryable is True
     assert spec.max_attempts == 2
 
 
+def test_worker_lost_is_bounded_by_the_pipeline_lost_run_policy_not_a_class_cap():
+    """FAR-1626: lost_run_policy and lost_run_requeue_limit (1..5) are the
+    requeue authority for harness.worker_lost; the code stays retryable but
+    carries no second global cap."""
+    spec = ERROR_CODE_REGISTRY["harness.worker_lost"]
+    assert spec.retryable is True
+    assert spec.max_attempts is None
+
+
 def test_attempt_cap_is_only_on_the_enumerated_transient_classes():
-    """FAR-3653: the cap set is narrow — the four harness infrastructure classes,
-    FAR-2562's ``sandbox.no_output_json`` and the stall watchdog kill class
-    ``agent.stall``, and nothing else."""
+    """FAR-3653 + FAR-1626: the cap set excludes harness.worker_lost, whose
+    bound is the per-pipeline lost-run policy."""
     capped = {code for code, spec in ERROR_CODE_REGISTRY.items() if spec.max_attempts is not None}
     assert capped == {
-        "harness.worker_lost",
         "harness.executor_failed",
         "harness.dispatch_failed",
         "harness.heartbeat_stale",

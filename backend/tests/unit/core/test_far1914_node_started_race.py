@@ -35,7 +35,7 @@ from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 
 def _settings() -> MagicMock:
     """A settings double carrying only the knobs the repair reads as ints."""
-    return MagicMock(saq_nodeless_redispatch_budget=4)
+    return MagicMock()
 
 
 def _nodeless_snapshot(*, phase: Any, claim_count: int, execution_attempt_count: int | None = None) -> SimpleNamespace:
@@ -60,6 +60,9 @@ def _nodeless_snapshot(*, phase: Any, claim_count: int, execution_attempt_count:
         claim_count=claim_count,
         execution_attempt_count=claim_count if execution_attempt_count is None else execution_attempt_count,
         retry_policy=None,
+        lost_run_policy="requeue",
+        lost_run_requeue_limit=4,
+        saq_job_id="job-1",
     )
 
 
@@ -202,17 +205,15 @@ async def test_fresh_node_started_row_is_not_terminalized() -> None:
 
 @pytest.mark.asyncio
 async def test_control_fresh_still_nodeless_row_is_terminalized() -> None:
-    """Control: the fresh row is still pre-node AND at the retry-budget
-    boundary, so the terminal-fail proceeds.
+    """Control: the fresh row is still pre-node AND past the fixture's
+    lost-run requeue limit, so the terminal-fail proceeds.
 
-    FAR-2076: the budget is measured on the durable
-    ``execution_attempt_count``, not ``claim_count``. ``claim_count=5`` here is
-    five executed nodeless attempts, so ``execution_attempt_count`` defaults to
-    5 — past the default ``SAQ_NODELESS_REDISPATCH_BUDGET`` (4). Below that
-    boundary the row is re-dispatched instead (see
+    The fixture row has requeue policy with lost_run_requeue_limit 4 and
+    claim_count 5, so the lost-run policy refuses another re-dispatch. Below
+    that limit the row is re-dispatched instead (see
     ``test_control_fresh_still_nodeless_row_with_budget_is_redispatched``);
     this test proves the guard discriminates on the FRESH phase and that the
-    fresh, budget-exhausted row still terminalises."""
+    fresh, over-limit row still terminalises."""
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(ch, "get_settings", _settings)
     try:
@@ -237,12 +238,13 @@ async def test_control_fresh_still_nodeless_row_with_budget_is_redispatched() ->
     budget.
 
     FAR-2076: this is why the terminal control pins ``execution_attempt_count``
-    at 5 — a row with only ONE executed attempt (2 <= default budget 4) is
-    healthy and must be re-dispatched, not terminalised."""
+    at 5 — a row with only ONE executed attempt is healthy and must be
+    re-dispatched, not terminalised. Its claim count stays within the pipeline's
+    lost-run requeue limit (FAR-1626)."""
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(ch, "get_settings", _settings)
     try:
-        snapshot = _nodeless_snapshot(phase="claimed", claim_count=30, execution_attempt_count=1)
+        snapshot = _nodeless_snapshot(phase="claimed", claim_count=2, execution_attempt_count=1)
         fresh = SimpleNamespace(status="running", dispatch_phase="claimed", node_token_usage=None)
         summary = _summary()
         fail = AsyncMock()

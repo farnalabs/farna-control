@@ -15,17 +15,15 @@ Fix (FAR-779):
   1. Auto-retry: reset heartbeat-stale runs to ``pending`` (clearing
      ``dispatched_at``/``dispatcher``/``heartbeat_at``) so
      ``dispatcher_reconcile`` re-dispatches them on their next 60s tick.
-     Terminal-fail only when ``claim_count`` exceeds the retry budget
-     (``HEARTBEAT_STALE_RETRY_BUDGET``).
+     Terminal-fail when the pipeline's lost-run policy refuses a requeue or
+     ``claim_count`` exceeds ``lost_run_requeue_limit``.
   2. Backpressure: ``dispatch_run`` refuses new admissions when the
      pipeline's active slots are at >= 90%% saturation, preventing
      heartbeat-stale kills under slot exhaustion.
 
-FAR-812 (2026-09-13): the retry budget lives in settings now
-(``HEARTBEAT_STALE_RETRY_BUDGET``, default 3, was a hardcoded 1). A run that
-goes heartbeat-stale on its second or third claim is still flaking on a
-transient dispatch wobble (zero nodes executed, so nothing could double-
-execute) — only a claim beyond the raised budget is genuinely stuck.
+FAR-1626 retired the global heartbeat-stale retry budget: whether a lost run
+is requeued is now the per-pipeline ``lost_run_policy`` and bounded by
+``lost_run_requeue_limit`` (1..5).
 
 Mock/fake based — no Postgres, no Redis.
 """
@@ -42,12 +40,6 @@ import pytest
 import farna.core.run_admission as ra
 from farna.core.run_admission import reconcile_pipeline_slots
 from farna.settings import get_settings
-
-# Mirrors the settings default (HEARTBEAT_STALE_RETRY_BUDGET), raised 1 -> 3
-# by FAR-812. Tests key fixture rows off this so boundary cases pin the exact
-# semantics: claims 0..budget reset to pending, only a claim beyond the budget
-# terminal-fails.
-DEFAULT_HEARTBEAT_RETRY_BUDGET = 3
 
 ORG_ID = uuid.UUID("18348064-eca3-4aa7-be96-8f6c9123efd0")
 PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000006666")
@@ -68,13 +60,15 @@ class _AsyncResult:
         return self._rows
 
 
-def _released_row(claim_count: int = 0, execution_attempt_count: int = 0) -> Any:
+def _released_row(claim_count: int = 1, execution_attempt_count: int = 1, new_status: str = "failed") -> Any:
     return SimpleNamespace(
         id=RUN_ID,
         organisation_id=ORG_ID,
         pipeline_id=PIPELINE_ID,
         claim_count=claim_count,
         execution_attempt_count=execution_attempt_count,
+        new_status=new_status,
+        lost_detail="Worker lost: the worker executing this run was lost (heartbeat stale past 1800s; dispatcher=saq, saq_job_id=job-1).",
     )
 
 
@@ -142,82 +136,40 @@ class _RetryEngine:
 
 
 class TestHeartbeatStaleRetry:
-    """When the sweep finds a stale running row with claim_count <= budget,
-    it resets to pending (retry) instead of terminal-failing."""
+    """FAR-1626: the pipeline's lost-run policy decides reset vs terminal-fail.
+
+    The sweep's UPDATE joins each run's pipeline and resets to ``pending`` only
+    when ``lost_run_policy='requeue'`` and ``claim_count <=
+    lost_run_requeue_limit`` (non-node-started); every other stale running row
+    terminal-fails with the truthful ``harness.worker_lost`` code. The global
+    ``HEARTBEAT_STALE_RETRY_BUDGET`` is retired.
+    """
 
     def _settings(self, stale_seconds: int = 1800) -> Any:
-        return SimpleNamespace(
-            slot_reconcile_stale_seconds=stale_seconds,
-            heartbeat_stale_retry_budget=DEFAULT_HEARTBEAT_RETRY_BUDGET,
-        )
+        return SimpleNamespace(slot_reconcile_stale_seconds=stale_seconds)
 
-    async def test_low_claim_count_resets_to_pending(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """claim_count=0 (first heartbeat-stale) -> pending (retry)."""
+    async def test_reset_row_is_classified_retried(self, monkeypatch: pytest.MonkeyPatch) -> None:
         statements: list[str] = []
-        engine = _RetryEngine(statements, [_released_row(claim_count=0)])
+        engine = _RetryEngine(statements, [_released_row(new_status="pending")])
         monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
         with patch.object(ra, "_advance_released_run", new_callable=AsyncMock):
             result = await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
 
         assert result["released"] == 0
         assert result["retried"] == 1
-        # The UPDATE must contain the RETRY path SQL — the CASE expression
-        # uses claim_count to choose between 'pending' and 'failed'.
         release_stmts = [s for s in statements if "status = 'running'" in s and ":stale_seconds" in s]
         assert len(release_stmts) == 1
         assert "dispatched_at = NULL" in release_stmts[0]
         assert "dispatcher = NULL" in release_stmts[0]
         assert "heartbeat_at = NULL" in release_stmts[0]
-        assert "error_code = 'harness.heartbeat_stale'" in release_stmts[0]
-        assert "execution_attempt_count" in release_stmts[0]
-        assert ":attempt_cap" in release_stmts[0]
-        # The SQL CASE has both 'pending' and 'failed' as string literals;
-        # the retry path is verified by released==0 + retried==1.
+        assert "error_code = 'harness.worker_lost'" in release_stmts[0]
+        assert "lost_run_policy" in release_stmts[0]
+        assert "lost_run_requeue_limit" in release_stmts[0]
+        assert "claim_count" in release_stmts[0]
 
-    async def test_claim_count_exceeding_budget_terminal_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """claim_count > budget (DEFAULT_HEARTBEAT_RETRY_BUDGET) -> terminal-fail."""
+    async def test_failed_row_is_classified_released(self, monkeypatch: pytest.MonkeyPatch) -> None:
         statements: list[str] = []
-        engine = _RetryEngine(
-            statements,
-            [_released_row(claim_count=DEFAULT_HEARTBEAT_RETRY_BUDGET + 1)],
-        )
-        monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
-        with patch.object(ra, "_advance_released_run", new_callable=AsyncMock):
-            result = await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
-
-        assert result["released"] == 1
-        assert result["retried"] == 0
-        release_stmts = [s for s in statements if "status = 'running'" in s and ":stale_seconds" in s]
-        assert len(release_stmts) == 1
-        # Terminal-fail path: the CASE expression contains 'failed'.
-        # The SQL CASE means both 'pending' and 'failed' appear in the string;
-        # we check that released==1 (which means claim_count > budget -> failed branch).
-        assert result["released"] == 1
-        # Verify the advance was called for the terminal-failed run.
-        advance_stmts = [s for s in statements if "status = 'running'" in s and ":stale_seconds" in s]
-        assert len(advance_stmts) == 1
-
-    async def test_claim_count_at_budget_resets_to_pending(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """claim_count == budget -> still retry (budget is an inclusive upper bound)."""
-        statements: list[str] = []
-        engine = _RetryEngine(
-            statements,
-            [_released_row(claim_count=DEFAULT_HEARTBEAT_RETRY_BUDGET)],
-        )
-        monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
-        with patch.object(ra, "_advance_released_run", new_callable=AsyncMock):
-            result = await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
-
-        assert result["released"] == 0
-        assert result["retried"] == 1
-
-    async def test_execution_attempt_count_at_class_cap_terminal_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The second started execution spends the heartbeat-stale class cap."""
-        statements: list[str] = []
-        engine = _RetryEngine(
-            statements,
-            [_released_row(claim_count=1, execution_attempt_count=2)],
-        )
+        engine = _RetryEngine(statements, [_released_row(new_status="failed")])
         monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
         with patch.object(ra, "_advance_released_run", new_callable=AsyncMock) as advance:
             result = await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
@@ -225,47 +177,19 @@ class TestHeartbeatStaleRetry:
         assert result["released"] == 1
         assert result["retried"] == 0
         advance.assert_awaited_once()
-        sweep_params = [params for params in engine.params_seen if "attempt_cap" in params]
-        assert len(sweep_params) == 1
-        assert sweep_params[0]["attempt_cap"] == 2
-
-    async def test_execution_attempt_count_within_class_cap_resets_to_pending(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """One started execution is below the two-attempt cap, so the reset stays."""
-        statements: list[str] = []
-        engine = _RetryEngine(
-            statements,
-            [_released_row(claim_count=1, execution_attempt_count=1)],
-        )
-        monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
-        with patch.object(ra, "_advance_released_run", new_callable=AsyncMock) as advance:
-            result = await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
-
-        assert result["released"] == 0
-        assert result["retried"] == 1
-        advance.assert_not_awaited()
-        sweep_params = [params for params in engine.params_seen if "attempt_cap" in params]
-        assert len(sweep_params) == 1
-        assert sweep_params[0]["attempt_cap"] == 2
 
     async def test_retry_does_not_advance_released_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Retried runs (reset to pending) must NOT get journeys + facts
-        advanced — they will be re-dispatched."""
         statements: list[str] = []
-        engine = _RetryEngine(statements, [_released_row(claim_count=0)])
+        engine = _RetryEngine(statements, [_released_row(new_status="pending")])
         monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
         with patch.object(ra, "_advance_released_run", new_callable=AsyncMock) as advance:
             await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
 
-        # Retried runs are NOT advanced — only terminal-failed runs are.
         advance.assert_not_awaited()
 
     async def test_terminal_fail_advances_released_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Terminal-failed runs (claim_count > budget) ARE advanced."""
         statements: list[str] = []
-        engine = _RetryEngine(
-            statements,
-            [_released_row(claim_count=DEFAULT_HEARTBEAT_RETRY_BUDGET + 1)],
-        )
+        engine = _RetryEngine(statements, [_released_row(new_status="failed")])
         monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
         with patch.object(ra, "_advance_released_run", new_callable=AsyncMock) as advance:
             await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
@@ -275,15 +199,16 @@ class TestHeartbeatStaleRetry:
         assert advance.await_args.args[2] == ORG_ID
 
     async def test_mixed_retried_and_released(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Multiple rows: some retried, some terminal-failed."""
         statements: list[str] = []
-        run_a = _released_row(claim_count=0)  # retried
+        run_a = _released_row(new_status="pending")
         run_b = SimpleNamespace(
             id=uuid.uuid4(),
             organisation_id=ORG_ID,
             pipeline_id=PIPELINE_ID,
-            claim_count=DEFAULT_HEARTBEAT_RETRY_BUDGET + 1,
-        )  # terminal-failed
+            claim_count=2,
+            new_status="failed",
+            lost_detail="Worker lost: heartbeat stale.",
+        )
         engine = _RetryEngine(statements, [run_a, run_b])
         monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
         with patch.object(ra, "_advance_released_run", new_callable=AsyncMock) as advance:
@@ -291,51 +216,19 @@ class TestHeartbeatStaleRetry:
 
         assert result["released"] == 1
         assert result["retried"] == 1
-        # Only the terminal-failed run is advanced.
         advance.assert_awaited_once()
         assert advance.await_args.args[1] == run_b.id
 
-    def test_retry_budget_default_is_positive(self) -> None:
-        """Sanity: the fixture budget mirrors the raised settings default — the
-        budget must be a positive int and exceed the pre-FAR-812 default of 1,
-        and the fixture constant stays pinned to the real ``Settings`` default so
-        a default change in settings.py forces this test to be updated rather
-        than silently re-pinning every boundary test to a stale budget."""
-        assert isinstance(DEFAULT_HEARTBEAT_RETRY_BUDGET, int)
-        assert DEFAULT_HEARTBEAT_RETRY_BUDGET >= 1
-        assert DEFAULT_HEARTBEAT_RETRY_BUDGET > 1
-        assert get_settings(_fresh=True).heartbeat_stale_retry_budget == DEFAULT_HEARTBEAT_RETRY_BUDGET
+    def test_global_heartbeat_budget_is_retired(self) -> None:
+        assert not hasattr(get_settings(_fresh=True), "heartbeat_stale_retry_budget")
 
-    # --- FAR-812: raised default keeps earlier claims alive -----------------
+    def test_policy_defaults_to_fail(self) -> None:
+        from farna.lost_run_policy import lost_run_should_requeue
 
-    @pytest.mark.parametrize("claim_count", [0, 1, 2])
-    async def test_first_claims_reset_to_pending(self, monkeypatch: pytest.MonkeyPatch, claim_count: int) -> None:
-        """FAR-812 regression: the first ``budget - 1`` heartbeat-stale claims
-        (claim_count 0..2 at the raised default 3) all reset to pending. Under
-        the pre-FAR-812 default of 1, claim_count=2 (a run typed for re-dispatch
-        once and whose retry also went stale) would already have been
-        terminal-failed — losing a task that executed zero nodes."""
-        statements: list[str] = []
-        engine = _RetryEngine(statements, [_released_row(claim_count=claim_count)])
-        monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
-        with patch.object(ra, "_advance_released_run", new_callable=AsyncMock):
-            result = await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
-
-        assert result["released"] == 0
-        assert result["retried"] == 1
-
-    @pytest.mark.parametrize("claim_count", [DEFAULT_HEARTBEAT_RETRY_BUDGET + 1, DEFAULT_HEARTBEAT_RETRY_BUDGET + 2])
-    async def test_claims_past_raised_budget_terminal_fail(self, monkeypatch: pytest.MonkeyPatch, claim_count: int) -> None:
-        """Only a claim BEYOND the raised budget terminal-fails (4, 5 at the
-        default 3) — the budget still bounds a genuinely-stuck run."""
-        statements: list[str] = []
-        engine = _RetryEngine(statements, [_released_row(claim_count=claim_count)])
-        monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
-        with patch.object(ra, "_advance_released_run", new_callable=AsyncMock):
-            result = await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
-
-        assert result["released"] == 1
-        assert result["retried"] == 0
+        assert lost_run_should_requeue("fail", 5, 1) is False
+        assert lost_run_should_requeue("requeue", 1, 1) is True
+        assert lost_run_should_requeue("requeue", 1, 2) is False
+        assert lost_run_should_requeue(None, None, 1) is False
 
 
 # ---------------------------------------------------------------------------

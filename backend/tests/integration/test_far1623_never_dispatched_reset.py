@@ -83,12 +83,11 @@ async def _seed_env(db_engine: AsyncEngine) -> _Env:
         )
         await conn.execute(
             text(
-                (
-                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
-                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, workspace_id"
-                    ") VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', test_default_"
-                    "workspace(:oid))"
-                ),
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
+                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
+                "default_autonomy_level, visibility, workspace_id, lost_run_policy, lost_run_requeue_limit) "
+                "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', "
+                "test_default_workspace(:oid), 'requeue', 5)"
             ),
             {
                 "id": str(pipeline_id),
@@ -272,7 +271,7 @@ async def test_heartbeat_stale_reset_run_is_not_never_dispatched(
     assert reset["retried"] == 1
     after_reset = await _fetch_run(db_engine, run_id)
     assert after_reset["status"] == "pending"
-    assert after_reset["error_code"] == "harness.heartbeat_stale"
+    assert after_reset["error_code"] == "harness.worker_lost"
     assert after_reset["dispatched_at"] is None
     assert after_reset["dispatcher"] is None
     assert after_reset["claim_count"] == 1
@@ -286,7 +285,7 @@ async def test_heartbeat_stale_reset_run_is_not_never_dispatched(
     assert lost == 0
     after_sweep = await _fetch_run(db_engine, run_id)
     assert after_sweep["status"] == "pending"
-    assert after_sweep["error_code"] == "harness.heartbeat_stale"
+    assert after_sweep["error_code"] == "harness.worker_lost"
 
     # Step 3 — the spared run is now ADMITTED by the re-dispatch predicate, so
     # the reconcile path actually re-dispatches it. This is the positive
@@ -300,29 +299,28 @@ async def test_heartbeat_stale_reset_run_is_not_never_dispatched(
     assert await _run_matches_re_dispatch_predicate(db_engine, run_id)
 
 
-async def test_heartbeat_stale_run_at_class_attempt_cap_is_terminal_failed(
+async def test_stale_run_past_lost_run_requeue_limit_is_terminal_failed(
     db_engine: AsyncEngine,
     far1623_env: _Env,
 ) -> None:
-    """The heartbeat-stale class cap terminal-fails a stale run at two executions.
+    """The pipeline's lost_run_requeue_limit bounds the requeue.
 
-    The real UPDATE must route a row whose durable ``execution_attempt_count``
-    has reached the ``harness.heartbeat_stale`` registry cap (2) to the
-    terminal-fail arm instead of resetting it to pending, even though its
-    ``claim_count`` is within the retry budget.
+    The real UPDATE must route a row whose ``claim_count`` is past the
+    pipeline's ``lost_run_requeue_limit`` to the terminal-fail arm instead of
+    resetting it to pending.
     """
+    await db_engine_execute_limit(db_engine, far1623_env.pipeline_id, 2)
     stale = datetime.now(UTC) - timedelta(minutes=_OLD_MINUTES)
     run_id = await _seed_run(
         db_engine,
         far1623_env,
         status="running",
-        claim_count=1,
+        claim_count=3,
         run_number=1,
         heartbeat_at=stale,
         dispatched_at=stale,
         dispatcher="saq",
-        error_code="harness.heartbeat_stale",
-        execution_attempt_count=2,
+        error_code=None,
     )
 
     with patch(
@@ -335,7 +333,15 @@ async def test_heartbeat_stale_run_at_class_attempt_cap_is_terminal_failed(
     assert reset["retried"] == 0
     after = await _fetch_run(db_engine, run_id)
     assert after["status"] == "failed"
-    assert after["error_code"] == "harness.heartbeat_stale"
+    assert after["error_code"] == "harness.worker_lost"
+
+
+async def db_engine_execute_limit(db_engine: AsyncEngine, pipeline_id: uuid.UUID, limit: int) -> None:
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE pipelines SET lost_run_requeue_limit = :lim WHERE id = :pid"),
+            {"lim": limit, "pid": str(pipeline_id)},
+        )
 
 
 async def test_genuinely_never_dispatched_run_still_fails(

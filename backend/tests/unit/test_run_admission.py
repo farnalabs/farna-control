@@ -94,7 +94,7 @@ def _released_row() -> Any:
         id=RUN_ID,
         organisation_id=ORG_ID,
         pipeline_id=PIPELINE_ID,
-        claim_count=4,  # FAR-812: > HEARTBEAT_STALE_RETRY_BUDGET (3) -> terminal-fail
+        claim_count=4,  # beyond the fixture lost-run policy bound
     )
 
 
@@ -170,10 +170,7 @@ class _SweepEngine:
 
 class TestReconcilePipelineSlots:
     def _settings(self, stale_seconds: int = 1800) -> MagicMock:
-        return MagicMock(
-            slot_reconcile_stale_seconds=stale_seconds,
-            heartbeat_stale_retry_budget=3,  # FAR-812 raised default (was 1)
-        )
+        return MagicMock(slot_reconcile_stale_seconds=stale_seconds)
 
     async def test_releases_stale_running_slot_with_heartbeat_stale_code(self, monkeypatch: pytest.MonkeyPatch) -> None:
         statements: list[str] = []
@@ -186,8 +183,8 @@ class TestReconcilePipelineSlots:
         assert result["per_pipeline"] == {str(PIPELINE_ID): 1}
         release_stmts = [s for s in statements if "status = 'running'" in s and ":stale_seconds" in s]
         assert len(release_stmts) == 1
-        assert "error_code = 'harness.heartbeat_stale'" in release_stmts[0]
-        assert "COALESCE(heartbeat_at, started_at, created_at)" in release_stmts[0]
+        assert "error_code = 'harness.worker_lost'" in release_stmts[0]
+        assert "COALESCE(r.heartbeat_at, r.started_at, r.created_at)" in release_stmts[0]
         assert ":stale_seconds" in release_stmts[0]
         assert "set_config('app.organisation_id'" in " ".join(statements)
         advance.assert_awaited_once()
@@ -2178,7 +2175,7 @@ def _non_lock_db_error(statement: str) -> OperationalError:
 def _sweep_settings(sweep_name: str) -> MagicMock:
     """Settings double for the named sweep (same shapes the tests above use)."""
     if sweep_name == "slot_reconciliation":
-        return MagicMock(slot_reconcile_stale_seconds=1800, heartbeat_stale_retry_budget=3)
+        return MagicMock(slot_reconcile_stale_seconds=1800)
     return MagicMock(hitl_park_grace_seconds=86400)
 
 
@@ -2249,7 +2246,7 @@ class _PgSweepConn:
         self._engine.trace.append((sql, dict(params) if params is not None else None))
         if "SELECT id FROM organisations" in sql:
             return _AsyncResult(rows=[(org,) for org in self._engine.orgs])
-        if "UPDATE runs SET" in sql and params is not None:
+        if sql.startswith("UPDATE runs") and params is not None:
             oid_raw = params.get("oid")
             if oid_raw is not None:
                 error = self._engine.write_errors.get(uuid.UUID(str(oid_raw)))
@@ -2290,7 +2287,7 @@ class TestSweepRowLockBoundFAR1592:
 
         sqls = [sql for sql, _ in engine.trace]
         bound_at = [i for i, sql in enumerate(sqls) if "set_config('lock_timeout'" in sql]
-        update_at = [i for i, sql in enumerate(sqls) if "UPDATE runs SET" in sql]
+        update_at = [i for i, sql in enumerate(sqls) if sql.startswith("UPDATE runs")]
         assert bound_at, f"no transaction-local lock bound issued; statements={sqls}"
         assert update_at, f"the sweep's UPDATE never ran; statements={sqls}"
         assert bound_at[0] < update_at[0], f"the bound must precede the row lock (lock_timeout at {bound_at[0]}, UPDATE at {update_at[0]})"

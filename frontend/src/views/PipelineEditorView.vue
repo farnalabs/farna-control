@@ -551,6 +551,7 @@
               />
               <span id="pipeline-queue-timeout-help" class="sr-only">{{ $t('views.PipelineEditorView.queue_timeout_help') }}</span>
             </div>
+            <PipelineLostRunPolicyControl v-model:policy="lostRunPolicyInput" v-model:requeue-limit="lostRunRequeueLimitInput" v-model:acknowledged="lostRunPolicyAcknowledged" :can-update-pipeline="canUpdatePipeline" @reset-ack="resetLostRunAcknowledgement" @save="saveLostRunPolicy" @cancel="cancelLostRunPolicy" />
             <PipelineQueuePriorityControl :pipeline-id="pipelineId" :pipeline="pipeline" :can-update-pipeline="canUpdatePipeline" />
             <div class="relative">
               <Button
@@ -2556,6 +2557,7 @@ import Input from '../components/ui/Input.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
 import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
+import PipelineLostRunPolicyControl from '../components/pipeline/PipelineLostRunPolicyControl.vue'
 import PipelineQueuePriorityControl from '../components/pipeline/PipelineQueuePriorityControl.vue'
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
 import NodeAgentVersionSection from '../components/pipeline/NodeAgentVersionSection.vue'
@@ -2880,6 +2882,8 @@ const {
   queueTimeoutInput,
   updateQueueTimeout,
   syncQueueTimeoutFromPipeline,
+  lostRunPolicyInput, lostRunRequeueLimitInput, lostRunPolicyAcknowledged,
+  resetLostRunAcknowledgement, saveLostRunPolicy, cancelLostRunPolicy, syncLostRunPolicyFromPipeline,
   ownerTeamInput,
   ownerTeamSelectOptions,
   ownerTeamError,
@@ -2995,6 +2999,7 @@ const {
   maxAutonomyInput,
   syncHitlReviewWindowFromPipeline,
   syncQueueTimeoutFromPipeline,
+  syncLostRunPolicyFromPipeline,
   syncOwnerTeamFromPipeline,
   syncRetryPolicyFromPipeline,
   renameName,

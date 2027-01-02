@@ -166,11 +166,12 @@ _JOB_TYPE_EXECUTE = "execute_run"
 # ``run_admission.reconcile_pipeline_slots`` staleness window, default 1800)
 # must stay STRICTLY GREATER than that depth. The override flips the run to
 # ``running`` with this ALREADY-stale heartbeat, so a slot window at or below
-# the depth would make the freshly-flipped row sweep-eligible immediately: for
-# an OVER-BUDGET row (``claim_count > heartbeat_stale_retry_budget`` — the
-# sweep's node-started exclusion guards the in-budget RETRY arm only) the slot
-# sweep would terminal-fail it ``heartbeat_stale`` before ``resume_run`` ever
-# claims it, destroying the override resume. Defaults are safe (1800 > 510);
+# the depth would make the freshly-flipped row sweep-eligible immediately: a
+# node-started row is terminal-failed as ``harness.worker_lost`` by the slot
+# reconciliation stale sweep (which excludes node-started rows from requeue;
+# the dead-heartbeat reap excludes guardrail-override rows) before
+# ``resume_run`` ever claims it, destroying the override resume. Defaults are
+# safe (1800 > 510);
 # ``_immediately_claimable_heartbeat`` WARNs when a deployed config breaks the
 # invariant, and this module owns the stamp — the invariant is documented here
 # rather than as a Settings validator.
@@ -253,9 +254,10 @@ def _immediately_claimable_heartbeat() -> datetime:
     stamp_depth = stale_seconds + _CLAIM_STALE_SKEW_GUARD_SECONDS
     # FAR-1728 settings invariant (documented at
     # ``_CLAIM_STALE_SKEW_GUARD_SECONDS``): the slot sweep's window must stay
-    # strictly above the stamp depth or the freshly-flipped run is swept
-    # ``heartbeat_stale`` before ``resume_run`` claims it (over-budget
-    # ``claim_count`` arm). WARN-only and isinstance-guarded (a test-double
+    # strictly above the stamp depth or the freshly-flipped run is swept as
+    # ``harness.worker_lost`` before ``resume_run`` claims it (node-started
+    # rows are excluded from requeue and terminal-failed under the pipeline's
+    # lost_run_policy). WARN-only and isinstance-guarded (a test-double
     # Settings without the field skips the check); the shipped defaults
     # (1800 > 510) never fire it.
     slot_window = getattr(settings, "slot_reconcile_stale_seconds", None)

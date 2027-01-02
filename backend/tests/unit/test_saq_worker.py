@@ -641,6 +641,14 @@ class TestSystemWebRunner:
 
 
 class TestExecuteResumeWrappers:
+    @pytest.fixture(autouse=True)
+    def _allow_claim_past_the_deploy_drain_gate(self):
+        # FAR-3841: execute_run consults the claim-time deploy-drain gate before
+        # claiming; these tests mock the engine with MagicMock and drive the
+        # claim path itself, so isolate the gate as "no drain".
+        with patch("farna.core.deploy_drain_gate.defer_sandbox_run_by_deploy_drain", new=AsyncMock(return_value=False)):
+            yield
+
     @pytest.mark.asyncio
     async def test_execute_run_claims_and_completes(self) -> None:
         job = MagicMock()
@@ -2312,6 +2320,14 @@ class TestCancellationPropagation:
     """Cancellation must always propagate (never swallowed) so SAQ can abort a
     stuck job cleanly — assert each wrapper re-raises ``CancelledError``."""
 
+    @pytest.fixture(autouse=True)
+    def _allow_claim_past_the_deploy_drain_gate(self):
+        # FAR-3841: execute_run consults the claim-time deploy-drain gate before
+        # claiming; these tests mock the engine with MagicMock and drive the
+        # claim path itself, so isolate the gate as "no drain".
+        with patch("farna.core.deploy_drain_gate.defer_sandbox_run_by_deploy_drain", new=AsyncMock(return_value=False)):
+            yield
+
     @pytest.mark.asyncio
     async def test_execute_run_cancellation_propagates(self) -> None:
         with (
@@ -2380,6 +2396,14 @@ class TestCancellationPropagation:
 
 
 class TestExecuteRunMissingRun:
+    @pytest.fixture(autouse=True)
+    def _allow_claim_past_the_deploy_drain_gate(self):
+        # FAR-3841: execute_run consults the claim-time deploy-drain gate before
+        # claiming; these tests mock the engine with MagicMock and drive the
+        # claim path itself, so isolate the gate as "no drain".
+        with patch("farna.core.deploy_drain_gate.defer_sandbox_run_by_deploy_drain", new=AsyncMock(return_value=False)):
+            yield
+
     @pytest.mark.asyncio
     async def test_execute_run_missing_run_returns_early(self) -> None:
         """A claimed run whose ``load_and_setup`` yields no run row must be

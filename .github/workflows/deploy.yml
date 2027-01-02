@@ -3320,6 +3320,17 @@ jobs:
             echo "::warning::the live production build has no deployment drain control yet (bootstrap deploy); skipping the sandbox admission freeze - without it the active-run wait gate cannot converge, so it degrades to the legacy deploy path."
             exit 0
           fi
+          # FAR-3841: the app exposes the route but has no
+          # FARNA_CONTROL_DEPLOY_DRAIN_TOKEN env configured yet (credential
+          # ordering/bootstrap); POST /api/v1/deployment/drain answers HTTP 503
+          # with detail "deployment drain control unavailable". Same bootstrap
+          # tolerance as the missing GitHub secret / 404 above, but only for
+          # that EXACT detail - any other 503 (or 403 bad credential, network
+          # failure) still fails closed below.
+          if [ "$status" = "503" ] && jq -e '.detail == "deployment drain control unavailable"' /tmp/deploy-drain-enter.json >/dev/null 2>&1; then
+            echo "::warning::the production app has no FARNA_CONTROL_DEPLOY_DRAIN_TOKEN configured (HTTP 503 deployment drain control unavailable); skipping the sandbox admission freeze. Without the freeze deployment_drain reads false, so the active-run wait gate below cannot converge and degrades to the legacy deploy path. Provision FARNA_CONTROL_DEPLOY_DRAIN_TOKEN on the production app to enable the drain."
+            exit 0
+          fi
           if [ "$status" != "200" ]; then
             echo "::error::deployment drain control returned HTTP ${status}; refusing production deploy."
             cat /tmp/deploy-drain-enter.json 2>/dev/null || true
@@ -3666,6 +3677,15 @@ jobs:
           # was skipped, and 60 minutes of continuous sandbox activity kept the
           # count above zero). Degrade to the legacy deploy path with a loud
           # warning when the freeze is not active; still fail closed when it is.
+          #
+          # FAR-3841: while deployment_drain is active the SAQ runs worker's
+          # claim-time gate (farna.core.deploy_drain_gate) refuses to CLAIM any
+          # new sandbox-graph execution and parks the pending run with
+          # admission_deferred_at instead. So no newly queued or re-enqueued
+          # sandbox run can start during the wait: active_sandbox_runs only
+          # falls (in-flight runs finish under their own worker), the count
+          # converges to zero, and the zero window cannot be raced by a newly
+          # claimed sandbox run.
           timeout_s=$((WORKER_DRAIN_TIMEOUT_MINUTES * 60))
           deadline=$(( $(date +%s) + timeout_s ))
           while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -4264,6 +4284,26 @@ jobs:
           if [ "$status" = "404" ]; then
             echo "::warning::the live production build has no deployment drain control yet (bootstrap deploy); nothing to clear."
             exit 0
+          fi
+          # FAR-3841: HTTP 503 with the exact "deployment drain control
+          # unavailable" detail means the app has no drain token configured, so
+          # THIS run could not have engaged the freeze through this endpoint.
+          # A deployment_drain flag CAN still persist in system_config from an
+          # earlier release, so verify the public readout before treating it as
+          # nothing to clear: only an explicit deployment_drain == false lets
+          # the step pass; active or unreadable fails closed for manual clearing.
+          if [ "$status" = "503" ] && jq -e '.detail == "deployment drain control unavailable"' /tmp/deploy-drain-clear.json >/dev/null 2>&1; then
+            drain_state=$(curl -fsS --max-time 15 "https://control.farna.dev/api/v1/deployment" 2>/dev/null | jq -r '
+              if type != "object" then "ERROR"
+              elif (.deployment_drain == false) then "INACTIVE"
+              elif (.deployment_drain == true) then "ACTIVE"
+              else "ERROR" end' 2>/dev/null) || drain_state="ERROR"
+            if [ "$drain_state" = "INACTIVE" ]; then
+              echo "::warning::the production app has no FARNA_CONTROL_DEPLOY_DRAIN_TOKEN configured (HTTP 503 deployment drain control unavailable); the deployment readout reports deployment_drain=false, so no admission freeze is active and there is nothing to clear."
+              exit 0
+            fi
+            echo "::error::deployment drain clear returned HTTP 503 (deployment drain control unavailable) and the deployment readout reports deployment_drain=${drain_state}; a deployment_drain flag may persist from an earlier release - clear it manually."
+            exit 1
           fi
           if [ "$status" != "200" ]; then
             echo "::error::deployment drain clear returned HTTP ${status}; admission may still be frozen - clear it manually."

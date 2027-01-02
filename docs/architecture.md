@@ -117,7 +117,7 @@ The `PipelineExecutor` (`backend/src/farna/core/pipeline_engine/executor.py`) or
 - Retry re-executes the WHOLE run (fenced pending-reset + backoff + SAQ job re-dispatch)
 - Over-budget guard refuses retry when the attempt already consumed the graph's node-budget allowance
 - Never-retryable codes: script-mode terminal codes (side-effect safety), provider billing faults (401/402)
-- Per-class execution cap: an error-code registry entry may carry `max_attempts`, the most executions of the run's graph that class may consume (first attempt included). Six classes are marked with a 2-attempt cap (i.e. one retry): `sandbox.no_output_json` (a no-output death is usually deterministic: measured at about 136.8 minutes across 5 attempts, about 27 minutes per attempt including provisioning, before the terminal failure, while one retry keeps recovery for a genuine provider hiccup), the transient infrastructure harness classes `harness.executor_failed`, `harness.dispatch_failed`, `harness.heartbeat_stale` and `harness.worker_lost`, and `agent.stall` (the stall failure class written by both the in-execute stalled outcome and the zombie watchdog kill; it stays registry non-retryable, and the cap bounds its re-dispatch through the executor retry-policy path and the watchdog retry path). The executor retry-policy path enforces the cap for every marked class (the in-execute transient requeue enforces it for `sandbox.no_output_json`); the worker handoff re-run gate enforces the `harness.worker_lost` cap; the heartbeat-stale slot-reconciliation reset enforces the `harness.heartbeat_stale` cap; the dispatcher-reconcile re-enqueue backstop enforces the cap for the row's recorded error class; and the watchdog retry path (`watchdog_retry._attempt_count_if_retryable`) enforces it for the kill's error code — `agent.stall` carries the cap, the other watchdog kill code `node.deadline_exceeded` carries none — with legacy spellings resolved through the registry aliases (shared rule `cron_helpers._spent_class_attempt_cap`). Direct terminalisation writers (for example the `harness.dispatch_failed` resets) grant no retry, so the cap does not apply to them
+- Per-class execution cap: an error-code registry entry may carry `max_attempts`, the most executions of the run's graph that class may consume (first attempt included). Five classes are marked with a 2-attempt cap (i.e. one retry): `sandbox.no_output_json` (a no-output death is usually deterministic: measured at about 136.8 minutes across 5 attempts, about 27 minutes per attempt including provisioning, before the terminal failure, while one retry keeps recovery for a genuine provider hiccup), the transient infrastructure harness classes `harness.executor_failed`, `harness.dispatch_failed` and `harness.heartbeat_stale`, and `agent.stall` (the stall failure class written by both the in-execute stalled outcome and the zombie watchdog kill; it stays registry non-retryable, and the cap bounds its re-dispatch through the executor retry-policy path and the watchdog retry path). `harness.worker_lost` carries no class cap: it is bounded by the per-pipeline `lost_run_policy` and `lost_run_requeue_limit` (1..5). The executor retry-policy path enforces the cap for every marked class (the in-execute transient requeue enforces it for `sandbox.no_output_json`); the dispatcher-reconcile re-enqueue backstop enforces the cap for the row's recorded error class through `cron_helpers._reconcile_refusal_bound`; and the watchdog retry path (`watchdog_retry._attempt_count_if_retryable`) enforces it for the kill's error code, so `agent.stall` carries the cap while the other watchdog kill code `node.deadline_exceeded` carries none. Those two paths resolve legacy spellings through the registry aliases using the shared rule `cron_helpers._spent_class_attempt_cap`. The heartbeat-stale slot reconciliation and the worker-handoff re-run gate do not enforce a class cap: for `harness.worker_lost` rows they route the decision through the per-pipeline lost-run policy. Direct terminalisation writers (for example the `harness.dispatch_failed` resets) grant no retry, so the cap does not apply to them
 
 **Terminalization & Error Codes**
 - Canonical dotted error codes (`agent.failed`, `node.timeout`, `node.deadline_exceeded`, `check.blocked`, `harness.idempotency_gate`, `sandbox.tier_refused`)
@@ -549,11 +549,19 @@ reconciler's per-org transaction before candidate selection (and in
 dispatch a capacity-queued run past its `queue_timeout_seconds`. Several
 independent mechanisms keep those gates healthy:
 
-- **Slot reconciliation sweep:** a system cron (every 5 min) terminalizes
-  `running` runs whose heartbeat is stale past `SLOT_RECONCILE_STALE_SECONDS`
-  (default 30 min) with the `worker_lost` error code, force-releasing the
-  pipeline slots a crashed worker leaked. Journeys and daily facts advance for
-  each released run.
+- **Slot reconciliation sweep:** a system cron (every 5 min) handles `running`
+  runs whose heartbeat is stale past `SLOT_RECONCILE_STALE_SECONDS` (default
+  30 min) as lost runs, force-releasing the pipeline slots a crashed worker
+  leaked. Each pipeline's explicit `lost_run_policy` decides the outcome (FAR-1626):
+  `fail` (the default) terminal-fails the run with the truthful
+  `harness.worker_lost` code and a detail naming the lost worker; `requeue`
+  resets it to `pending` for re-dispatch while `claim_count` is within
+  `lost_run_requeue_limit` (1..5, default 1) and terminal-fails it at the
+  bound. A node-started run is never reset (FAR-1649), and the shorter
+  dead-heartbeat reap terminal-fails it as `harness.worker_lost` regardless of
+  policy. Journeys and daily facts advance for each terminalised run, and
+  `run.worker_lost` / `run.requeued` audit events feed the run's lost-run
+  history.
 - **Worker-shutdown handoff (FAR-1627):** the production deploy path waits for
   active sandbox-backed runs to reach zero before starting the Fly worker
   replacement. This prevents the normal deploy from SIGTERMing a run that has
@@ -563,10 +571,13 @@ independent mechanisms keep those gates healthy:
   heartbeat TTL above detects the loss (and
   misattributes it to the dispatch path), the worker's SAQ `shutdown` hook
   processes every run it still owns the moment shutdown begins, and each run
-  takes one of two paths. If a re-run is safe – a pre-node run (zero nodes
-  executed, so nothing can double-execute) within its retry budget, or a
-  node-started run whose graph is idempotent and whose `retry_policy` permits
-  the re-run – the claim is freed (row reset to `pending`,
+  takes one of two paths. First, the pipeline's `lost_run_policy` must be
+  `requeue` with `claim_count` within `lost_run_requeue_limit` (1..5; the
+  default `fail` terminal-fails in place with `harness.worker_lost`). If a
+  re-run is safe – a pre-node run (zero nodes executed, so nothing can
+  double-execute) within its retry budget, or a node-started run whose graph
+  is idempotent and whose `retry_policy` permits the re-run – the claim is
+  freed (row reset to `pending`,
   `dispatched_at`/`dispatcher`/`heartbeat_at` cleared) and stamped with the
   truthful `harness.worker_lost` code plus a detail naming the shutdown;
   `dispatcher_reconcile` re-dispatches it on its next 60s tick, so an
@@ -583,6 +594,23 @@ independent mechanisms keep those gates healthy:
   untouched rather than re-dispatched against it. The heartbeat TTL remains
   the backstop for a hard crash (SIGKILL / OOM), where no shutdown hook runs,
   and for any run the observation gate skips.
+- **Deploy drain claim-time gate (FAR-3841):** the admission drain freezes NEW
+  run creation, but a sandbox-graph run already queued (or re-enqueued by
+  `dispatcher_reconcile`) could still be claimed by the SAQ runs worker and
+  start a sandbox execution while the drain was active. `execute_run` now
+  calls `farna.core.deploy_drain_gate.defer_sandbox_run_by_deploy_drain` BEFORE
+  claiming: while `system_config.deployment_drain` is active, a `pending`,
+  non-cancelled run whose frozen snapshot graph contains a `sandbox_agent`
+  node is parked (`admission_deferred_at` stamped, `dispatched_at` /
+  `dispatcher` / `heartbeat_at` cleared, status left `pending`) and the job
+  returns `deferred_deploy_drain` without claiming. Already-running sandbox
+  runs finish under their own worker and the FAR-1627 handback decision is
+  unchanged, so the deploy workflow's active-run wait only sees the count fall
+  and converges. The parked row is excluded from the stale `never_dispatched`
+  sweep and is not capacity-marked; once the drain releases, `dispatch_run`
+  clears the marker and enqueues it (`dispatcher_reconcile` + the FAR-3149
+  release nudge). An inactive or absent drain costs one flag read with no run
+  query; a DB read error propagates (fail hard).
 - **Over-budget retry guard (FAR-2025):** a run-level retry re-executes the
   WHOLE run, so it is refused when the attempt that just ended had already
   consumed the graph's node-budget allowance – the sum of its resolved

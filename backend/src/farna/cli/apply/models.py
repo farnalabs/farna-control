@@ -879,6 +879,21 @@ class PipelineEntity(BaseModel):
             "expiry the run ends as a supersession (queue.expired), not a failure."
         ),
     )
+    lost_run_policy: str = Field(
+        default="fail",
+        description=(
+            "What happens when a run's worker is lost (worker shutdown, dead/stale "
+            "heartbeat, claimed-but-nodeless zombie). 'fail' (default) terminal-fails "
+            "with the truthful worker-loss code; 'requeue' re-dispatches up to "
+            "lost_run_requeue_limit times and then fails. Managed "
+            "unconditionally with the pipeline default 'fail'; requeue re-executes "
+            "the run, so it is only safe for idempotent pipelines."
+        ),
+    )
+    lost_run_requeue_limit: int = Field(
+        default=1,
+        description=("Hard-bounded requeue allowance (1..5, default 1) for a lost run, only meaningful when lost_run_policy is 'requeue'. Managed unconditionally with the pipeline default 1."),
+    )
     circuit_breaker_threshold: float | None = Field(
         default=None,
         gt=0,
@@ -921,6 +936,20 @@ class PipelineEntity(BaseModel):
         ge=1,
         description=("Wall-clock cap on a single run in seconds (>= 1; platform default 3600). The REST API rejects a null here (the cap cannot be lifted to 'no cap'), so the field is managed only when declared: omit the key to leave the live value untouched."),
     )
+
+    @field_validator("lost_run_policy")
+    @classmethod
+    def _validate_lost_run_policy(cls, value: str) -> str:
+        from farna.lost_run_policy import normalize_lost_run_policy
+
+        return normalize_lost_run_policy(value)
+
+    @field_validator("lost_run_requeue_limit", mode="before")
+    @classmethod
+    def _validate_lost_run_requeue_limit(cls, value: Any) -> int:
+        from farna.lost_run_policy import normalize_lost_run_requeue_limit
+
+        return normalize_lost_run_requeue_limit(value)
 
     @field_validator("circuit_breaker_threshold")
     @classmethod
@@ -1114,6 +1143,8 @@ class PipelineEntity(BaseModel):
             "stdout_retention_config": self.stdout_retention_config,
             "hitl_review_window_seconds": self.hitl_review_window_seconds,
             "queue_timeout_seconds": self.queue_timeout_seconds,
+            "lost_run_policy": self.lost_run_policy,
+            "lost_run_requeue_limit": self.lost_run_requeue_limit,
             "business_owner_id": business_owner_id,
             "reliability_owner_id": reliability_owner_id,
         }

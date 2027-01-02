@@ -328,6 +328,9 @@ def _canonicalise_init_field_names(settings_cls: type[BaseSettings], values: dic
     return resolved
 
 
+_SELF_REPORTED_COST_FLOOR_USD = Decimal("0.000001")
+
+
 class Settings(BaseSettings):
     # pydantic-settings v2: field names are uppercased to derive env var names,
     # so `secret_key` → SECRET_KEY automatically. No `env=` kwarg needed.
@@ -750,21 +753,14 @@ class Settings(BaseSettings):
     # FAR-604 slot reconciliation sweep: a ``running`` run whose heartbeat is
     # stale past this window holds a leaked pipeline slot (a crashed worker
     # never wrote a terminal status). The sweep force-releases such slots by
-    # terminalising the run with ``worker_lost``. Default 30 min — far above
-    # the 30s DB heartbeat cadence, so a live executor is never swept.
+    # terminalising the run with ``harness.worker_lost`` (or resetting it for
+    # re-dispatch under the pipeline's FAR-1626 ``lost_run_policy``). Default
+    # 30 min — far above the 30s DB heartbeat cadence, so a live executor is
+    # never swept.
     slot_reconcile_stale_seconds: int = Field(default=1800, alias="SLOT_RECONCILE_STALE_SECONDS", ge=60, le=86400)
-    # FAR-779 + FAR-812: heartbeat-stale auto-retry budget for the slot
-    # reconciliation sweep (run_admission.reconcile_pipeline_slots). A
-    # ``running`` run swept as heartbeat-stale is RESET to ``pending`` for
-    # re-dispatch (never terminal-failed) while its ``runs.claim_count`` is
-    # within this budget — each SAQ dequeue+claim increments claim_count, so
-    # a run claimed N times that still goes heartbeat-stale is genuinely
-    # stuck and terminal-fails only once claim_count EXCEEDS the budget. A
-    # zero-node run is always safe to re-dispatch (nothing can double-execute);
-    # a transient dispatch wobble must not lose a task that never started.
-    # Raised 1 -> 3 by FAR-812 so a single stale heartbeat mid-dispatch is
-    # absorbed instead of terminal-failing a task.
-    heartbeat_stale_retry_budget: int = Field(default=3, alias="HEARTBEAT_STALE_RETRY_BUDGET", ge=1, le=10)
+    # FAR-1626: HEARTBEAT_STALE_RETRY_BUDGET is retired. Lost-run requeue is
+    # the per-pipeline ``lost_run_policy`` / ``lost_run_requeue_limit``
+    # (default ``fail`` — no implicit retries).
     # FAR-590 D4 Bundled Runner orphan reconciler: LOG-ONLY soak by default —
     # orphans are logged loudly (`runner.reconciler.orphan_detected`) until
     # the operator flips this flag; the destroy path re-checks run status
@@ -975,23 +971,9 @@ class Settings(BaseSettings):
     # re-dispatching, so the early-detect path fires at most once per full
     # window. Must be < saq_claimed_nodeless_minutes.
     saq_nodeless_early_detect_minutes: int = Field(default=15, alias="SAQ_NODELESS_EARLY_DETECT_MINUTES", ge=5, le=120)
-    # Budget of successful-claim cycles for claimed-but-nodeless SAQ zombies
-    # whose retry_policy does not cover "stall" (dispatcher_reconcile nodeless
-    # repair, FAR-509). FAR-649: an absent-`on` policy (key missing or null)
-    # with a VALID budget > 0 is stall-covered (the all-events default) and
-    # honors the POLICY budget instead — only absent-`on` rows with a
-    # malformed or 0 budget still land here (fail-closed = no stall coverage).
-    # A nodeless zombie executed ZERO nodes, so a re-dispatch
-    # cannot double-execute anything. This bounds the CLAIM CYCLES a zombie
-    # gets (terminal-fail once claim_count exceeds it) — it does NOT bound the
-    # enqueue rate: the rate is throttled separately to at most one re-dispatch
-    # per SAQ_CLAIMED_NODELESS_MINUTES window per run (dispatched_at is
-    # refreshed by every dispatch). A zombie that can never be re-claimed is
-    # ultimately bounded by the mid-graph-wedge age backstop.
-    # Default raised 2 -> 4 by FAR-812 (mirrors the slot-reconcile heartbeat
-    # budget raise): a claimed-but-nodeless run is re-dispatched for a few
-    # claim cycles while transient dispatch wobble resolves, not lost.
-    saq_nodeless_redispatch_budget: int = Field(default=4, alias="SAQ_NODELESS_REDISPATCH_BUDGET", ge=1, le=10)
+    # FAR-1626: SAQ_NODELESS_REDISPATCH_BUDGET is retired. A claimed-but-nodeless
+    # run is re-dispatched only under the pipeline's explicit ``lost_run_policy``
+    # / ``lost_run_requeue_limit`` (default ``fail`` — no implicit retries).
     # FAR-746 (2026-09-09 prod outage): the dispatcher_reconcile sweep manages
     # its OWN time budget INSIDE the SAQ job. The SAQ cron registration caps
     # the job at 120s (saq_worker._system_cron_jobs); a sweep that overruns
@@ -1138,9 +1120,9 @@ class Settings(BaseSettings):
     # estimate). ge-bounded so a sub-floor knob cannot silently disable the
     # floor.
     max_reportable_usd_min: Decimal = Field(
-        default=_SELF_REPORTED_COST_FLOOR,
+        default=_SELF_REPORTED_COST_FLOOR_USD,
         alias="FARNA_CONTROL_MAX_REPORTABLE_USD_MIN",
-        ge=_SELF_REPORTED_COST_FLOOR,
+        ge=_SELF_REPORTED_COST_FLOOR_USD,
     )
     # The per-node clamp: an absurd single-node report is clamped here. The
     # WRITE-PATH effective value is min(knob, Decimal("99999999.999999")) —
@@ -1150,7 +1132,7 @@ class Settings(BaseSettings):
     max_self_reported_usd: Decimal = Field(
         default=Decimal("10000.0"),
         alias="FARNA_CONTROL_MAX_SELF_REPORTED_USD",
-        ge=_SELF_REPORTED_COST_FLOOR,
+        ge=_SELF_REPORTED_COST_FLOOR_USD,
     )
     # The band ceiling — the TOP OF THE SANITY BAND, the trust boundary for
     # self-reported model cost at the backend extraction boundary. Any
@@ -1159,7 +1141,7 @@ class Settings(BaseSettings):
     max_reportable_band_usd: Decimal = Field(
         default=Decimal("50.0"),
         alias="FARNA_CONTROL_MAX_REPORTABLE_BAND_USD",
-        ge=_SELF_REPORTED_COST_FLOOR,
+        ge=_SELF_REPORTED_COST_FLOOR_USD,
     )
     # Dynamic rate_usd bound for cost_components writes: a rate above this is
     # rejected 422. The WRITE-PATH effective value is
