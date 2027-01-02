@@ -1,7 +1,8 @@
 name: "CI: Fast Validation"
 on:
   pull_request:
-    branches: [main]
+    # No base-branch filter (FAR-3843): a stacked PR whose base is a feature
+    # branch must run the same PR gates as a main-based PR.
   workflow_dispatch:
   # NOTE (2026-11-27): there is deliberately NO `push:` trigger. main can only
   # change through the batch merge pipeline, which validates the exact composed
