@@ -57,6 +57,19 @@ def _ack_for_timestamp(timestamp: datetime) -> gate.Ack:
     return gate.parse_ack(_ack(backed_up_at=_iso_utc(timestamp)))
 
 
+def _assert_freshness_accepted(ack: gate.Ack, *, now: datetime) -> None:
+    """Assert ``check_freshness`` accepts the acknowledgement at ``now``.
+
+    ``check_freshness`` returns nothing, so acceptance is proved by the call not
+    raising. A rejection is reported with the reference clock it was judged at,
+    so a regression names the boundary that moved.
+    """
+    try:
+        gate.check_freshness(ack, now=now)
+    except gate.GateError as exc:
+        pytest.fail(f"expected the backup to be accepted at {_iso_utc(now)}, but the gate rejected it: {exc}")
+
+
 def _write_sqlite(tmp_path: Path, revisions: set[str], *, create_table: bool = True) -> str:
     database = tmp_path / "gate.sqlite3"
     connection = sqlite3.connect(database)
@@ -223,12 +236,12 @@ def test_check_freshness_renders_a_sub_second_stale_age_unambiguously() -> None:
 
 def test_check_freshness_accepts_a_fresh_backup() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    assert gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=1)) is None
+    _assert_freshness_accepted(ack, now=_ANCHOR + timedelta(hours=1))
 
 
 def test_check_freshness_accepts_a_backup_exactly_at_the_24_hour_boundary() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    assert gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=24)) is None
+    _assert_freshness_accepted(ack, now=_ANCHOR + timedelta(hours=24))
 
 
 def test_check_freshness_rejects_a_backup_just_past_the_24_hour_boundary() -> None:
@@ -252,12 +265,12 @@ def test_check_freshness_rejects_a_stale_backup_naming_timestamp_age_and_window(
 
 def test_check_freshness_accepts_a_future_timestamp_within_the_clock_skew_tolerance() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    assert gate.check_freshness(ack, now=_ANCHOR - timedelta(minutes=4)) is None
+    _assert_freshness_accepted(ack, now=_ANCHOR - timedelta(minutes=4))
 
 
 def test_check_freshness_accepts_a_future_timestamp_exactly_at_the_clock_skew_limit() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    assert gate.check_freshness(ack, now=_ANCHOR - timedelta(minutes=5)) is None
+    _assert_freshness_accepted(ack, now=_ANCHOR - timedelta(minutes=5))
 
 
 def test_check_freshness_rejects_a_future_timestamp_beyond_the_clock_skew_tolerance() -> None:
