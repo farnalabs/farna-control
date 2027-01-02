@@ -1,7 +1,9 @@
 """Test-only respx proxy for code-source connector tests.
 
-Re-exporting the module from a shared test helper keeps the direct respx import
-in one non-test module rather than spreading it across individual test files.
+Re-exporting respx from this shared non-test helper matches the existing CLI
+test helper convention (tests/unit/cli/_http_mock.py). The strict transport
+instrumentation patches respx classes globally, so tests using this proxy are
+still covered whenever the policy runs.
 """
 
 from __future__ import annotations
