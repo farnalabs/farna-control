@@ -191,7 +191,7 @@ from farna.db.capacity import StorageExhaustedError
 from farna.db.health_checks import db_is_at_migration_head, resolve_migration_script_location
 from farna.db.seed import rehash_existing_user, seed_modulo_user, seed_modulo_users
 from farna.db.session import engine as db_engine
-from farna.launcher.env_contract import FRONTEND_DIST_ENV, SERVE_SPA_ENV, read_env
+from farna.launcher.env_contract import FRONTEND_DIST_ENV, SERVE_SPA_ENV, SYSTEM_DATABASE_URL_ENV, read_env
 from farna.otel_bridge import setup_otel, shutdown_otel
 from farna.settings import Settings, get_settings, resolve_instance_identity, validate_scim_boot_config
 
@@ -339,14 +339,40 @@ async def _migration_advisory_lock(settings: Settings) -> AsyncIterator[bool]:
                 )
 
 
+_ROLE_BOOTSTRAP_ENV_KEYS = (
+    "DATABASE_ADMIN_URL",
+    "FARNA_CONTROL_BREAK_GLASS_DATABASE_URL",
+    SYSTEM_DATABASE_URL_ENV,
+)
+
+
+def _env_file_role_urls() -> dict[str, str]:
+    from farna.db.migrations.env import load_env_file
+
+    env_values: dict[str, str] = {}
+    load_env_file(environ=env_values)
+    return {key: env_values[key].strip() for key in _ROLE_BOOTSTRAP_ENV_KEYS if env_values.get(key, "").strip()}
+
+
+def _database_admin_url(settings: Settings) -> str:
+    admin_url = os.environ.get("DATABASE_ADMIN_URL", "").strip()
+    if admin_url:
+        return admin_url
+    return _env_file_role_urls().get("DATABASE_ADMIN_URL", "") or settings.database_url
+
+
 async def _run_bootstrap(settings: Settings) -> None:
     """Run bootstrap_role (roles + allow-list + break-glass grants) idempotently.
 
     The entrypoint already runs bootstrap before alembic; the lifespan path runs
     it BEFORE and AFTER alembic so the boundary survives every boot and is
     re-applied after the migration's grants land (ADR-047/018 amendment). The
-    admin URL falls back to the app URL when DATABASE_ADMIN_URL is unset (like
-    env.py).
+    role URLs are read from the process environment or the env file (like
+    env.py); a present-but-empty value counts as unset, and the admin URL falls
+    back to the app URL when unset. Env-file values are exported for the
+    duration of the bootstrap call and restored afterwards: the bootstrap reads
+    them synchronously before its first await, and the lifespan boot phases run
+    sequentially, so no concurrent reader observes the temporary values.
 
     The bootstrap emits explicit role attributes (LOGIN/NOLOGIN,
     BYPASSRLS/NOBYPASSRLS) so every boot drives the roles toward the asserted
@@ -359,19 +385,31 @@ async def _run_bootstrap(settings: Settings) -> None:
     """
     from farna.db.bootstrap_role import bootstrap_roles
 
-    admin_url = os.environ.get("DATABASE_ADMIN_URL") or settings.database_url
-    with boot_timing.timing_phase("role_bootstrap"):
-        try:
-            await bootstrap_roles(admin_url, settings.database_url)
-        except Exception as exc:
-            if "Break-glass role posture assertion FAILED" in str(exc):
-                # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
-                # provisioned on all envs (staging + prod both have superuser app
-                # roles from the legacy setup; the fatal assertion blocks every
-                # deploy). The DDL migrations still enforce the boundary.
-                logger.warning("startup.break_glass_role_posture_failed %s", exc)
+    env_urls = _env_file_role_urls()
+    admin_url = os.environ.get("DATABASE_ADMIN_URL", "").strip() or env_urls.get("DATABASE_ADMIN_URL", "") or settings.database_url
+    previous_env = {key: os.environ.get(key) for key in env_urls}
+    try:
+        for key, value in env_urls.items():
+            if not os.environ.get(key, "").strip():
+                os.environ[key] = value
+        with boot_timing.timing_phase("role_bootstrap"):
+            try:
+                await bootstrap_roles(admin_url, settings.database_url)
+            except Exception as exc:
+                if "Break-glass role posture assertion FAILED" in str(exc):
+                    # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
+                    # provisioned on all envs (staging + prod both have superuser app
+                    # roles from the legacy setup; the fatal assertion blocks every
+                    # deploy). The DDL migrations still enforce the boundary.
+                    logger.warning("startup.break_glass_role_posture_failed %s", exc)
+                else:
+                    logger.warning("startup.role_bootstrap_failed", exc_info=True)
+    finally:
+        for key, old_value in previous_env.items():
+            if old_value is None:
+                os.environ.pop(key, None)
             else:
-                logger.warning("startup.role_bootstrap_failed", exc_info=True)
+                os.environ[key] = old_value
 
 
 async def _run_break_glass_watchdog(settings: Settings) -> None:  # NOSONAR S7503 - async lifespan seam
@@ -432,8 +470,8 @@ async def _alignment_report(settings: Settings) -> "AlignmentReport | None":
     """
     from farna.db.alignment import evaluate_alignment
 
-    database_url = os.environ.get("DATABASE_ADMIN_URL") or settings.database_url
     try:
+        database_url = _database_admin_url(settings)
         return await asyncio.to_thread(evaluate_alignment, database_url)
     except Exception:
         logger.warning("startup.alignment_check_failed -- proceeding with the migration", exc_info=True)

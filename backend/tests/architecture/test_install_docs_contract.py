@@ -45,6 +45,12 @@ def test_quickstart_documents_the_readiness_ok_check() -> None:
     assert "dispatcher_reconcile" in text
 
 
+def test_quickstart_env_uses_the_app_role_and_admin_database_url() -> None:
+    text = _read(_QUICKSTART_DOC)
+    assert "DATABASE_URL=postgresql+asyncpg://farna_control_app:" in text
+    assert "DATABASE_ADMIN_URL=postgresql+asyncpg://farna_control:" in text
+
+
 # ---------------------------------------------------------------------------
 # F4 - the production path must create a login and verify it
 # ---------------------------------------------------------------------------

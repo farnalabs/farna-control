@@ -49,10 +49,19 @@ uv sync
 Set environment variables in `.env`:
 
 ```env
-DATABASE_URL=postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control
+DATABASE_URL=postgresql+asyncpg://farna_control_app:farna_control@localhost:5434/farna_control
+DATABASE_ADMIN_URL=postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control
+FARNA_CONTROL_SYSTEM_DATABASE_URL=postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control
 SECRET_KEY=<random-64-char-string>
 FERNET_KEY=<random-44-char-base64>
 ```
+
+The API connects as the least-privilege `farna_control_app` role and the
+system worker's cross-org crons connect as `farna_control_system`; the API boot
+creates both roles with the passwords in those URLs. Migrations and the role
+bootstrap connect as the `farna_control` owner role through `DATABASE_ADMIN_URL`,
+which must already exist (see [quickstart.md](./quickstart.md) for the local
+compose database that creates it).
 
 Generate the Fernet key with:
 
