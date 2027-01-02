@@ -1098,6 +1098,7 @@ def _workspace_spec_for_dispatch(
         host_workspace_path=host_bind_path,
         host_workspace_read_only=bool(getattr(workspace_folder, "read_only", False)) if workspace_folder is not None else False,
         host_workspace_daemon_mapped=host_bind_mapped,
+        enforcement_sidecar=_provider_type == "runner_docker",
     )
 
 

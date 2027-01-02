@@ -370,6 +370,7 @@ class WorkspaceSpec:
     # rather than stored on the shared provider instance, so concurrent local
     # dispatches cannot cross-wire folders.
     pending_workspace_selection: Any | None = field(default=None, repr=False)
+    enforcement_sidecar: bool = False
 
 
 @dataclass(frozen=True)

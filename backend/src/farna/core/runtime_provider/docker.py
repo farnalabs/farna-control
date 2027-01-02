@@ -36,6 +36,12 @@ from farna.core.runtime_provider import (
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
+from farna.core.runtime_provider.enforcement_sidecar import (
+    EnforcementSidecarError,
+    assert_digest_pinned_runner_image,
+    build_enforcement_sidecar_config,
+    sidecar_container_name,
+)
 from farna.core.runtime_provider.workspace_layout import (
     CONTROL_HOME,
     TMPFS_TMP_PATH,
@@ -244,6 +250,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         self._client: aiodocker.Docker | None = None
         self._client_lock = asyncio.Lock()
         self._workspaces: dict[str, str] = {}
+        self._sidecars: dict[str, str] = {}
         self._host_workspaces: set[str] = set()
         self._workspace_input_roots: dict[str, dict[str, str]] = {}
 
@@ -548,6 +555,8 @@ class DockerRuntimeProvider(RuntimeProvider):
             await assert_mediator_available(mediated)
         client = await self._get_client()
         image = spec.image_ref.strip() if spec.image_ref else self._default_image
+        if spec.enforcement_sidecar:
+            assert_digest_pinned_runner_image(image)
         ref = uuid.uuid4().hex[:_UUID_TRUNC_LEN]
         memory_mb = self._resolve_memory_mb(spec.resource_limits.get("memory_mb", _DEFAULT_HARDENING_MEMORY_MB))
         container_name = f"{WORKSPACE_DIR_PREFIX}{ref}"
@@ -583,6 +592,29 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         container = await self._launch_workspace_container(client, config, container_name, ref, mediated)
         self._workspaces[ref] = container.id
+        if spec.enforcement_sidecar:
+            try:
+                sidecar_id = await self._create_enforcement_sidecar(
+                    client,
+                    image=image,
+                    job_container_id=container.id,
+                    labels=workspace_labels,
+                    memory_mb=memory_mb,
+                    container_name=container_name,
+                )
+            except asyncio.CancelledError:
+                try:
+                    await self._remove_container(client, container, container.id)
+                except Exception:
+                    _log.warning("Failed to remove job container %s after sidecar cancellation", container.id, exc_info=True)
+                self._workspaces.pop(ref, None)
+                self._sidecars.pop(ref, None)
+                raise
+            except EnforcementSidecarError:
+                await self._remove_container(client, container, container.id)
+                self._workspaces.pop(ref, None)
+                raise
+            self._sidecars[ref] = sidecar_id
         if spec.host_workspace_path:
             self._host_workspaces.add(ref)
         if mediated is not None:
@@ -616,6 +648,57 @@ class DockerRuntimeProvider(RuntimeProvider):
         message = str(getattr(exc, "message", "") or exc).lower()
         name = re.escape(network.lower())
         return bool(re.search(rf"\bnetwork\b[^\n]*{name}[^\n]*(?:not found|does not exist|no such)", message))
+
+    async def _create_enforcement_sidecar(
+        self,
+        client: aiodocker.Docker,
+        *,
+        image: str,
+        job_container_id: str,
+        labels: dict[str, str],
+        memory_mb: int,
+        container_name: str,
+    ) -> str:
+        sidecar_config = build_enforcement_sidecar_config(
+            image_ref=image,
+            job_container_id=job_container_id,
+            labels=labels,
+            memory_mb=memory_mb,
+            nano_cpus=int(_DEFAULT_HARDENING_CPU * 1_000_000_000),
+            user=_RUNNER_USER,
+            cap_drop=_CAP_DROP,
+            security_opt=_SECURITY_OPT,
+            tmpfs={
+                _TMPFS_WORKDIR: _TMPFS_WORKDIR_PRIVATE_SIZE,
+                TMPFS_TMP_PATH: _TMPFS_TMP_SIZE,
+            },
+        )
+        sidecar_name = sidecar_container_name(container_name)
+        sidecar: Any = None
+        try:
+            sidecar = await asyncio.wait_for(
+                client.containers.create(config=sidecar_config, name=sidecar_name),
+                timeout=self._create_timeout,
+            )
+            await asyncio.wait_for(sidecar.start(), timeout=self._start_timeout)
+        except asyncio.CancelledError:
+            await self._cleanup_failed_sidecar(sidecar)
+            raise
+        except Exception as exc:
+            await self._cleanup_failed_sidecar(sidecar)
+            raise EnforcementSidecarError(f"Failed to start enforcement sidecar for workspace container {job_container_id}: {exc}") from exc
+        return str(sidecar.id)
+
+    async def _cleanup_failed_sidecar(self, sidecar: Any) -> None:
+        if sidecar is None:
+            return
+        try:
+            await sidecar.delete(force=True)
+        except Exception:
+            _log.warning("Failed to remove partially-created enforcement sidecar", exc_info=True)
+
+    def enforcement_sidecar_id(self, provider_ref: str) -> str | None:
+        return self._sidecars.get(provider_ref)
 
     @staticmethod
     def _deployment_identity() -> str:
@@ -940,34 +1023,37 @@ class DockerRuntimeProvider(RuntimeProvider):
         """
         self._host_workspaces.discard(provider_ref)
         self._workspace_input_roots.pop(provider_ref, None)
+        sidecar_id = self.enforcement_sidecar_id(provider_ref)
+        if sidecar_id is not None:
+            self._sidecars.pop(provider_ref, None)
+            await self._destroy_tracked_container(sidecar_id, label="enforcement sidecar")
         container_id = self._workspaces.pop(provider_ref, None)
         if container_id is None:
             return
+        await self._destroy_tracked_container(container_id, label="container")
+
+    async def _destroy_tracked_container(self, container_id: str, *, label: str) -> None:
         try:
             client = await self._get_client()
             container = await client.containers.get(container_id)
+        except asyncio.CancelledError:
+            raise
         except aiodocker.exceptions.DockerError as exc:
             status = getattr(exc, "status", None)
             if status == 404:
-                _log.warning("Container %s already removed", container_id)
+                _log.warning("%s %s already removed", label.capitalize(), container_id)
             else:
-                _log.warning("Failed to resolve container %s (status %s)", container_id, status)
+                _log.warning("Failed to resolve %s %s (status %s)", label, container_id, status)
             return
-        except asyncio.CancelledError:
-            raise
         except Exception:
-            _log.exception("Failed to destroy container %s", container_id)
+            _log.exception("Failed to destroy %s %s", label, container_id)
             return
-
         try:
             await container.stop()
         except asyncio.CancelledError:
             raise
         except Exception:
-            # Stopping is best-effort (already stopped, or gone between get()
-            # and stop()); the forced delete below is what removes it.
-            _log.warning("Failed to stop container %s; deleting it anyway", container_id, exc_info=True)
-
+            _log.warning("Failed to stop %s %s; deleting it anyway", label, container_id, exc_info=True)
         await self._remove_container(client, container, container_id)
 
     async def _remove_container(self, client: aiodocker.Docker, container: Any, container_id: str) -> None:
