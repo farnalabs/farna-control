@@ -173,9 +173,11 @@ database.
 
 ## The deploy drain (all shapes)
 
-The drain is an instance-wide admission freeze for **sandbox work**. Enter it
-before a rollout if you want new sandbox runs held back, and leave it after the
-new release is verified.
+The drain is an instance-wide freeze for **sandbox work**: it holds new sandbox
+run admission AND stops the SAQ runs worker claiming a new sandbox-graph
+execution (FAR-3841). Enter it before a rollout if you want new sandbox work
+held back, and leave it after the new release is verified. Runs already
+executing are not cancelled; they finish under their own worker.
 
 ```bash
 BASE=https://your-deployment.example.com
@@ -196,14 +198,37 @@ curl -X POST "$BASE/api/v1/deployment/drain?active=false" \
 
 ### Admission, handoff, or both, per run class (FAR-3135)
 
-A drain does one of two things to a NEW run, decided by the run's ORIGIN, and
-nothing to a run already executing (the worker handoff owns that — see below).
+A drain does one of two things to a NEW run, decided by the run's ORIGIN. It
+also stops the SAQ runs worker CLAIMING a new sandbox-graph execution while the
+drain is active (see "Claim-time drain gate" below), and it does nothing to a
+run already executing (the worker handoff owns that — see below).
 
 | Run class | Origins | Admission decision | A refused creation becomes |
 |---|---|---|---|
 | Interactive | `manual`, `rerun`, `correction` | Gated when the frozen snapshot graph dispatches a sandbox agent | A typed `409` (`deployment_drain`) the caller retries. Not persisted: the caller is present, and a run that starts minutes later by surprise is worse than a clear "deploy in progress". |
 | Fire (one-shot, nobody present) | `cron`, `polling`, `ongoing`, `webhook`, `agent_signal`, `slack_app_mention` | Gated when the frozen snapshot graph dispatches a sandbox agent | **Persisted as a deferred `pending` run** (`runs.admission_deferred_at`) and dispatched after the drain releases. Nothing is lost. |
 | Any origin, non-sandbox graph | all | Not gated | n/a — admitted during the drain |
+
+### Claim-time drain gate (FAR-3841)
+
+Admission control alone left a hole: a sandbox-graph run that was already
+admitted — queued with a SAQ job, or re-enqueued by `dispatcher_reconcile` —
+could still be claimed by the SAQ runs worker and START a sandbox execution
+during the drain, racing the deploy workflow's active-run wait. While
+`deployment_drain` is active the worker's `execute_run` therefore checks the
+gate (`farna.core.deploy_drain_gate`) BEFORE claiming: a `pending`,
+non-cancelled run whose frozen snapshot graph contains a `sandbox_agent` node
+is parked `pending` with `admission_deferred_at` set (dispatch fields cleared)
+and is not claimed. A non-sandbox graph, a non-pending run, a
+cancellation-requested run and a missing run proceed to the ordinary claim
+path. Runs already executing are untouched — this is not a cancel-on-drain —
+and the FAR-1627 shutdown handback is unchanged.
+
+A parked row is queued behind the drain exactly like a deferred fire: it is
+excluded from the `never_dispatched` sweep and is not capacity-marked;
+`dispatch_run` holds it while the drain is active and clears the marker +
+enqueues once released. Leaving the drain therefore releases both deferred
+fires and parked runs (the release nudges `dispatcher_reconcile`).
 
 Why fire origins are deferred rather than refused: a cron epoch's
 `next_fire_at` is advanced before the fire job runs, so a skipped fire is a
@@ -241,7 +266,7 @@ Distinguish the three states an operator can see on a held run:
 | Observation | Meaning |
 |---|---|
 | `deployment_drain: true` and `deferred_admission_runs > 0` | The drain is holding new fires. Release it when the rollout is verified. |
-| a run is `pending` with `admission_deferred_at` set | A fire the drain deferred; it will run after release. |
+| a run is `pending` with `admission_deferred_at` set | A fire the drain deferred, or a sandbox run the claim-time gate parked; it will run after release. |
 | a run is `pending`/`failed` with `org_capacity_limited` / `pipeline_capacity` | Capacity backpressure, not the deploy drain. |
 
 ### In-flight runs and the stop window
@@ -296,13 +321,22 @@ second worker does not double the local-agent concurrency total.
   run, and an unreadable flag at dispatch never releases a deferred run.
 - It is instance-wide, not per organisation or per team.
 - It does not stop, cancel or quiesce work that is already running. There is no
-  cancel-on-drain. Wait for `active_sandbox_runs` to fall to the level you
-  accept, and know that non-sandbox runs continue throughout.
+  cancel-on-drain. An active drain stops the runs worker claiming NEW
+  sandbox-graph executions (FAR-3841), so the active sandbox population only
+  falls while the drain is active; in-flight runs keep running until they
+  finish. Wait for `active_sandbox_runs` to fall to the level you accept, and
+  know that non-sandbox runs continue throughout.
 
 Only Farna Control's own deploy pipeline composes the enter, wait and leave
 sequence automatically. On Helm, Compose, native and Fly it is optional and
 manual. If `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` is unset, the endpoint answers
-`503` and the drain is unavailable.
+`503` with `detail: "deployment drain control unavailable"` and the drain is
+unavailable. The production deploy workflow tolerates that exact 503 as a
+bootstrap condition: the enter step warns and skips the freeze (the wait gate
+degrades because `deployment_drain` reads false), and the clear step first
+reads the public `GET /api/v1/deployment` readout and only treats the 503 as
+nothing-to-clear when it reports `deployment_drain=false` — an active or
+unreadable readout fails closed for manual clearing.
 
 ## Migrations: who runs them and the expand-only rule
 
@@ -604,7 +638,8 @@ own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
    `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` configured and you want new sandbox work
    held back, enter it and watch `active_sandbox_runs` (see
    [The deploy drain](#the-deploy-drain-all-shapes)). Remember that it does not
-   stop running work.
+   stop running work (though it does stop the runs worker claiming new sandbox
+   executions).
 
 5. **Upgrade the release.**
 

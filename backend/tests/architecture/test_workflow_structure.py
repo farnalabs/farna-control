@@ -2005,6 +2005,87 @@ def test_production_active_run_wait_requires_an_active_admission_freeze() -> Non
     assert not violations, "the active-run wait can deadlock the production deploy again:\n" + "\n".join(violations)
 
 
+def test_production_drain_tolerates_unconfigured_app_token_503() -> None:
+    """FAR-3841: the app-side drain credential gap must not deadlock a deploy.
+
+    The GitHub secret can exist before the production app's
+    ``FARNA_CONTROL_DEPLOY_DRAIN_TOKEN`` env does; the route then answers HTTP
+    503 with the exact detail ``deployment drain control unavailable``. The
+    enter step must treat ONLY that exact 503 as the same bootstrap tolerance
+    as the missing secret / 404 (warn and continue), while any other non-200
+    still fails closed. The clear step must NOT assume nothing was engaged: a
+    ``deployment_drain`` flag can persist in system_config from an earlier
+    release, so it must read the public ``GET /api/v1/deployment`` readout and
+    only treat the 503 as nothing-to-clear when it reports not active; an
+    active or unreadable readout fails closed for manual clearing.
+    """
+    production_steps = (_deploy_jobs().get("deploy-production") or {}).get("steps") or []
+
+    def _run(name: str) -> str:
+        step = next(s for s in production_steps if isinstance(s, dict) and s.get("name") == name)
+        return str(step.get("run") or "")
+
+    violations: list[str] = []
+    exact_detail = '.detail == "deployment drain control unavailable"'
+
+    enter = _run("Enter production sandbox drain")
+    if '"503"' not in enter:
+        violations.append("  the enter step does not handle HTTP 503 at all")
+    if exact_detail not in enter:
+        violations.append("  the enter step does not match the exact deployment-drain-unavailable detail on 503")
+    if "::warning::" not in enter:
+        violations.append("  the enter step degrades silently on the unconfigured app credential")
+    if "exit 1" not in enter:
+        violations.append("  the enter step no longer fails closed on a genuine control failure")
+    if '= "503"' in enter and '!= "200"' in enter and enter.index('= "503"') > enter.index('!= "200"'):
+        violations.append("  the enter step handles 503 after the generic non-200 fail-closed branch (unreachable)")
+
+    clear = _run("Clear production sandbox drain")
+    if '"503"' not in clear:
+        violations.append("  the clear step does not handle HTTP 503 at all")
+    if exact_detail not in clear:
+        violations.append("  the clear step does not match the exact deployment-drain-unavailable detail on 503")
+    if "api/v1/deployment" not in clear:
+        violations.append("  the clear step does not verify the live deployment readout before treating 503 as nothing to clear")
+    if "deployment_drain" not in clear:
+        violations.append("  the clear step does not read the live deployment_drain flag on the 503 path")
+    if "INACTIVE" not in clear:
+        violations.append("  the clear step does not require an explicit inactive readout to pass the 503 path")
+    if "ACTIVE" not in clear:
+        violations.append("  the clear step does not fail closed on an active deployment_drain flag")
+    if "::warning::" not in clear:
+        violations.append("  the clear step passes the 503 path silently")
+    if "exit 1" not in clear:
+        violations.append("  the clear step no longer fails closed on a persisted/active drain")
+    if '= "503"' in clear and '!= "200"' in clear and clear.index('= "503"') > clear.index('!= "200"'):
+        violations.append("  the clear step handles 503 after the generic non-200 fail-closed branch (unreachable)")
+
+    assert not violations, "production drain 503 bootstrap tolerance regressed:\n" + "\n".join(violations)
+
+
+def test_production_wait_gate_documents_the_claim_time_drain_gate() -> None:
+    """FAR-3841: the wait step explains why the active count can only fall.
+
+    With the SAQ runs worker's claim-time drain gate refusing to claim new
+    sandbox-graph executions while the drain is active, the active-run count is
+    monotonic (in-flight runs finish), so the wait converges and the zero
+    window cannot be raced by a newly claimed sandbox run. The wait step's
+    behaviour must stay intact.
+    """
+    production_steps = (_deploy_jobs().get("deploy-production") or {}).get("steps") or []
+    wait = next(str(step.get("run") or "") for step in production_steps if isinstance(step, dict) and step.get("name") == "Wait for active sandbox runs to finish (production)")
+    violations: list[str] = []
+    if "FAR-3841" not in wait:
+        violations.append("  the wait step no longer documents the FAR-3841 claim-time drain gate")
+    if "claim-time" not in wait:
+        violations.append("  the wait step does not name the claim-time gate")
+    if "active_sandbox_runs" not in wait:
+        violations.append("  the wait step no longer reads active_sandbox_runs")
+    if "exit 1" not in wait:
+        violations.append("  the wait step no longer fails closed when active runs never drain")
+    assert not violations, "the active-run wait step regressed:\n" + "\n".join(violations)
+
+
 def test_deploy_consumers_classify_a_throttled_noop_by_the_deploy_job() -> None:
     """Both escalation consumers read the deploy JOB, not the run's colour.
 

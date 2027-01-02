@@ -583,6 +583,23 @@ independent mechanisms keep those gates healthy:
   untouched rather than re-dispatched against it. The heartbeat TTL remains
   the backstop for a hard crash (SIGKILL / OOM), where no shutdown hook runs,
   and for any run the observation gate skips.
+- **Deploy drain claim-time gate (FAR-3841):** the admission drain freezes NEW
+  run creation, but a sandbox-graph run already queued (or re-enqueued by
+  `dispatcher_reconcile`) could still be claimed by the SAQ runs worker and
+  start a sandbox execution while the drain was active. `execute_run` now
+  calls `farna.core.deploy_drain_gate.defer_sandbox_run_by_deploy_drain` BEFORE
+  claiming: while `system_config.deployment_drain` is active, a `pending`,
+  non-cancelled run whose frozen snapshot graph contains a `sandbox_agent`
+  node is parked (`admission_deferred_at` stamped, `dispatched_at` /
+  `dispatcher` / `heartbeat_at` cleared, status left `pending`) and the job
+  returns `deferred_deploy_drain` without claiming. Already-running sandbox
+  runs finish under their own worker and the FAR-1627 handback decision is
+  unchanged, so the deploy workflow's active-run wait only sees the count fall
+  and converges. The parked row is excluded from the stale `never_dispatched`
+  sweep and is not capacity-marked; once the drain releases, `dispatch_run`
+  clears the marker and enqueues it (`dispatcher_reconcile` + the FAR-3149
+  release nudge). An inactive or absent drain costs one flag read with no run
+  query; a DB read error propagates (fail hard).
 - **Over-budget retry guard (FAR-2025):** a run-level retry re-executes the
   WHOLE run, so it is refused when the attempt that just ended had already
   consumed the graph's node-budget allowance – the sum of its resolved
