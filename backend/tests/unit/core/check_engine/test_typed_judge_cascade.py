@@ -536,6 +536,87 @@ class TestCheckEngineReservationPropagation:
             )
 
 
+class TestCheckEngineCascadeRoundTrip:
+    def test_judge_dict_carries_cascade_fields_into_persisted_row(self) -> None:
+        from decimal import Decimal
+
+        from farna.core.check_engine import execute_suite_run as suite_mod
+
+        verdict = JudgeVerdict(
+            outcome=JudgeOutcome.PASS,
+            score=0.95,
+            confidence=0.95,
+            confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+            escalated=True,
+            cascade_heuristic=True,
+            vetoed=False,
+            usage={"input_tokens": 10, "output_tokens": 5},
+            rungs=[
+                CascadeRung(
+                    rung=0,
+                    outcome=JudgeOutcome.FAIL,
+                    score=0.2,
+                    confidence=0.2,
+                    confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+                    usage={"input_tokens": 10, "output_tokens": 5},
+                    cost_basis=CostBasis.PROVIDER_REPORTED,
+                    estimated_cost_usd=0.001,
+                ),
+                CascadeRung(
+                    rung=1,
+                    outcome=JudgeOutcome.PASS,
+                    score=0.95,
+                    confidence=0.95,
+                    confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+                    usage={"input_tokens": 12, "output_tokens": 6},
+                    cost_basis=CostBasis.PROVIDER_REPORTED,
+                    estimated_cost_usd=0.001,
+                ),
+            ],
+            cost_basis=CostBasis.PROVIDER_REPORTED,
+            estimated_cost_usd=0.002,
+            question_set_hash="a" * 64,
+        )
+        definition = CheckDefinition(
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            name="judge",
+            check_type=CheckType.MODEL_JUDGE,
+            config=_config(enabled=True),
+        )
+
+        result = CheckEngine().evaluate_result(
+            {"output": "value"},
+            definition,
+            model_judge_callable=lambda _output, _check: verdict.to_json(),
+        )
+
+        assert result.judge_verdict is not None
+        assert result.judge_verdict.cascade_heuristic is True
+        assert result.judge_verdict.usage == {"input_tokens": 10, "output_tokens": 5}
+        assert [rung.rung for rung in result.judge_verdict.rungs] == [0, 1]
+        assert result.judge_verdict.cost_basis is CostBasis.PROVIDER_REPORTED
+        assert result.judge_verdict.estimated_cost_usd == pytest.approx(0.002)
+        assert result.judge_verdict.question_set_hash == "a" * 64
+
+        row = suite_mod._case_result_row(
+            SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4()),
+            definition,
+            result,
+            check_definition_version=1,
+        )
+        assert row.question_set_hash == "a" * 64
+        assert row.escalated is True
+        assert row.cost_basis == "provider_reported"
+        assert row.estimated_cost_usd == Decimal("0.002")
+        assert row.judge_result_json is not None
+        assert [rung["rung"] for rung in row.judge_result_json["rungs"]] == [0, 1]
+        assert row.judge_result_json["cascade_heuristic"] is True
+        assert row.judge_result_json["estimated_cost_usd"] == pytest.approx(0.002)
+        assert row.judge_result_json["question_set_hash"] == "a" * 64
+        assert row.judge_result_json["usage"] == {"input_tokens": 10, "output_tokens": 5}
+
+
 class TestCascadeEdgeBranches:
     def test_aggregate_cost_of_no_rungs_is_unpriced(self) -> None:
         assert _aggregate_cost([]) == (CostBasis.UNPRICED, None)

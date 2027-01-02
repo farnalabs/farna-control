@@ -210,3 +210,27 @@ def test_unsupported_judge_mechanism_and_invalid_confidence_kind_degrade_to_none
         )
     )
     assert invalid_kind["judge_display"] is None
+
+
+def test_decimal_row_estimate_is_accepted() -> None:
+    from decimal import Decimal
+
+    payload = serialize_result_display(
+        _row(
+            estimated_cost_usd=Decimal("0.002"),
+            judge_result_json={"confidence_kind": "unavailable", "judge": {"mechanism": "decision_model"}},
+        )
+    )
+
+    assert payload["estimated_cost_usd"] == pytest.approx(0.002)
+    assert payload["cost_available"] is True
+
+
+def test_boolean_and_non_numeric_row_estimates_are_rejected() -> None:
+    boolean_row = serialize_result_display(_row(estimated_cost_usd=True))
+    assert boolean_row["estimated_cost_usd"] is None
+    assert boolean_row["cost_available"] is False
+
+    numeric_string_row = serialize_result_display(_row(estimated_cost_usd="0.002"))
+    assert numeric_string_row["estimated_cost_usd"] is None
+    assert numeric_string_row["cost_available"] is False

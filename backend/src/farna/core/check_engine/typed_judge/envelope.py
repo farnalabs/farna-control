@@ -330,6 +330,23 @@ def _coerce_questions(raw: Any) -> list[QuestionVerdict]:
         ) from exc
 
 
+def _coerce_rungs(raw: Any) -> list[CascadeRung]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_MALFORMED_RESPONSE,
+            "judge returned a non-list 'rungs' field",
+        )
+    try:
+        return [CascadeRung.model_validate(item) for item in raw]
+    except (TypeError, ValueError) as exc:
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_MALFORMED_RESPONSE,
+            f"judge returned an invalid cascade rung: {type(exc).__name__}",
+        ) from exc
+
+
 def _coerce_judge_identity(raw: dict[str, Any], judge: JudgeIdentity | None) -> JudgeIdentity:
     """Resolve the verdict's judge identity, preferring the caller-supplied one."""
     if judge is not None:
@@ -404,6 +421,13 @@ def _build_typed_verdict(
             judge=identity,
             escalated=bool(raw.get("escalated", False)),
             error_code=error_code,
+            cascade_heuristic=bool(raw.get("cascade_heuristic", False)),
+            vetoed=bool(raw.get("vetoed", False)),
+            usage=raw.get("usage"),
+            rungs=_coerce_rungs(raw.get("rungs")),
+            cost_basis=raw.get("cost_basis") or CostBasis.UNPRICED,
+            estimated_cost_usd=raw.get("estimated_cost_usd"),
+            question_set_hash=raw.get("question_set_hash"),
         )
     except ValueError as exc:
         raise JudgeExecutionError(

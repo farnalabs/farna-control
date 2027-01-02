@@ -107,6 +107,74 @@ class TestCallableDialect:
         assert verdict.confidence_kind is JudgeConfidenceKind.MODEL_SELF_REPORTED
         assert verdict.escalated is True
 
+    def test_typed_dict_round_trips_cascade_cost_provenance(self) -> None:
+        from farna.core.check_engine.typed_judge import CascadeRung, CostBasis
+
+        raw = JudgeVerdict(
+            outcome=JudgeOutcome.PASS,
+            score=0.95,
+            confidence=0.95,
+            confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+            escalated=True,
+            cascade_heuristic=True,
+            vetoed=False,
+            usage={"input_tokens": 10, "output_tokens": 5},
+            rungs=[
+                CascadeRung(
+                    rung=0,
+                    outcome=JudgeOutcome.FAIL,
+                    score=0.2,
+                    confidence=0.2,
+                    confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+                    usage={"input_tokens": 10, "output_tokens": 5},
+                    cost_basis=CostBasis.PROVIDER_REPORTED,
+                    estimated_cost_usd=0.001,
+                ),
+                CascadeRung(
+                    rung=1,
+                    outcome=JudgeOutcome.PASS,
+                    score=0.95,
+                    confidence=0.95,
+                    confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+                    usage={"input_tokens": 12, "output_tokens": 6},
+                    cost_basis=CostBasis.PROVIDER_REPORTED,
+                    estimated_cost_usd=0.001,
+                ),
+            ],
+            cost_basis=CostBasis.PROVIDER_REPORTED,
+            estimated_cost_usd=0.002,
+            question_set_hash="a" * 64,
+        ).to_json()
+
+        verdict = from_judge_callable_dict(raw)
+
+        assert verdict.cascade_heuristic is True
+        assert verdict.vetoed is False
+        assert verdict.usage == {"input_tokens": 10, "output_tokens": 5}
+        assert [rung.rung for rung in verdict.rungs] == [0, 1]
+        assert verdict.rungs[0].outcome is JudgeOutcome.FAIL
+        assert verdict.cost_basis is CostBasis.PROVIDER_REPORTED
+        assert verdict.estimated_cost_usd == pytest.approx(0.002)
+        assert verdict.question_set_hash == "a" * 64
+
+    def test_a_non_list_rungs_field_is_malformed(self) -> None:
+        with pytest.raises(JudgeExecutionError) as exc_info:
+            from_judge_callable_dict({"outcome": "pass", "rungs": "one"})
+
+        assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
+
+    def test_an_invalid_rung_record_is_malformed(self) -> None:
+        with pytest.raises(JudgeExecutionError) as exc_info:
+            from_judge_callable_dict({"outcome": "pass", "rungs": [{"bogus": 1}]})
+
+        assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
+
+    def test_an_invalid_cost_basis_is_malformed(self) -> None:
+        with pytest.raises(JudgeExecutionError) as exc_info:
+            from_judge_callable_dict({"outcome": "pass", "cost_basis": "invented"})
+
+        assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
+
     @pytest.mark.parametrize("raw_passed", ["false", "no", "False", "0"])
     def test_legacy_passed_must_be_a_real_boolean(self, raw_passed: str) -> None:
         """``bool("false")`` is True — a string must never flip a gate."""

@@ -9,6 +9,7 @@ owner (ADR 066 §0).
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from decimal import Decimal
 from typing import Any
 
 from farna.core.check_engine.typed_judge.envelope import CostBasis, JudgeConfidenceKind
@@ -88,7 +89,7 @@ def _result_verdict_dict(er: Any) -> dict[str, Any]:
 
 
 def _numeric(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return None
     return float(value)
 
