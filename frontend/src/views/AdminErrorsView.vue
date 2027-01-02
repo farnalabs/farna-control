@@ -335,6 +335,7 @@ const unattributedColumns = computed<Column[]>(() => [
 ])
 
 type FilterDefinition = { key: string; label: string; options: Array<{ value: string; label: string }> }
+type ErrorScope = 'organisation' | 'instance' | 'unattributed'
 
 function buildFilter(key: string, labelKey: string, options: Array<[string, string]>): FilterDefinition {
   return {
@@ -362,7 +363,7 @@ const unattributedStatusFilterOptions: Array<[string, string]> = [
 // single source of truth so the scope survives the trip to the detail view and
 // back; a forged ?scope= from a non-system-admin resolves to the tenant scope
 // here AND is refused 403 by the backend, so a tenant can never see these rows.
-const scope = computed<'organisation' | 'instance' | 'unattributed'>(() => {
+const scope = computed<ErrorScope>(() => {
   if (isSystemAdmin.value && route.query.scope === 'instance') return 'instance'
   if (isSystemAdmin.value && route.query.scope === 'unattributed') return 'unattributed'
   return 'organisation'
@@ -394,7 +395,7 @@ const filterDefs = computed<FilterDefinition[]>(() => [
   ]),
 ])
 
-function setScope(next: 'organisation' | 'instance' | 'unattributed') {
+function setScope(next: ErrorScope) {
   if (next === scope.value) return
   router.push({
     path: '/admin/errors',
@@ -402,7 +403,7 @@ function setScope(next: 'organisation' | 'instance' | 'unattributed') {
   })
 }
 
-const scopeOptions = computed<SegmentedOption<'organisation' | 'instance' | 'unattributed'>[]>(() => [
+const scopeOptions = computed<SegmentedOption<ErrorScope>[]>(() => [
   { value: 'organisation', label: t('views.AdminErrorsView.scope_organisation'), testid: 'admin-errors-scope-organisation' },
   { value: 'instance', label: t('views.AdminErrorsView.scope_instance'), testid: 'admin-errors-scope-instance' },
   { value: 'unattributed', label: t('views.AdminErrorsView.scope_unattributed'), testid: 'admin-errors-scope-unattributed' },
