@@ -412,7 +412,6 @@
     />
   </div>
   </FeatureGate>
-  <!-- Outside the gate: the Directory membership check sits at the bottom of the page. -->
   <DirectoryCheckPanel />
   </div>
 </template>
