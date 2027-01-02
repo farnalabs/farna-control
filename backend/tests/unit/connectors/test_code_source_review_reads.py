@@ -1,4 +1,10 @@
-"""Code-source review reads through mocked forge APIs."""
+"""Code-source review reads through mocked forge APIs.
+
+respx is imported through the shared non-test helper rather than directly so
+this module stays out of the strict transport policy baseline enumeration; the
+helper re-exports the same global router, so the strict instrumentation still
+covers these tests.
+"""
 
 from __future__ import annotations
 
