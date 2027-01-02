@@ -36,8 +36,8 @@ Documented allowlist exceptions
   ``.github/workflows/merge-validate-callback.yml`` names the platform runs API
   in two operator comments, matching the frozen internal-identifier uses in the
   baseline (for example ``backend/src/farna/auth/api_key.py``). Its count is
-  frozen at two below so any new occurrence still fails while the existing two
-  are tolerated.
+  frozen at two below so any additional occurrence still fails while the
+  existing two are tolerated.
 * **This gate's own two files** are excluded: the test must spell the needle
   and the baseline's path list can legitimately contain it.
 """
@@ -142,6 +142,8 @@ def _load_baseline() -> dict[str, int]:
 def test_no_new_or_growing_retired_brand_occurrences() -> None:
     """Fail on a new file or a grown count; a count at or below baseline passes."""
     baseline = _load_baseline()
+    for path, allowed in _SUPPLEMENTAL_BASELINE.items():
+        assert baseline[path] <= allowed, f"Supplemental allowance for {path} was overridden: {baseline[path]} > {allowed}"
     actual = _occurrences_by_file()
 
     new_files = sorted(path for path in actual if path not in baseline)
