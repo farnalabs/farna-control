@@ -5,7 +5,7 @@ import runpy
 import sqlite3
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -55,6 +55,13 @@ def _ack(
 
 def _ack_for_timestamp(timestamp: datetime) -> gate.Ack:
     return gate.parse_ack(_ack(backed_up_at=_iso_utc(timestamp)))
+
+
+def _assert_freshness_accepted(ack: gate.Ack, *, now: datetime) -> None:
+    try:
+        gate.check_freshness(ack, now=now)
+    except gate.GateError as exc:
+        pytest.fail(f"expected the backup to be accepted at {_iso_utc(now)}, but the gate rejected it: {exc}")
 
 
 def _write_sqlite(tmp_path: Path, revisions: set[str], *, create_table: bool = True) -> str:
@@ -203,25 +210,32 @@ def test_parse_ack_redacts_credentials_in_an_unknown_key() -> None:
     assert "supersecret" not in str(exc_info.value)
 
 
-def test_check_freshness_truncates_the_displayed_age_to_whole_seconds() -> None:
+def test_check_freshness_rounds_the_displayed_age_up_to_whole_seconds() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
     with pytest.raises(gate.GateError) as exc_info:
         gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=24, seconds=1, microseconds=500000))
     message = str(exc_info.value)
-    assert "1 day, 0:00:01 old" in message
+    assert "1 day, 0:00:02 old" in message
     assert "500000" not in message
+
+
+def test_check_freshness_renders_a_sub_second_stale_age_unambiguously() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    with pytest.raises(gate.GateError) as exc_info:
+        gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=24, milliseconds=400))
+    message = str(exc_info.value)
+    assert "1 day, 0:00:01 old" in message
+    assert "1 day, 0:00:00 old" not in message
 
 
 def test_check_freshness_accepts_a_fresh_backup() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=1))
-    assert ack.backed_up_at == _ANCHOR
+    _assert_freshness_accepted(ack, now=_ANCHOR + timedelta(hours=1))
 
 
 def test_check_freshness_accepts_a_backup_exactly_at_the_24_hour_boundary() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=24))
-    assert ack.backed_up_at == _ANCHOR
+    _assert_freshness_accepted(ack, now=_ANCHOR + timedelta(hours=24))
 
 
 def test_check_freshness_rejects_a_backup_just_past_the_24_hour_boundary() -> None:
@@ -245,14 +259,12 @@ def test_check_freshness_rejects_a_stale_backup_naming_timestamp_age_and_window(
 
 def test_check_freshness_accepts_a_future_timestamp_within_the_clock_skew_tolerance() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    gate.check_freshness(ack, now=_ANCHOR - timedelta(minutes=4))
-    assert ack.backed_up_at == _ANCHOR
+    _assert_freshness_accepted(ack, now=_ANCHOR - timedelta(minutes=4))
 
 
 def test_check_freshness_accepts_a_future_timestamp_exactly_at_the_clock_skew_limit() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    gate.check_freshness(ack, now=_ANCHOR - timedelta(minutes=5))
-    assert ack.backed_up_at == _ANCHOR
+    _assert_freshness_accepted(ack, now=_ANCHOR - timedelta(minutes=5))
 
 
 def test_check_freshness_rejects_a_future_timestamp_beyond_the_clock_skew_tolerance() -> None:
@@ -267,8 +279,17 @@ def test_check_freshness_rejects_a_future_timestamp_beyond_the_clock_skew_tolera
 
 def test_check_freshness_rejects_a_naive_reference_clock() -> None:
     ack = _ack_for_timestamp(_ANCHOR)
-    with pytest.raises(TypeError, match="timezone-aware"):
+    with pytest.raises(TypeError, match="timezone-aware") as exc_info:
         gate.check_freshness(ack, now=datetime(2027, 1, 1, 6, 58, 34))
+    message = str(exc_info.value)
+    assert "timezone-aware datetime" in message
+    assert "UTC timestamp" not in message
+
+
+def test_check_freshness_accepts_an_aware_reference_clock_in_another_timezone() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    aware = datetime(2027, 1, 1, 8, 58, 34, tzinfo=timezone(timedelta(hours=2)))
+    _assert_freshness_accepted(ack, now=aware)
 
 
 @pytest.mark.parametrize(
@@ -363,10 +384,12 @@ def test_pending_migration_without_ack_is_blocked_with_actionable_guidance(
     assert "DATABASE_ADMIN_URL" in captured.err
     assert "release=0.4.9;backed_up_at=" in captured.err
     assert "backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>" in captured.err
-    assert "within the last 24 hours" in captured.err
+    assert "at most 24 hours old" in captured.err
     assert "Fly Managed Postgres" in captured.err
     assert "Railway Postgres" in captured.err
     assert "fly postgres backup list" in captured.err
+    assert "fly postgres backup enable" in captured.err
+    assert "FullBackupFrequency" not in captured.err
     assert set_hint in captured.err
 
 
