@@ -312,6 +312,9 @@ def test_pr_review_yml_dispatches_the_review_when_the_pr_is_ready() -> None:
         )
     if POST_CI_WORKFLOW_RUN_ACTION not in types:
         violations.append(f"  workflow_run.types must include {POST_CI_WORKFLOW_RUN_ACTION!r} (got {types!r}) — the post-CI dispatch for a PR whose early run was skipped (a draft) is lost")
+    branches_ignore = product_ci.get("branches-ignore") or []
+    if "main" not in branches_ignore:
+        violations.append(f"  workflow_run.branches-ignore must include 'main' (got {branches_ignore!r}) — product-CI runs dispatched on main (post-merge validation, release checks) have no PR to review and would otherwise fan out no-op review runs (FAR-3675)")
     for plain in ("pull_request", "pull_request_target"):
         if plain in on:
             violations.append(f"  a `{plain}` trigger is present — the early path must be the `workflow_run` on {EARLY_WORKFLOW_RUN_ACTION!r}, which is proven to START and keeps checks off the PR head (FAR-3067)")

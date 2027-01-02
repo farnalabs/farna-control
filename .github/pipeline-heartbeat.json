@@ -20,8 +20,8 @@
     },
     {
       "workflow": "smoke-probe.yml",
-      "expected_max_silence_minutes": 120,
-      "note": "Farnalabs-operated smoke probe. Every 15 minutes; two intervals (30 min) plus an hour of slack, bounded to the two-hour minimum the cadence test enforces for sub-hourly crons."
+      "expected_max_silence_minutes": 180,
+      "note": "Farnalabs-operated smoke probe. Hourly cron (FAR-3675); two intervals (120 min) plus an hour of slack."
     },
     {
       "workflow": "pr-conflict-reconcile.yml",
