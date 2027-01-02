@@ -608,3 +608,4 @@ minimumReleaseAgeExclude:
   - '@tanstack/vue-query@5.109.0'
   - '@lucide/vue@1.97.0'
   - '@lucide/vue@1.98.0'
+  - 'js-yaml@4.4.1'
