@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "34b57602ec681a38a5d1efe7084da7d21f3a5d5f",
-  "batch_head_sha": "c1458c4466ef120eac65a76180794c13ed3b045e",
+  "batch_head_sha": "244dfac087505574339344f626e1a12c261e0f9f",
   "batch_id": "1798875032-651416c3",
   "branch": "batch/1798875032-651416c3",
   "checkpointed_at": "2027-01-02T07:30:50Z",
@@ -244,9 +244,18 @@
       "group_total": 6,
       "partial": false,
       "sha": "c1458c4466ef120eac65a76180794c13ed3b045e"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 3,
+      "group_key": "file:tests/architecture/test_brand_consistency.py",
+      "group_total": 6,
+      "partial": false,
+      "sha": "244dfac087505574339344f626e1a12c261e0f9f"
     }
   ],
-  "repair_commit": "c1458c4466ef120eac65a76180794c13ed3b045e",
+  "repair_commit": "244dfac087505574339344f626e1a12c261e0f9f",
   "repair_progress": {
     "groups": [
       {
@@ -411,12 +420,13 @@
     ],
     "groups_done": [
       "file:backend/tests/architecture/test_brand_consistency.py",
-      "file:backend/tests/bdd/steps/test_system_admin.py"
+      "file:backend/tests/bdd/steps/test_system_admin.py",
+      "file:tests/architecture/test_brand_consistency.py"
     ],
     "run_id": 53266532752
   },
   "run_id": 53266532752,
-  "updated_at": "2027-01-02T08:13:45Z",
+  "updated_at": "2027-01-02T08:15:20Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5093,
   "version": 1
