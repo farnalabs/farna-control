@@ -7,7 +7,6 @@ from typing import Any, cast
 
 import httpx
 import pytest
-import respx
 
 from farna.connectors.azure_repos import AzureReposConnector
 from farna.connectors.base import ConnectorBase, ConnectorPartialWriteError, ConnectorQuery, ConnectorResult, ConnectorType, HealthResult
@@ -16,6 +15,7 @@ from farna.connectors.code_source import CodeSourceAdapter, CodeSourceProvider, 
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
+from tests.unit.connectors._http_mock import respx
 
 _GH = "https://api.github.com"
 _GL = "https://gitlab.com/api/v4"
