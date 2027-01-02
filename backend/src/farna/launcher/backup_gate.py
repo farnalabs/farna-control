@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import sys
@@ -81,7 +82,7 @@ def _format_utc(value: datetime) -> str:
 
 
 def _whole_seconds(delta: timedelta) -> timedelta:
-    return timedelta(seconds=int(delta.total_seconds()))
+    return timedelta(seconds=math.ceil(delta.total_seconds()))
 
 
 def _parse_backed_up_at(raw: str) -> datetime:
@@ -120,7 +121,7 @@ def parse_ack(value: str | None) -> Ack:
 def check_freshness(ack: Ack, *, now: datetime | None = None) -> None:
     reference = now if now is not None else datetime.now(UTC)
     if reference.tzinfo is None or reference.utcoffset() is None:
-        raise TypeError("the freshness reference clock must be a timezone-aware UTC timestamp")
+        raise TypeError("the freshness reference clock must be a timezone-aware datetime")
     age = reference.astimezone(UTC) - ack.backed_up_at
     if age < -_FUTURE_SKEW_TOLERANCE:
         raise GateError(f"the backup timestamp {_format_utc(ack.backed_up_at)} is {_whole_seconds(-age)} in the future, beyond the 5-minute clock-skew tolerance; check the system clock and set backed_up_at to the backup's completion time in UTC")
@@ -180,14 +181,15 @@ def _blocked_message(
         "  (use the synchronous postgresql:// form if DATABASE_ADMIN_URL carries postgresql+asyncpg://)\n"
         '  pg_restore --list "pre-upgrade-<timestamp>.dump" > /dev/null\n'
         '  or: farna-control backup --db-url "$DATABASE_ADMIN_URL" --output-dir "<off-host-path>/pre-upgrade-$(date +%Y%m%d-%H%M%S)"\n'
-        "A provider-managed database backup (Fly Postgres WAL backups, FullBackupFrequency 24h, listed by `fly postgres backup list`; "
-        "Fly Managed Postgres; Railway Postgres) is also a valid recovery point; record the newest DONE backup's id as the backup "
+        "A provider-managed database backup (Fly Postgres WAL backups - enable with `fly postgres backup enable`, cadence set with "
+        "`fly postgres backup config update --full-backup-frequency 24h`, listed by `fly postgres backup list`; Fly Managed Postgres; "
+        "Railway Postgres) is also a valid recovery point; record the newest DONE backup's id as the backup "
         "reference and its completion time in UTC as backed_up_at.\n"
         "\n"
-        f"Then acknowledge THIS release and a backup taken within the last 24 hours, and re-run the deploy:\n"
+        f"Then acknowledge THIS release and a backup at most 24 hours old, and re-run the deploy:\n"
         f'  export {ACK_ENV}="backup=<backup-reference>;release={expected_release};backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>"\n'
         f"{set_instructions}\n"
-        f"The acknowledgement is bound to release {expected_release} and to a backup taken within the last 24 hours; an old {ACK_ENV} copied from a different schema-changing release or naming a stale backup is rejected."
+        f"The acknowledgement is bound to release {expected_release} and to a backup at most 24 hours old; an old {ACK_ENV} copied from a different schema-changing release or naming a stale backup is rejected."
     )
 
 
