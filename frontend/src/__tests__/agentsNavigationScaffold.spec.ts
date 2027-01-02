@@ -159,11 +159,12 @@ describe('Agents navigation and route scaffolding', () => {
     }
   })
 
-  it('registers feat-agents as a partially covered feature with named deferrals', () => {
+  it('registers feat-agents as a covered feature with named deferrals', () => {
     const feature = manifest.features['feat-agents']
     expect(feature).toBeDefined()
-    expect(feature.status).toBe('partial')
-    expect(feature.behaviours?.some(item => item.startsWith('[ ]'))).toBe(true)
+    expect(feature.status).toBe('covered')
+    expect(feature.behaviours?.some(item => item.startsWith('[ ]'))).toBe(false)
+    expect(feature.behaviours?.every(item => item.startsWith('[x]'))).toBe(true)
     expect(feature.deferrals?.length).toBeGreaterThan(0)
   })
 

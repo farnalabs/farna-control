@@ -17,7 +17,7 @@ from farna.core.library.branch_fixer import (
     FAILURE_CLASSIFICATION_SCHEMA,
 )
 from farna.core.library.risk_tiered_review import RISK_VERDICT_SCHEMA
-from farna.core.library_service import onboarding_find_fix
+from farna.core.library_service import onboarding_find_fix, onboarding_review_pr
 from farna.core.library_service._seed_data import _BUILTIN_PRIMITIVES
 from farna.core.library_service.install import (
     _definition_from_field_spec,
@@ -75,6 +75,7 @@ EXPECTED_DEFINITIONS: dict[str, dict[str, Any]] = {
         },
         "required": ["decision", "summary"],
     },
+    "onboarding-review-decision": onboarding_review_pr.REVIEW_DECISION_SCHEMA,
     # FAR-2933: ships ``definition_json`` verbatim (no ``fields`` conversion), so
     # the installed definition is the seed schema unchanged.
     "review-risk-verdict": RISK_VERDICT_SCHEMA,

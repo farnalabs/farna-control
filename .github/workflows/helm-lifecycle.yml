@@ -32,7 +32,8 @@ name: "Helm chart lifecycle (kind)"
 # invokes the shared launcher snapshot helper, so a change there re-runs it.
 on:
   pull_request:
-    branches: [main]
+    # No base-branch filter (FAR-3843): a stacked PR whose base is a feature
+    # branch must run the same PR gates as a main-based PR.
     paths:
       - "deploy/helm/**"
       - "deploy/supervisor/**"

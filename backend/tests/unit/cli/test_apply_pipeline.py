@@ -533,6 +533,8 @@ entities:
             target_node_id: {_N1}
             edge_type: normal
             on_failure_target: {_N1}
+            max_iterations: 3
+            default_target: {_N1}
 """
 
 # An explicit ``retry: null`` is the default value but must still route through
@@ -651,6 +653,8 @@ def _graph_payload_with_edge_failure(*, retry_max_attempts: int = 2) -> dict:
                 "edge_type": "normal",
                 "retry": None,
                 "on_failure_target": _N1,
+                "max_iterations": 3,
+                "default_target": _N1,
                 "source_port": "out",
                 "target_port": "in",
             },
@@ -719,6 +723,8 @@ class TestGraphEdgeFailurePolicy:
         declared_edges = config.entities.pipelines[0].graph.edges
         assert any(edge.retry == {"max_attempts": 2, "backoff": 1.0, "on": ["error"]} for edge in declared_edges)
         assert any(edge.on_failure_target == _N1 for edge in declared_edges)
+        assert any(edge.max_iterations == 3 for edge in declared_edges)
+        assert any(edge.default_target == _N1 for edge in declared_edges)
 
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
@@ -772,6 +778,60 @@ class TestGraphEdgeFailurePolicy:
         edges = update.graph_json.edges
         assert any(edge.retry is not None for edge in edges)
         assert any(edge.on_failure_target == _N1 for edge in edges)
+        assert any(edge.max_iterations == 3 for edge in edges)
+        assert any(edge.default_target == _N1 for edge in edges)
+
+    @pytest.mark.parametrize("invalid_max_iterations", [-1, True, "3"])
+    def test_apply_graph_edge_rejects_invalid_max_iterations(self, invalid_max_iterations: object) -> None:
+        from pydantic import ValidationError
+
+        from farna.cli.apply.models import ApplyGraphEdge
+
+        with pytest.raises(ValidationError, match="max_iterations must be a non-negative integer"):
+            ApplyGraphEdge.model_validate(
+                {
+                    "id": _E1,
+                    "source_node_id": _N1,
+                    "target_node_id": _N2,
+                    "edge_type": "loop",
+                    "max_iterations": invalid_max_iterations,
+                    "default_target": _N1,
+                }
+            )
+
+    def test_apply_graph_edge_accepts_loop_fields(self) -> None:
+        from farna.cli.apply.models import ApplyGraphEdge
+
+        edge = ApplyGraphEdge.model_validate(
+            {
+                "id": _E1,
+                "source_node_id": _N1,
+                "target_node_id": _N2,
+                "edge_type": "loop",
+                "max_iterations": 0,
+                "default_target": _N1,
+            }
+        )
+
+        assert edge.max_iterations == 0
+        assert edge.default_target == _N1
+
+    def test_apply_graph_edge_accepts_explicit_null_max_iterations(self) -> None:
+        from farna.cli.apply.models import ApplyGraphEdge
+
+        edge = ApplyGraphEdge.model_validate(
+            {
+                "id": _E1,
+                "source_node_id": _N1,
+                "target_node_id": _N2,
+                "edge_type": "loop",
+                "max_iterations": None,
+                "default_target": _N1,
+            }
+        )
+
+        assert edge.max_iterations is None
+        assert edge.default_target == _N1
 
     def test_explicit_null_retry_validates_and_round_trips(self) -> None:
         """``retry: null`` is validated (no-op) and survives the API contract."""
@@ -2117,6 +2177,128 @@ class TestPipelineWorkspaceDeclaration:
         entity = PipelineEntity.model_validate({"name": "sample", "workspace": "Default"})
         with pytest.raises(ApplyEntityResolutionError, match="cannot resolve workspace"):
             resolve_workspace_id(entity, {"workspaces_error": "GET /workspaces failed with HTTP 500"})
+
+    def test_resolve_workspace_id_resolves_plain_name(self) -> None:
+        from farna.cli.apply.models import PipelineEntity
+        from farna.cli.apply.pipeline_apply import resolve_workspace_id
+
+        entity = PipelineEntity.model_validate({"name": "sample", "workspace": "Default"})
+        current_entities = {
+            "workspace_ids_by_name": {"default": _WORKSPACE_ID},
+            "workspace_ids_by_id": {_WORKSPACE_ID: _WORKSPACE_ID},
+        }
+        assert resolve_workspace_id(entity, current_entities) == _WORKSPACE_ID
+
+    def test_resolve_workspace_id_resolves_uuid(self) -> None:
+        from farna.cli.apply.models import PipelineEntity
+        from farna.cli.apply.pipeline_apply import resolve_workspace_id
+
+        entity = PipelineEntity.model_validate({"name": "sample", "workspace": _WORKSPACE_ID})
+        current_entities = {
+            "workspace_ids_by_name": {"default": _WORKSPACE_ID},
+            "workspace_ids_by_id": {_WORKSPACE_ID: _WORKSPACE_ID},
+        }
+        assert resolve_workspace_id(entity, current_entities) == _WORKSPACE_ID
+
+    def test_resolve_workspace_id_rejects_duplicate_name(self) -> None:
+        from farna.cli.apply.models import ApplyEntityResolutionError, PipelineEntity
+        from farna.cli.apply.pipeline_apply import resolve_workspace_id
+
+        entity = PipelineEntity.model_validate({"name": "sample", "workspace": "Default"})
+        current_entities = {
+            "workspace_ids_by_name": {},
+            "workspace_ids_by_id": {_WORKSPACE_ID: _WORKSPACE_ID},
+            "ambiguous_workspace_names": {"default": 2},
+        }
+        with pytest.raises(ApplyEntityResolutionError, match="ambiguous name, 2 matches"):
+            resolve_workspace_id(entity, current_entities)
+
+    def test_resolve_workspace_id_rejects_duplicate_id(self) -> None:
+        from farna.cli.apply.models import ApplyEntityResolutionError, PipelineEntity
+        from farna.cli.apply.pipeline_apply import resolve_workspace_id
+
+        entity = PipelineEntity.model_validate({"name": "sample", "workspace": _WORKSPACE_ID})
+        current_entities = {
+            "workspace_ids_by_name": {},
+            "workspace_ids_by_id": {},
+            "ambiguous_workspace_ids": {_WORKSPACE_ID: 2},
+        }
+        with pytest.raises(ApplyEntityResolutionError, match="ambiguous id, 2 matches"):
+            resolve_workspace_id(entity, current_entities)
+
+    def test_resolve_workspace_id_rejects_name_uuid_cross_ambiguity(self) -> None:
+        from farna.cli.apply.models import ApplyEntityResolutionError, PipelineEntity
+        from farna.cli.apply.pipeline_apply import resolve_workspace_id
+
+        workspace_a_id = _RELEASE_WORKSPACE_ID
+        shared_value = "33333333-3333-3333-3333-333333333333"
+        current_entities = {
+            "workspace_ids_by_name": {shared_value: workspace_a_id},
+            "workspace_ids_by_id": {shared_value: shared_value},
+        }
+        entity = PipelineEntity.model_validate({"name": "sample", "workspace": shared_value})
+        with pytest.raises(ApplyEntityResolutionError, match="is ambiguous") as exc_info:
+            resolve_workspace_id(entity, current_entities)
+        message = str(exc_info.value)
+        assert "by name" in message
+        assert "by id" in message
+
+    @respx.mock
+    def test_duplicate_workspace_names_are_reported_and_block_pipeline(self) -> None:
+        other_id = "22222222-2222-2222-2222-222222222222"
+        _mock_pipeline_apply_routes(
+            [],
+            workspaces=[{"id": _WORKSPACE_ID, "name": "Default"}, {"id": other_id, "name": "default"}],
+            agents=False,
+        )
+        config = parse_apply_documents(_workspace_config("Default"))
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            current = executor.fetch_current(config)
+            report = executor.run(config, dry_run=False)
+        assert current["ambiguous_workspace_names"] == {"default": 2}
+        assert "default" not in current["workspace_ids_by_name"]
+        blocked = [e for e in report["blocked"] if e["name"] == "sample"]
+        assert len(blocked) == 1
+        assert "ambiguous name, 2 matches" in blocked[0]["reason"]
+        assert not report["created"]
+
+    @respx.mock
+    def test_duplicate_workspace_ids_are_reported_and_block_pipeline(self) -> None:
+        _mock_pipeline_apply_routes(
+            [],
+            workspaces=[{"id": _WORKSPACE_ID, "name": "Default"}, {"id": _WORKSPACE_ID, "name": "Copy"}],
+            agents=False,
+        )
+        config = parse_apply_documents(_workspace_config(_WORKSPACE_ID))
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            current = executor.fetch_current(config)
+            report = executor.run(config, dry_run=False)
+        assert current["ambiguous_workspace_ids"] == {_WORKSPACE_ID: 2}
+        assert _WORKSPACE_ID not in current["workspace_ids_by_id"]
+        blocked = [e for e in report["blocked"] if e["name"] == "sample"]
+        assert len(blocked) == 1
+        assert "ambiguous id, 2 matches" in blocked[0]["reason"]
+        assert not report["created"]
+
+    @respx.mock
+    def test_workspace_name_matching_another_workspace_uuid_blocks_pipeline(self) -> None:
+        _mock_pipeline_apply_routes(
+            [],
+            workspaces=[{"id": _WORKSPACE_ID, "name": _RELEASE_WORKSPACE_ID}, {"id": _RELEASE_WORKSPACE_ID, "name": "Release"}],
+            agents=False,
+        )
+        config = parse_apply_documents(_workspace_config(_RELEASE_WORKSPACE_ID))
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        blocked = [e for e in report["blocked"] if e["name"] == "sample"]
+        assert len(blocked) == 1
+        assert "is ambiguous" in blocked[0]["reason"]
+        assert "by name" in blocked[0]["reason"]
+        assert "by id" in blocked[0]["reason"]
+        assert not report["created"]
 
     @respx.mock
     def test_workspace_fetch_failure_blocks_pipeline_plan(self) -> None:

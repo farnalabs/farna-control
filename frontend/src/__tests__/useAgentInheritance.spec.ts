@@ -17,6 +17,7 @@ import {
   isPermissionWidening,
   isValidCapability,
   normalizeAgentSecretReference,
+  normalizeVaultKeyNameReference,
   permissionRank,
   targetEnvVarError,
   uniqueTargetKey,
@@ -53,6 +54,29 @@ describe('agent resource validation helpers', () => {
     expect(normalizeAgentSecretReference('secretref://')).toBeNull()
     expect(normalizeAgentSecretReference('secretref://KEY WITH SPACE')).toBeNull()
     expect(normalizeAgentSecretReference('   ')).toBeNull()
+  })
+
+  it('normalises vault key names and rejects raw secrets and malformed references', () => {
+    expect(normalizeVaultKeyNameReference('LANGFUSE_PUBLIC')).toBe('secretref://LANGFUSE_PUBLIC')
+    expect(normalizeVaultKeyNameReference('langfuse.secret-key')).toBe('secretref://langfuse.secret-key')
+    expect(normalizeVaultKeyNameReference('secretref://LANGFUSE_PUBLIC')).toBe('secretref://LANGFUSE_PUBLIC')
+    expect(normalizeVaultKeyNameReference('{{ secrets.LANGFUSE_SECRET }}')).toBe('secretref://LANGFUSE_SECRET')
+    expect(normalizeVaultKeyNameReference('sk-live-123')).toBeNull()
+    expect(normalizeVaultKeyNameReference('pk-lf-abc')).toBeNull()
+    expect(normalizeVaultKeyNameReference('sk-lf-abc')).toBeNull()
+    expect(normalizeVaultKeyNameReference('xoxb-123')).toBeNull()
+    expect(normalizeVaultKeyNameReference('xoxp-123')).toBeNull()
+    expect(normalizeVaultKeyNameReference('ghp_abc')).toBeNull()
+    expect(normalizeVaultKeyNameReference('gho_abc')).toBeNull()
+    expect(normalizeVaultKeyNameReference('ghu_abc')).toBeNull()
+    expect(normalizeVaultKeyNameReference('ghs_abc')).toBeNull()
+    expect(normalizeVaultKeyNameReference('ghr_abc')).toBeNull()
+    expect(normalizeVaultKeyNameReference('AIzaSySecret')).toBeNull()
+    expect(normalizeVaultKeyNameReference('eyJhbGciOiJIUzI1NiJ9')).toBeNull()
+    expect(normalizeVaultKeyNameReference('secretref://')).toBeNull()
+    expect(normalizeVaultKeyNameReference('KEY WITH SPACE')).toBeNull()
+    expect(normalizeVaultKeyNameReference('secretref://KEY WITH SPACE')).toBeNull()
+    expect(normalizeVaultKeyNameReference('   ')).toBeNull()
   })
 
   it('validates target environment variable names and reserves FARNA_CONTROL names', () => {

@@ -228,24 +228,27 @@ events) issues exactly one license.
 Which invoices issue a license is decided by the invoice's `billing_reason`:
 
 - `subscription_cycle` (renewal): the key covers exactly the period on the
-  invoice's non-proration subscription line and renews automatically. The
-  `starts_at` chosen at the first purchase is ignored. If the invoice carries
-  no single usable line period (or one longer than 400 days), the answer is 422
+  invoice's non-proration subscription line and renews automatically. Any
+  `starts_at` metadata is ignored. If the invoice carries no single usable line
+  period (or one longer than 400 days), the answer is 422
   `renewal_period_unusable` and no key is issued.
 - `subscription_update`, `subscription_threshold`,
   `automatic_pending_invoice_item_invoice`, `upcoming`: no key is issued. The
   event is acknowledged and the operator is asked to check it.
-- Any other value, or none: a first purchase with a 12-month term. A chosen
-  `starts_at` is judged on UTC against a window of one day before to 91 days
-  after the payment date, with a one-day tolerance at each end so a buyer in any
-  time zone can pick the dates the checkout offered (422 outside the window).
-  A full date-time is judged by its UTC date. A chosen start at or before the
-  payment instant (including an invoice paid days after the chosen start) is
-  never refused: the licence starts at the payment instant and the email says
-  it is active now. The key renews automatically if the invoice names a
-  subscription (`parent.subscription_details.subscription`, or the top-level
-  `subscription` of Stripe API versions before 2025-03-31); otherwise it is
-  marked for manual renewal.
+- Any other value, or none: a first purchase whose 12-month licence starts at
+  the payment instant and expires 12 months later; the email says the licence
+  is active now. There is no chosen start at purchase: a `starts_at` value in
+  the invoice, subscription or parent metadata is ignored, so it never delays
+  the licence and never refuses the paid invoice. The key renews automatically
+  if the invoice names a subscription
+  (`parent.subscription_details.subscription`, or the top-level `subscription`
+  of Stripe API versions before 2025-03-31); otherwise it is marked for manual
+  renewal.
+
+The invoice amount does not gate fulfilment: a zero-value first invoice (a
+fully discounted subscription, such as a 100% coupon) still mints its 12-month
+key. No free trial is offered; every paid invoice that buys a term produces a
+licence for the full term.
 
 The webhook answers 2xx for a paid purchase only once the key email has been
 accepted by the SMTP server, so keep `SMTP_*` configured. If the key cannot be
@@ -631,6 +634,7 @@ Rate limits are hardcoded in `RateLimitMiddleware` (see [`backend/src/farna/api/
 | Path | Limit | Window |
 |------|-------|--------|
 | POST `/api/v1/runs` | 60 | 60s |
+| POST `/api/v1/runs/{run_id}/tool-events` | 600 per IP (or verified JWT identity), shared across runs (middleware), plus a route-level 120/min per-run in-process guard (FAR-3795) | 60s |
 | POST `/api/v1/triggers` | 100 | 60s |
 | POST `/api/v1/errors/ingest` | 10 | 60s |
 | `/mcp` (all POST/PUT/PATCH) | 200 | 60s |
@@ -664,6 +668,16 @@ A locked account answers `429` with `Retry-After`; the key is a hash of the emai
 | `FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN` | No | – | Shared secret to bypass rate limiting (for CI/CD) |
 
 Route-level rate limiting uses a Redis sliding window (ZADD + ZREMRANGEBYSCORE) and falls back to an in-memory no-op without Redis; the per-IP auth limiter requires Redis and is disabled without it. The per-account login lockout is stored in PostgreSQL, so it survives a restart and continues to apply without Redis.
+
+---
+
+## Tool-Event Ingest
+
+Runtime tool-event ingest (`POST /api/v1/runs/{run_id}/tool-events`) accepts reported events from a run-scoped runner credential under the dedicated `tool_event.ingest` permission (runner floor). Its request body is bounded to 256 KiB (413) and `subject` to 16,384 characters; per-run rate limits are documented under [Rate Limiting](#rate-limiting). Unauthenticated or invalid-credential rejections are recorded through the unattributed pre-auth error path (throttled, system-level, never in the target run's organisation).
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS` | No | `1800` | Seconds a per-run tool-event stream may stay silent before the absence sweep marks it `unavailable` (`absence_window`); a later accepted event recovers it. Bounds are 1 (positive) through 604800. |
 
 ---
 

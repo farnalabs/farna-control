@@ -42,7 +42,14 @@ from farna.auth.permissions import (
     resolve_required,
 )
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
-from farna.core.agent_version_transfer import plan_agent_version_import, validate_agent_entry_content_pins
+from farna.core.agent_version_transfer import (
+    AgentVersionImportPlan,
+    PlannedParentVersion,
+    collect_imported_agent_slugs,
+    derive_imported_agent_slug,
+    plan_agent_version_import,
+    validate_agent_entry_content_pins,
+)
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError, validate_node_environment_profile_bindings
 from farna.core.feature_flags import get_registry
 from farna.core.library_service import get_primitive_by_slug
@@ -63,7 +70,9 @@ from farna.core.workflow_import_export import (
     get_existing_agent_names,
     get_existing_pipeline_names,
     resolve_connector_type,
+    suggest_import_name,
 )
+from farna.db.crud.agent_version import collision_safe_slug, slugify_agent_name
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -357,6 +366,45 @@ async def _build_preflight_bundle(
     return bundle, []
 
 
+async def _plan_bundle_agent_import(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent_name: str,
+    agent: dict[str, Any],
+    *,
+    secret_use_allowed: bool,
+    planned_parents: dict[tuple[str, int], PlannedParentVersion],
+) -> tuple[AgentVersionImportPlan | None, PreflightIssue | None]:
+    try:
+        validate_agent_entry_content_pins(agent_name, agent)
+        plan = await plan_agent_version_import(
+            session,
+            org_id,
+            agent_name,
+            agent,
+            created_by=uuid.uuid4(),
+            resolved_agent_fields={},
+            secret_use_allowed=secret_use_allowed,
+            planned_parents=planned_parents,
+        )
+    except PermissionDenied as exc:
+        return None, PreflightIssue(code="secret_use_required", detail=str(exc))
+    except ValueError as exc:
+        return None, PreflightIssue(code="agent_definition_invalid", detail=str(exc))
+    return plan, None
+
+
+def _planned_agent_slug(
+    import_name: str,
+    raw_slug: object,
+    plan: AgentVersionImportPlan | None,
+    taken_slugs: set[str],
+) -> str:
+    if plan is not None and plan.publish:
+        return derive_imported_agent_slug(import_name, raw_slug, taken_slugs)
+    return collision_safe_slug(slugify_agent_name(import_name), taken_slugs)
+
+
 async def _agent_definition_issues(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -379,26 +427,67 @@ async def _agent_definition_issues(
     agents = bundle.get("agents")
     if not isinstance(agents, list):
         return issues
-    for agent in agents:
-        if not isinstance(agent, dict):
-            continue
+    agent_entries = [agent for agent in agents if isinstance(agent, dict)]
+    if not agent_entries:
+        return issues
+    planned_parents: dict[tuple[str, int], PlannedParentVersion] = {}
+    identity: tuple[set[str], set[str]] | None = None
+    for agent in agent_entries:
         agent_name = str(agent.get("name") or "Imported Agent")
-        try:
-            validate_agent_entry_content_pins(agent_name, agent)
-            await plan_agent_version_import(
-                session,
-                org_id,
-                agent_name,
-                agent,
-                created_by=uuid.uuid4(),
-                resolved_agent_fields={},
-                secret_use_allowed=secret_use_allowed,
-            )
-        except PermissionDenied as exc:
-            issues.append(PreflightIssue(code="secret_use_required", detail=str(exc)))
-        except ValueError as exc:
-            issues.append(PreflightIssue(code="agent_definition_invalid", detail=str(exc)))
+        plan, issue = await _plan_bundle_agent_import(
+            session,
+            org_id,
+            agent_name,
+            agent,
+            secret_use_allowed=secret_use_allowed,
+            planned_parents=planned_parents,
+        )
+        if issue is not None:
+            issues.append(issue)
+            continue
+        if identity is None:
+            identity = await _imported_agent_identity_state(session, org_id)
+        taken_slugs, existing_names = identity
+        import_name = suggest_import_name(existing_names, agent_name)
+        existing_names.add(import_name)
+        slug = _planned_agent_slug(import_name, agent.get("slug"), plan, taken_slugs)
+        taken_slugs.add(slug)
+        if plan is not None and plan.publish and plan.kind == "harness":
+            planned_parents.setdefault((slug, plan.version_no), _planned_parent_from_plan(slug, plan))
     return issues
+
+
+async def _imported_agent_identity_state(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+) -> tuple[set[str], set[str]]:
+    taken_slugs = await collect_imported_agent_slugs(session, org_id)
+    existing_names = await get_existing_agent_names(session, org_id)
+    return taken_slugs, existing_names
+
+
+def _planned_parent_from_plan(slug: str, plan: AgentVersionImportPlan) -> PlannedParentVersion:
+    raw_parent = plan.version_fields.get("parent_version_id")
+    parent_version_id = raw_parent if isinstance(raw_parent, uuid.UUID) else None
+    return PlannedParentVersion(
+        version_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        slug=slug,
+        version_no=plan.version_no,
+        kind=plan.kind,
+        published=plan.publish,
+        effective_harness=plan.effective_harness,
+        effective_model_class=plan.effective_model_class,
+        parent_version_id=parent_version_id,
+        version_fields=dict(plan.version_fields),
+        snippet_rows=plan.snippet_rows,
+        snippet_inputs=plan.snippet_inputs,
+        file_rows=plan.file_rows,
+        mcp_rows=plan.mcp_rows,
+        secret_rows=plan.secret_ref_rows,
+        composition_ancestors=plan.composition_ancestors,
+        parent_snippet_inputs=plan.parent_snippet_inputs,
+    )
 
 
 def _declares_environment_profile_bindings(nodes: list[dict[str, Any]]) -> bool:

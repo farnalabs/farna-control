@@ -4,7 +4,7 @@
       v-for="action in actions"
       :key="action.key"
       type="button"
-      @click="action.onClick"
+      @click="action.onClick($event)"
       :disabled="action.disabled"
       :data-testid="action.testid ?? `table-action-${action.key}`"
       class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
@@ -23,7 +23,7 @@ interface Action {
   key: string
   label: string
   icon?: Component
-  onClick: () => void
+  onClick: (event: Event) => void
   disabled?: boolean
   danger?: boolean
   testid?: string

@@ -40,6 +40,8 @@ _GITHUB_QUERY_PERMISSIONS: dict[str, dict[str, str]] = {
     "pr_commits": {"pull_requests": "read"},
     "pr_files": {"pull_requests": "read"},
     "pr_diff": {"pull_requests": "read"},
+    "pull_reviews": {"pull_requests": "read"},
+    "checks": {"checks": "read"},
     "issues": {"issues": "read"},
     "issue": {"issues": "read"},
     "labels": {"issues": "read"},

@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, Text, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
@@ -10,6 +10,11 @@ from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
 class ParameterSchema(SoftDeleteMixin, OrgScoped):
     __tablename__ = "parameter_schemas"
     __table_args__ = (
+        CheckConstraint("visibility IN ('org', 'team')", name="ck_parameter_schemas_visibility"),
+        CheckConstraint(
+            "visibility = 'org' OR owner_team_id IS NOT NULL",
+            name="ck_parameter_schemas_team_owner",
+        ),
         Index(
             "uq_parameter_schemas_org_name",
             "organisation_id",
@@ -24,3 +29,6 @@ class ParameterSchema(SoftDeleteMixin, OrgScoped):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     parameters: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False, default=list)
     account_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    visibility: Mapped[str] = mapped_column(String(10), nullable=False, server_default="org")
+    owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), nullable=True, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)

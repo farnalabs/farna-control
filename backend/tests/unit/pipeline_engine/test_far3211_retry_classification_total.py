@@ -268,6 +268,8 @@ EXPECTED_DECISION_PAIRS: frozenset[tuple[str, bool]] = frozenset(
         ("onboarding", True),
         ("provider", False),
         ("provider", True),
+        ("review", False),
+        ("review", True),
         ("run", False),
         ("sandbox", False),
         ("sandbox", True),

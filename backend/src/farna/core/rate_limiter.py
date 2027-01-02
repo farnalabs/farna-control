@@ -185,12 +185,17 @@ class TokenBucketRegistry:
     """Holds one :class:`TokenBucket` per client key (per-process).
 
     Lazily creates a bucket for a key on first use, so clients are isolated
-    from each other: exhausting one key's bucket never affects another.
+    from each other: exhausting one key's bucket never affects another. When
+    ``max_keys`` is set, the oldest key is dropped on overflow so an unbounded
+    key space (for example per-run buckets) cannot grow memory without limit.
     """
 
-    def __init__(self, rate: float, burst: int) -> None:
+    def __init__(self, rate: float, burst: int, *, max_keys: int | None = None) -> None:
+        if max_keys is not None and max_keys <= 0:
+            raise ValueError("max_keys must be > 0")
         self.rate = float(rate)
         self.burst = int(burst)
+        self.max_keys = max_keys
         self._buckets: dict[str, TokenBucket] = {}
         self._lock = asyncio.Lock()
 
@@ -199,6 +204,9 @@ class TokenBucketRegistry:
         async with self._lock:
             bucket = self._buckets.get(key)
             if bucket is None:
+                if self.max_keys is not None and len(self._buckets) >= self.max_keys:
+                    oldest = next(iter(self._buckets))
+                    del self._buckets[oldest]
                 bucket = TokenBucket(rate=self.rate, burst=self.burst)
                 self._buckets[key] = bucket
         # Consume OUTSIDE the registry-wide lock: each bucket serialises its own

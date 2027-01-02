@@ -515,6 +515,7 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     env_vars: dict[str, str] | None = None
     context_files: dict[str, str] | None = None
     timeout_seconds: int | None = Field(default=None, ge=60, le=604800)
+    input_schema_json: dict[str, Any] | None = None
     output_schema_json: dict[str, Any] | None = None
     # FAR-900: node-level schema translation profile (API PipelineGraphNode twin).
     # Absent/None = verbatim. Declared here so the CLI does not reject a saved
@@ -666,6 +667,8 @@ class ApplyGraphEdge(BaseModel):
     condition_expression: str | None = Field(default=None, max_length=500)
     retry: dict[str, Any] | None = None
     on_failure_target: str | None = Field(default=None, max_length=64)
+    max_iterations: int | None = None
+    default_target: str | None = Field(default=None, max_length=64)
     source_port: str = "out"
     target_port: str = "in"
 
@@ -676,6 +679,13 @@ class ApplyGraphEdge(BaseModel):
         from farna.core.pipeline_engine.retry_compensation import validate_edge_retry_field
 
         return validate_edge_retry_field(value)
+
+    @field_validator("max_iterations", mode="before")
+    @classmethod
+    def _validate_max_iterations(cls, value: Any) -> Any:
+        from farna.core.graph_validator._types import validate_edge_max_iterations
+
+        return validate_edge_max_iterations(value)
 
     @model_validator(mode="after")
     def _reject_retry_with_compensation(self) -> ApplyGraphEdge:

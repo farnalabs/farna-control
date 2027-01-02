@@ -164,6 +164,7 @@ from farna.api.routes.system_maps import router as system_maps_router
 from farna.api.routes.tags import router as tags_router
 from farna.api.routes.teams import router as teams_router
 from farna.api.routes.templates import router as templates_router
+from farna.api.routes.tool_events import router as tool_events_router
 from farna.api.routes.triggers import pipeline_triggers_router
 from farna.api.routes.triggers import router as triggers_router
 from farna.api.routes.variant_batches import router as variant_batches_router
@@ -876,14 +877,15 @@ async def _seed_system_schemas(settings: Settings) -> None:
 
     The org enumeration and the system-account resolution are ORG-LESS phases
     (one read-only transaction, unbound): a failure there has no organisation
-    to attribute and keeps the announced ``no_org_context`` drop. Each org then
-    seeds in its OWN transaction inside a per-org ``try/except`` (FAR-1546), so
-    one org's failure is logged and skipped instead of aborting the remaining
-    orgs — previously the whole loop shared a single transaction, so the first
-    failure poisoned it for every org after it and bubbled to ``_boot_seed``'s
-    org-less ``startup.seed_failed``. The per-org tick binds the org context
-    (FAR-1539) so ``system_schemas.seed_org_failed`` is ATTRIBUTED by
-    ``ErrorTrackingLogHandler`` instead of dropped as ``no_org_context``.
+    to attribute and is retained as an unattributed ERROR record, never guessed
+    to an organisation. Each org then seeds in its OWN transaction inside a
+    per-org ``try/except`` (FAR-1546), so one org's failure is logged and
+    skipped instead of aborting the remaining orgs — previously the whole loop
+    shared a single transaction, so the first failure poisoned it for every org
+    after it and bubbled to ``_boot_seed``'s org-less ``startup.seed_failed``.
+    The per-org tick binds the org context (FAR-1539) so
+    ``system_schemas.seed_org_failed`` is attributed to that org by
+    ``ErrorTrackingLogHandler``.
     """
     import uuid as _uuid
 
@@ -925,10 +927,10 @@ async def _seed_system_schemas(settings: Settings) -> None:
 
     for org_id in org_ids:
         # FAR-1546: bind THIS org for the whole per-org tick so
-        # ``system_schemas.seed_org_failed`` is attributed by
-        # ErrorTrackingLogHandler instead of dropped as no_org_context.
-        # ``_bound_org`` resets in finally, so the org-less phases above and
-        # the next org's tick never inherit the binding.
+        # ``system_schemas.seed_org_failed`` is attributed to that org by
+        # ErrorTrackingLogHandler; unbound ERROR records are retained with
+        # absent attribution. ``_bound_org`` resets in finally, so the org-less
+        # phases above and the next org's tick never inherit the binding.
         async with _bound_org(org_id):
             try:
                 async with factory() as session, session.begin():
@@ -1592,14 +1594,20 @@ app.add_middleware(RejectNullByteQueryMiddleware)
 # AuthenticationOrderMiddleware below (so an unauthenticated caller is answered
 # 401 first - FAR-2952's contract).
 app.add_middleware(StrictQueryParameterMiddleware)
+# Deprecation answers a past-sunset 410 Gone before routing, so it belongs
+# INSIDE AuthenticationOrderMiddleware (registered below): an unauthenticated
+# caller must receive 401, never 410, on a guarded API route. It sits OUTSIDE
+# the query guards so their authenticated 422 answers still carry the
+# deprecation headers.
+app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 # FAR-2952: authentication must answer before request validation on the API
 # surface. This middleware is registered BEFORE CorrelationIdMiddleware so it
 # ends up OUTSIDE the NUL-byte query guard (rejecting `?cursor=%00` with 401
 # instead of 422 for an unauthenticated caller) and INSIDE the correlation id
 # (so its 401 carries the same request_id / X-Request-ID as every other error).
 # Starlette wraps in reverse registration order, so the order here reads
-# innermost-first: NUL guard, strict query parameters, authentication, then
-# correlation id.
+# innermost-first: NUL guard, strict query parameters, deprecation,
+# authentication, then correlation id.
 app.add_middleware(AuthenticationOrderMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]
@@ -1626,12 +1634,6 @@ app.add_middleware(ScimTokenOverrideMiddleware)  # type: ignore[arg-type]
 # rate-limit 429 carry the request correlation id.
 app.add_middleware(ScimRefusalAuditMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
-app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
-DeprecationHeaderMiddleware.deprecate(
-    "/api/v1/system-admin/config",
-    sunset="2027-01-01",
-    migration_url="/docs/operations/migrations/v1-config-to-admin",
-)
 app.add_middleware(SecurityHeadersMiddleware)  # type: ignore[arg-type]
 app.add_middleware(CatchAllMiddleware)
 app.add_middleware(ShutdownMiddleware, manager=_shutdown_manager)
@@ -1708,6 +1710,7 @@ app.include_router(composite_templates_router)
 app.include_router(connectors_router)
 app.include_router(contributions_router)
 app.include_router(runs_router)
+app.include_router(tool_events_router)
 app.include_router(agent_activity_router)
 app.include_router(detection_only_router)
 app.include_router(workspace_rules_router)

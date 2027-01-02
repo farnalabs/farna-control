@@ -89,6 +89,95 @@ The reusable snippets are shared, never a second parent:
 
 The seed snippets for a shared preset or scoped guidance carry the same slug, version and body wherever they are attached, so materialisation reuses one snippet version across the specializations. No generic always-on lens is attached.
 
+## Starter Factory collection and generic recipes
+
+The default starter package is the **Starter Factory** collection (`starter-factory`) plus three recipe pipeline templates. The collection is the generic-role-first default; stack specializations remain separate optional primitives/packs and are never included in it.
+
+| Primitive | Slug | Role |
+|---|---|---|
+| Collection | `starter-factory` | Pins `implementer-base`, `reviewer-base` and `fixer-base` v1 before `implementer`, `reviewer` and `fixer` v1. Installs the generic roles and their shared snippets; no connector requirement. |
+| Pipeline template | `starter-issue-to-pr-pipeline` | Generic implementer -> generic reviewer (conditional request-changes branch) -> generic fixer loop, with a HITL approval gate. |
+| Pipeline template | `starter-pr-review-pipeline` | Read-only generic reviewer. |
+| Pipeline template | `starter-fix-ci-pipeline` | Generic fixer for a failing CI check. |
+
+The collection carries the three non-executable blueprints and the three executable generic roles only. Its snippets are the shared delivery set: the role contracts (`implementer-role`, `reviewer-role`, `fixer-role`), `agent-work-contract`, `agent-evidence-honesty`, `agent-scope-discipline`, `agent-stop-safety`, `reviewer-verdict-contract` and the generic `generic-check-discovery-guidance` attached to the generic roles. No Python or TypeScript/Vue stack preset or stack agent is part of the default collection. The collection has one prerequisite, a model backend, and declares no connector requirement.
+
+Install order puts each base blueprint before its child, so a fresh organisation materialises all three bases before the generic roles with the pinned `parent_version_id` links resolved. The installed agents are ordinary editable rows, the catalogue agent primitives remain copyable, and installation is idempotent per (organisation, collection, version).
+
+Each recipe is a `pipeline_template` whose `sandbox_agent` nodes reference a generic role with `agent_slug` and `agent_version` (the generic role's published agent version). The installer resolves that reference at install time:
+
+- when the target organisation already has an executable published harness agent with that slug and version number, the node pins that existing agent id and version id and the recipe installs no duplicate agent;
+- otherwise the installer resolves the generic role's parent chain from the built-in catalogue, materialises each ancestor before the child (the same base-before-child order the planned-parent preflight validates), and binds the node to the materialised role.
+
+Recipe graph nodes never bind a non-executable blueprint. Each recipe declares its GitHub connector requirement as install metadata (capabilities and a description) without a node `connector_binding`, so installation needs only a model backend; the connector checklist records the pending GitHub requirement after install. Recipes use the default Bundled Runner conventions on `sandbox_agent` nodes (`template_id: opencode`, `agent_commands: ["opencode run --model {{ model }}"]`, `model_class: builder`, `timeout_seconds: 1200`, no `environment_profile_id` so the deployment's default runner route applies) and an entry-node `input_schema_json` input contract. The Issue-to-PR conditional edge uses the reviewer verdict's `decision` from the run artifacts; the approval path ends at a HITL node with a description and `human_only: true`.
+
+Packaging claim rule: these entries are published as a working configured starter factory. Do not claim benchmark-efficacy superiority for the Starter Factory or its generic roles; efficacy measurement is a separate gate and no claim may be invented ahead of it.
+
+## Reviewer Starter optional stack pack and review pipeline
+
+The optional reviewer-only stack pack also ships as an installable built-in collection so a
+fresh organisation can install the reviewer specializations and a valid Review pipeline
+with only a model backend; running the review step needs a sandbox runner. It is an
+optional stack pack, not the default starter package (Starter Factory is the default), and
+it makes no efficacy claim:
+
+| Primitive | Slug | Notes |
+|---|---|---|
+| Collection | `reviewer-starter` | Name `Reviewer Starter`. Installs the reviewers only, not an implementer or fixer roster. |
+| Pipeline template | `reviewer-starter-review-pipeline` | Name `Reviewer Starter Review Pipeline`. One `sandbox_agent` review node (`template_id: opencode`, `timeout_seconds: 1200`, `model_class: builder`, `read_only: true`) with no `environment_profile_id`, so the deployment default route applies: the legacy E2B default unless an environment profile binding is configured on the node or pipeline (the Bundled Runner needs a bound `runner_docker` environment profile). |
+
+The collection pins the non-executable `reviewer-base` v1 blueprint first and then
+the review pipeline template. The template's review node references
+`python-reviewer` v1 by `agent_slug`/`agent_version` (the same library-agent
+reference the Starter Factory recipes use), so the base-first chain materialises
+from the catalogue and the node binds the Python reviewer; the template also
+embeds the `vue-typescript-reviewer` v1 definition (with `extends: {agent:
+reviewer-base, version: 1}`) so the collection installs both reviewers without an
+unreferenced agent pin emitting a second, disconnected agent node in the review
+pipeline. Because the bound reviewer is a slug/version reference rather than an
+`agent_index` into an embedded agent, a fresh organisation can also create a
+pipeline straight from the standalone template
+(`POST /api/v1/libraries/{id}/create-pipeline`); that standalone path leaves the
+node unbound, exactly as the Starter Factory recipes do, and creates no orphaned
+child agent without its base. Materialisation of the collection creates
+`reviewer-base` before the children and resolves each child's `parent_version_id`;
+the base blueprint is never bound to a graph node. The bundle carries the shared
+reviewer role, work, evidence, scope, safety and `reviewer-verdict-contract`
+snippets through the base, the Python stack preset and scoped migration safety
+guidance on the Python reviewer, and the TypeScript/Vue stack preset on the
+TypeScript/Vue reviewer. It declares no connector requirement, no secret reference
+and no MCP server, and ships no telemetry or hosted endpoint.
+
+The review node binds the Python reviewer by default. Because one template cannot
+choose Python or TypeScript/Vue for the repository automatically, both reviewers
+are installed and the collection and template carry a documented `reviewer_picker`
+mapping: `python` maps to `python-reviewer` v1 and `typescript-vue` maps to
+`vue-typescript-reviewer` v1. The pipeline editor offers no agent switcher for a
+bound `sandbox_agent` node (the picker only binds an unbound `agent` node), so
+repointing an installed review pipeline to the TypeScript/Vue reviewer is a graph
+edit: set the node's `agent_id` to the installed `vue-typescript-reviewer` (and
+clear or repoint its `agent_version_id` when the node carries a version pin)
+through `PUT /api/v1/pipelines/{pipeline_id}/graph` or the MCP
+`update_pipeline_graph` tool. Install is idempotent per (organisation, collection,
+version), and the
+installed agents and versions are ordinary editable rows and the catalogue agent
+primitives remain copyable. Preflight validates a bundle-internal parent (an
+earlier bundle agent that a later bundle agent extends) against the earlier
+agent's validated plan without writing, so a fresh organisation sees the
+collection as installable; a child extending a missing, unpublished or wrong-kind
+parent is still refused. Each planned parent is keyed on the slug the installer
+derives for it in the target organisation (the same `derive_imported_agent_slug`
+derivation, including the `-2`/`-3` suffix when an existing agent already holds
+the declared slug), so preflight and install use the same slug derivation for a
+bundle-internal parent.
+
+Backing claim: this pack is the reviewer-only slice backed by the FAR-3705
+per-target evidence — `python-reviewer` and `vue-typescript-reviewer` each passed
+the paired A/B gate individually. It is not a claim that the full six-agent roster
+is publishable: that baseline stays not publishable until the implementer and fixer
+targets pass, and this pack changes none of their definitions, thresholds or
+evidence.
+
 ## Permissions and interactive versus unattended runs
 
 The agent permission schema has coarse per-category values only: `read`, `write`, `edit`, `shell`, `network`, `mcp` and `task`, each `allow`, `ask` or `deny`. It cannot express command-level rules such as "allow tests but deny destructive shell", and no product mechanism auto-approves or filters individual commands. The catalogue therefore states the limitation instead of pretending to enforce a narrower rule.
@@ -122,7 +211,7 @@ A specialization extends exactly one published parent version through the existi
 - `farna-control apply` spells the same link as `extends: {agent: <parent-slug>, version: <parent-version-no>}` and resolves it to the parent version id.
 - A library or bundle agent entry may declare `extends: {agent: <parent-slug>, version: <parent-version-no>}` or a `parent_version_id` UUID. The transfer planner resolves either form to `parent_version_id` before writing the version. An export emits both `parent_version_id` and the portable `extends` reference, and `extends` takes precedence when both are present. For a child version (`parent_version_id` set), the export carries only the child's own snippet, file, MCP and secret-reference operations from its database child rows, preserving their operation modes (`include`/`override`/`remove`, plus `append` for snippets and `repin` for MCP servers) and the child's own version fields (with the same agent-row fallback for unset `prompt_template`, `token_budget` and `agent_commands` that a parentless export uses); inherited composition is not flattened, so a published specialization export re-imports over its parent without duplicate-target errors. A parentless version exports its resolved composition.
 
-The parent version must already exist in the target organisation, so materialise or install the base version before installing or importing a child entry (for a built-in blueprint, include it as a non-executable agent entry in a workflow bundle or a library collection with graph-producing pins, as described above). The parent version must already exist in the target organisation before the child entry is installed or imported; a bundle or collection that relies on a parent created earlier in the same bundle is not a supported configuration. The parent must be a published version of the same kind in the same organisation. The model rejects an unpublished parent (`agent_version_unpublished`), a wrong-kind parent (`agent_kind_mismatch`), and a parent cycle (`agent_parent_cycle`); the composition resolver and the version service enforce these rules (`backend/src/farna/core/agent_composition.py`, `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_version_transfer.py`).
+The parent version must exist in the target organisation before the child entry is installed or imported, or be materialised earlier in the same bundle or collection with the base ordered before its child (for a built-in blueprint, include it as a non-executable agent entry in a workflow bundle or a library collection with graph-producing pins, as described above). A bundle or collection that orders a base before its child in the same install is supported: materialisation publishes the parent before the child, and preflight resolves each later child against the earlier bundle parent's validated plan without writing, keyed on the slug install will actually assign (including the org-collision suffix). A child that extends a missing, unpublished or wrong-kind parent is still refused. The parent must be a published version of the same kind in the same organisation. The model rejects an unpublished parent (`agent_version_unpublished`), a wrong-kind parent (`agent_kind_mismatch`), and a parent cycle (`agent_parent_cycle`); the composition resolver and the version service enforce these rules (`backend/src/farna/core/agent_composition.py`, `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_version_transfer.py`).
 
 A second parent is not supported. Cross-cutting checks such as migration safety are attached as reusable guidance snippets (scoped where they apply to specific paths) or published as dedicated specializations of the same base. They are never expressed as a second base.
 

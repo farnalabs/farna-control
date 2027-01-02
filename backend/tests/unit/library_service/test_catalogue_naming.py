@@ -1,17 +1,3 @@
-"""FAR-2941: catalogue naming, prerequisites and count pins.
-
-The shipped catalogue is the public set of built-in library entries. This
-module pins the three things the naming pass settled:
-
-* the real counts (fourteen collections among seventy-six built-in
-  primitives, and Simplest Workflow is a workflow, not a collection);
-* every collection states its own prerequisites in ``content_json`` so a card
-  can show the cost of the entry before a user installs it;
-* no internal recipe number or ticket identifier reaches the buyer-visible
-  name or description, and the two category-creating entries name their
-  closest comparison and say plainly that they are not that shape.
-"""
-
 from __future__ import annotations
 
 import re
@@ -21,8 +7,8 @@ from farna.core.library_service import _BUILTIN_PRIMITIVES
 from farna.core.library_service._seed_data import _BUILTIN_BY_ID, _BUILTIN_BY_SLUG
 
 _COLLECTION_TYPE = "library_collection"
-_EXPECTED_COLLECTIONS = 14
-_EXPECTED_PRIMITIVES = 76
+_EXPECTED_COLLECTIONS = 17
+_EXPECTED_PRIMITIVES = 85
 
 # Buyer-visible copy lives in these four places: the row name/description and
 # the copies the collection's content carries for the card/detail/API readers.
@@ -68,6 +54,12 @@ def test_builtin_catalogue_ids_are_unique_and_indexed() -> None:
     }
     for slug, expected_id in stack_ids.items():
         assert str(_BUILTIN_BY_SLUG[("agent", slug)].id) == expected_id
+    reviewer_starter_ids = {
+        ("pipeline_template", "reviewer-starter-review-pipeline"): "00000000-0000-0000-0000-000000000100",
+        ("library_collection", "reviewer-starter"): "00000000-0000-0000-0000-000000000101",
+    }
+    for key, expected_id in reviewer_starter_ids.items():
+        assert str(_BUILTIN_BY_SLUG[key].id) == expected_id
     generic_role_ids = {
         "implementer": "00000000-0000-0000-0000-0000000000bb",
         "reviewer": "00000000-0000-0000-0000-0000000000bc",
@@ -75,6 +67,14 @@ def test_builtin_catalogue_ids_are_unique_and_indexed() -> None:
     }
     for slug, expected_id in generic_role_ids.items():
         assert str(_BUILTIN_BY_SLUG[("agent", slug)].id) == expected_id
+    starter_factory_ids = {
+        ("pipeline_template", "starter-issue-to-pr-pipeline"): "00000000-0000-0000-0000-000000000130",
+        ("pipeline_template", "starter-pr-review-pipeline"): "00000000-0000-0000-0000-000000000131",
+        ("pipeline_template", "starter-fix-ci-pipeline"): "00000000-0000-0000-0000-000000000132",
+        ("library_collection", "starter-factory"): "00000000-0000-0000-0000-000000000133",
+    }
+    for key, expected_id in starter_factory_ids.items():
+        assert str(_BUILTIN_BY_SLUG[key].id) == expected_id
 
 
 def test_simplest_workflow_is_a_workflow_not_a_collection() -> None:

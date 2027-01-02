@@ -1397,7 +1397,7 @@ async def test_executor_ignores_non_find_and_fix_or_malformed_snapshot_config() 
     for snapshot in (
         SimpleNamespace(config_json=None),
         SimpleNamespace(config_json={}),
-        SimpleNamespace(config_json={"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}),
+        SimpleNamespace(config_json={"other": 1}),
     ):
         result = await executor._execute_onboarding_job_run(snapshot=snapshot, **base)
         assert result is None
@@ -2562,6 +2562,85 @@ async def test_resolve_workspace_root_requires_exact_allowlisted_folder_and_writ
     assert isinstance(adapter, _LocalCodeSourceAdapter)
 
 
+async def test_resolve_workspace_root_reports_missing_allowlisted_folder(tmp_path: Path) -> None:
+    folder_path = tmp_path / "vanished"
+    folder_path.mkdir()
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(folder_path)}, policy=policy)
+    folder = SimpleNamespace(id=uuid.uuid4(), path=str(folder_path), read_only=False)
+
+    async def _list_and_remove(*_args: Any, **_kwargs: Any) -> list[Any]:
+        folder_path.rmdir()
+        return [folder]
+
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(side_effect=_list_and_remove)),
+        pytest.raises(FindFixError, match="workspace_path_not_found") as excinfo,
+    ):
+        await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    message = str(excinfo.value)
+    assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "allowlisted workspace folder is invalid" in message
+    assert "workspace_path_changed" not in message
+    assert str(folder_path) not in message
+    assert excinfo.value.__cause__ is not None
+
+
+async def test_resolve_workspace_root_reports_allowlisted_folder_that_is_not_a_directory(tmp_path: Path) -> None:
+    folder_path = tmp_path / "replaced-with-file"
+    folder_path.mkdir()
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(folder_path)}, policy=policy)
+    folder = SimpleNamespace(id=uuid.uuid4(), path=str(folder_path), read_only=False)
+
+    async def _list_and_replace_with_file(*_args: Any, **_kwargs: Any) -> list[Any]:
+        folder_path.rmdir()
+        folder_path.write_text("not a directory", encoding="utf-8")
+        return [folder]
+
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(side_effect=_list_and_replace_with_file)),
+        pytest.raises(FindFixError, match="workspace_path_not_directory") as excinfo,
+    ):
+        await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    message = str(excinfo.value)
+    assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "allowlisted workspace folder is invalid" in message
+    assert "workspace_path_changed" not in message
+    assert str(folder_path) not in message
+    assert excinfo.value.__cause__ is not None
+
+
 async def test_resolve_workspace_root_refuses_retargeted_allowlisted_symlink(tmp_path: Path) -> None:
     original = tmp_path / "original"
     replacement = tmp_path / "replacement"
@@ -2589,22 +2668,130 @@ async def test_resolve_workspace_root_refuses_retargeted_allowlisted_symlink(tmp
 
     policy = _policy()
     request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(original)}, policy=policy)
-    folder = SimpleNamespace(path=str(original), read_only=False)
+    folder = SimpleNamespace(id=uuid.uuid4(), path=str(original), read_only=False)
     with (
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder])),
         pytest.raises(FindFixError, match="workspace_path_changed") as excinfo,
     ):
         await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "no longer resolves to its stored path" in str(excinfo.value)
 
     valid = tmp_path / "valid"
     valid.mkdir()
     valid_request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(valid)}, policy=policy)
-    valid_folder = SimpleNamespace(path=str(valid), read_only=False)
+    valid_folder = SimpleNamespace(id=uuid.uuid4(), path=str(valid), read_only=False)
     with (
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder, valid_folder])),
     ):
         adapter = await resolve_code_source_adapter(valid_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    assert isinstance(adapter, _LocalCodeSourceAdapter)
+
+
+async def test_resolve_workspace_root_allows_valid_folder_when_other_folder_retargeted_to_it(tmp_path: Path) -> None:
+    valid = tmp_path / "valid"
+    valid.mkdir()
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    shadow.rmdir()
+    try:
+        shadow.symlink_to(valid, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(valid)}, policy=policy)
+    shadow_folder = SimpleNamespace(id=uuid.uuid4(), path=str(shadow), read_only=False)
+    valid_folder = SimpleNamespace(id=uuid.uuid4(), path=str(valid), read_only=False)
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[shadow_folder, valid_folder])),
+    ):
+        adapter = await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    assert isinstance(adapter, _LocalCodeSourceAdapter)
+
+
+async def test_resolve_workspace_root_refuses_retargeted_requested_folder_among_valid_folders(tmp_path: Path) -> None:
+    valid = tmp_path / "valid"
+    valid.mkdir()
+    retargeted = tmp_path / "retargeted"
+    retargeted.mkdir()
+    retargeted.rmdir()
+    try:
+        retargeted.symlink_to(valid, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(retargeted)}, policy=policy)
+    valid_folder = SimpleNamespace(id=uuid.uuid4(), path=str(valid), read_only=False)
+    retargeted_folder = SimpleNamespace(id=uuid.uuid4(), path=str(retargeted), read_only=False)
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[valid_folder, retargeted_folder])),
+        pytest.raises(FindFixError, match="workspace_path_changed") as excinfo,
+    ):
+        await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    assert excinfo.value.error_code == "find_fix.workspace_invalid"
+    assert "no longer resolves to its stored path" in str(excinfo.value)
+
+
+async def test_resolve_workspace_root_allows_stored_folder_requested_via_symlink_alias(tmp_path: Path) -> None:
+    stored = tmp_path / "stored"
+    stored.mkdir()
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(stored, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(alias)}, policy=policy)
+    stored_folder = SimpleNamespace(id=uuid.uuid4(), path=str(stored), read_only=False)
+    with (
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[stored_folder])),
+    ):
+        adapter = await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     assert isinstance(adapter, _LocalCodeSourceAdapter)
 
 

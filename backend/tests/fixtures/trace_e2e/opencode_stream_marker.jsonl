@@ -1,0 +1,2 @@
+{"type":"error","sessionID":"ses_e2e_marker_2b14c0","timestamp":1792383279000,"error":{"name":"APIError","data":{"message":"Upstream request failed","statusCode":402}}}
+{"type":"step_finish","sessionID":"ses_e2e_marker_2b14c0","timestamp":1792383279100,"part":{"type":"step-finish","cost":0.000125,"tokens":{"input":250,"output":40,"total":290}}}

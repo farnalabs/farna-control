@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
@@ -138,6 +139,127 @@ def test_minted_token_is_redeemed_and_host_credential_injected(monkeypatch: pyte
     assert _PROVIDER_SECRET not in response.text
     assert fake_client.closed is True
     assert pinned.await_args.kwargs["timeout"] == egress_route._UPSTREAM_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("endpoint_profile", "expected_url", "expected_networks", "expected_timeout"),
+    [
+        (
+            {"profile": "gateway", "base_url": "https://gateway.example.test/"},
+            "https://gateway.example.test/v1/chat/completions",
+            None,
+            egress_route._UPSTREAM_TIMEOUT_SECONDS,
+        ),
+        (
+            {"profile": "direct_provider", "provider": "groq", "base_url": "https://direct.example.test/v1/", "timeout_seconds": 30},
+            "https://direct.example.test/v1/chat/completions",
+            None,
+            30.0,
+        ),
+        (
+            {"profile": "gateway", "base_url": "http://127.0.0.1:8080"},
+            "http://127.0.0.1:8080/v1/chat/completions",
+            ("127.0.0.1/32", "::1/128"),
+            egress_route._UPSTREAM_TIMEOUT_SECONDS,
+        ),
+    ],
+)
+def test_sealed_endpoint_profile_routes_upstream_and_records_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint_profile: dict[str, Any],
+    expected_url: str,
+    expected_networks: tuple[str, ...] | None,
+    expected_timeout: float,
+) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        endpoint_profile=endpoint_profile,
+        now=_NOW,
+    )
+    fake_client = _FakeClient()
+    pinned = AsyncMock(return_value=fake_client)
+    monkeypatch.setattr(egress_route, "pinned_async_client", pinned)
+
+    response = TestClient(app).post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
+
+    assert response.status_code == 200
+    assert fake_client.requests[0]["url"] == expected_url
+    assert fake_client.requests[0]["headers"]["Authorization"] == f"Bearer {_PROVIDER_SECRET}"
+    assert pinned.await_args.kwargs["allow_networks"] == expected_networks
+    assert pinned.await_args.kwargs["timeout"] == expected_timeout
+
+
+@pytest.mark.transport_allow_live_http
+def test_loopback_gateway_profile_reaches_the_loopback_target_through_the_ssrf_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The validator accepts a loopback gateway URL, so the broker proxy must
+    pass the same permitted networks to the pinned client; without that the
+    SSRF floor refuses the validated profile at connect time (502)."""
+    from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
+
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    with LocalModelEndpointTarget() as target:
+        issued = broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            org_id=_ORG_ID,
+            host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+            endpoint_profile={"profile": "gateway", "base_url": target.base_url},
+            now=_NOW,
+        )
+        response = TestClient(app).post(
+            _BROKER_URL,
+            headers={"Authorization": f"Bearer {issued.token}"},
+            content=b'{"model":"demo","messages":[{"role":"user","content":"hello"}]}',
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["choices"][0]["message"]["content"]
+
+
+async def test_route_records_the_sealed_endpoint_profile_name(
+    monkeypatch: pytest.MonkeyPatch,
+    model_call_captures: list[tuple[str | None, str, dict[str, Any]]],
+) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        node_id="node-4",
+        endpoint_profile={"profile": "gateway", "base_url": "https://gateway.example.test"},
+        now=_NOW,
+    )
+    fake_client = _FakeClient()
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+
+    async with _asgi_client() as client:
+        response = await client.post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
+
+    assert response.status_code == 200
+    assert fake_client.requests[0]["url"] == "https://gateway.example.test/v1/chat/completions"
+    await model_call_capture.drain_model_call_captures()
+    assert len(model_call_captures) == 1
+    payload = model_call_captures[0][2]
+    assert payload["endpoint_profile"] == "gateway"
+    assert validate_capture_payload("model_call_metadata", payload) == payload
+
+
+def test_upstream_url_for_rejects_an_invalid_sealed_endpoint_profile() -> None:
+    with pytest.raises(HTTPException, match=r"endpoint_profile\.invalid_endpoint") as exc_info:
+        egress_route._upstream_url_for(
+            "OPENCODE_API_KEY",
+            "v1/chat/completions",
+            endpoint_profile={"profile": "gateway", "base_url": "http://example.com"},
+        )
+    assert exc_info.value.status_code == 503
 
 
 def test_query_string_is_forwarded_to_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -578,6 +700,7 @@ async def test_route_records_observed_model_call_metadata_for_json_response(
     assert payload["total_tokens"] == 13
     assert payload["status"] == "succeeded"
     assert payload["node_id"] == "node-4"
+    assert "endpoint_profile" not in payload
     assert payload["run_id"] == _RUN_ID
     assert _PROVIDER_SECRET not in str(payload)
     assert token not in str(payload)

@@ -63,6 +63,14 @@ from farna.core.onboarding_jobs.preflight import (
     RunnerPreflightResponse,
     build_runner_preflight,
 )
+from farna.core.onboarding_jobs.review_pr import (
+    GeneratedReview,
+    ReviewJobError,
+    ReviewJobOutcome,
+    collect_review_context,
+    execute_review_job,
+    validate_generated_review,
+)
 from farna.core.onboarding_jobs.untrusted import (
     DATA_END,
     DATA_START,
@@ -96,10 +104,13 @@ __all__ = [
     "DeliverSandboxRunner",
     "DeliverWorkspacePreparation",
     "DuplicateOperationError",
+    "GeneratedReview",
     "JobKind",
     "OnboardingJobPolicy",
     "OnboardingJobPolicyError",
     "OperationRecord",
+    "ReviewJobError",
+    "ReviewJobOutcome",
     "RunnerPreflightRequest",
     "RunnerPreflightResponse",
     "allowed_scopes_for",
@@ -113,8 +124,10 @@ __all__ = [
     "build_audit_event",
     "build_prompt_input",
     "build_runner_preflight",
+    "collect_review_context",
     "data_boundary",
     "execute_deliver_job",
+    "execute_review_job",
     "generate_branch_name",
     "hash_input",
     "operation_key",
@@ -126,4 +139,5 @@ __all__ = [
     "validate_agent_claims",
     "validate_credential_scopes",
     "validate_deliver_input",
+    "validate_generated_review",
 ]

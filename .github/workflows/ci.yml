@@ -1,7 +1,8 @@
 name: "CI: Fast Validation"
 on:
   pull_request:
-    branches: [main]
+    # No base-branch filter (FAR-3843): a stacked PR whose base is a feature
+    # branch must run the same PR gates as a main-based PR.
   workflow_dispatch:
   # NOTE (2026-11-27): there is deliberately NO `push:` trigger. main can only
   # change through the batch merge pipeline, which validates the exact composed
@@ -1549,6 +1550,18 @@ jobs:
     #     and .github/scripts/coverage-thresholds.sh, the Sonar coverage
     #     exclusions, and the transport, contract-roundtrip, mutation,
     #     complexity, gitleaks, trivy, semgrep, lint and credential baselines.
+    #     The read-credential allowlist allows one justified addition: a NEW
+    #     human-only/non-mk_ read may be added as a 5-field `jwt_only` entry
+    #     with a reason and named owner (frozen header counts updated together)
+    #     ONLY when this PR carries the human-applied GitHub label
+    #     `read-credential-addition-approved`. The guard reads that label from
+    #     the trusted pull_request event payload available in this job and
+    #     binds it to that event's PR number; the merge train accepts it only
+    #     via `approved_read_credential_addition` (workflow input, default
+    #     empty, fail-closed): a JSON array of {"pr", "routes"} objects binding
+    #     each approved route to its owning PR, never a branch-wide boolean.
+    #     A removed label reverts to shrink-only; a kind change or non-SCIM
+    #     shared_secret addition always fails.
     #   * tests/unit/scripts/test_check_pipeline_heartbeat.py's manifest tests
     #     parse every .github/workflows/*.yml and assert each scheduled
     #     workflow is declared in .github/pipeline-heartbeat.json. A PR adding
@@ -1580,6 +1593,9 @@ jobs:
         working-directory: backend
         run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
       - name: Ratchet baselines are not loosened (every PR)
+        # GITHUB_EVENT_PATH/GITHUB_EVENT_NAME stay set so the read-credential
+        # guard reads the PR approval label from the trusted event payload; no
+        # approval env override is supplied on this path.
         working-directory: .
         shell: bash
         run: |

@@ -1159,6 +1159,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "list_instance_error_groups_api_v1_errors_instance_get",
     },
     {
+        "path": "/api/v1/errors/instance/{error_id}",
+        "method": "get",
+        "operation_id": "get_instance_error_group_detail_api_v1_errors_instance__error_id__get",
+    },
+    {
         "path": "/api/v1/errors/instance/{error_id}/events",
         "method": "get",
         "operation_id": "list_instance_error_events_api_v1_errors_instance__error_id__events_get",
@@ -2046,6 +2051,19 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "delete",
         "operation_id": "revoke_client_api_v1_admin_scim_clients__client_row_id__delete",
     },
+    {
+        # The opt-in agent trace settings extended update_observability_settings.
+        # The PUT needs an authenticated org admin plus a DB write, so pin the
+        # wire shape deterministically against ``OtelSettingsResponse``.
+        "path": "/api/v1/settings/observability",
+        "method": "put",
+        "operation_id": "update_observability_settings_api_v1_settings_observability_put",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/tool-events",
+        "method": "post",
+        "operation_id": "ingest_run_tool_event_api_v1_runs__run_id__tool_events_post",
+    },
     # FAR-2042 added the judge-backend registry (ADR 066 S3). Its JSON routes
     # are gated on the org-scoped typed_judge flag (default off) and need
     # seeded registry rows, so their wire shapes are pinned deterministically
@@ -2081,6 +2099,41 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/judge-backends/{backend_id}/activate",
         "method": "post",
         "operation_id": "activate_judge_backend_endpoint_api_v1_judge_backends__backend_id__activate_post",
+    },
+    # FAR-3679 definition workspace containment: the four definition families
+    # whose create/list handlers gained workspace_id, pinned deterministically.
+    {
+        "path": "/api/v1/external-agents",
+        "method": "get",
+        "operation_id": "list_external_agents_endpoint_api_v1_external_agents_get",
+    },
+    {
+        "path": "/api/v1/external-agents",
+        "method": "post",
+        "operation_id": "create_external_agent_endpoint_api_v1_external_agents_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/mcp-servers",
+        "method": "get",
+        "operation_id": "list_mcp_servers_endpoint_api_v1_mcp_servers_get",
+    },
+    {
+        "path": "/api/v1/mcp-servers",
+        "method": "post",
+        "operation_id": "create_mcp_server_endpoint_api_v1_mcp_servers_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/parameter-schemas",
+        "method": "get",
+        "operation_id": "list_parameter_schemas_endpoint_api_v1_parameter_schemas_get",
+    },
+    {
+        "path": "/api/v1/parameter-schemas",
+        "method": "post",
+        "operation_id": "create_parameter_schema_endpoint_api_v1_parameter_schemas_post",
+        "status": "201",
     },
 )
 
@@ -2431,6 +2484,29 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "email": "admin@example.com",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
     },
+    # The opt-in agent trace settings extended the observability wire shape.
+    # The PUT requires an authenticated org admin plus a DB write, so pin the
+    # deterministic ``OtelSettingsResponse`` shape (including the agent_trace
+    # block and its has_*_ref booleans, never the vault references themselves).
+    "/api/v1/settings/observability": {
+        "otlp_endpoint": "http://otel-collector:4318",
+        "otlp_headers": {"Authorization": "masked"},
+        "export_interval_seconds": 10,
+        "langsmith_enabled": False,
+        "has_langsmith_api_key": False,
+        "effective_otlp_endpoint": "http://otel-collector:4318",
+        "env_override_active": False,
+        "agent_trace": {
+            "enabled": True,
+            "provider": "langfuse",
+            "host": "https://langfuse.example.com",
+            "project_id": "contract-project",
+            "has_public_key_ref": True,
+            "has_secret_key_ref": True,
+            "has_read_public_key_ref": True,
+            "has_read_secret_key_ref": True,
+        },
+    },
     # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
     # every required wire key; a created pipeline has no graph yet and the two
     # node conversions return the graph they just rewrote, so empty lists are
@@ -2573,6 +2649,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "output_schema_id": None,
         "parameter_schema_id": None,
         "version": "1.0.0",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -2588,6 +2667,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "output_schema_id": None,
         "parameter_schema_id": None,
         "version": "1.0.0",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -4212,6 +4294,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "limit": 20,
         "offset": 0,
     },
+    "/api/v1/errors/instance/{error_id}": {
+        "id": "00000000-0000-0000-0000-0000000000e4",
+        "fingerprint": "contract-roundtrip-instance-fingerprint",
+        "status": "unresolved",
+        "level_peak": "error",
+        "count": 1,
+        "first_seen": "2026-01-02T03:04:05Z",
+        "last_seen": "2026-01-02T03:04:05Z",
+        "sample_event": None,
+        "assigned_to": None,
+    },
     "/api/v1/errors/instance/{error_id}/events": {
         "items": [
             {
@@ -5404,6 +5497,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "output_schema_id": None,
                 "parameter_schema_id": None,
                 "version": "1.0.0",
+                "visibility": "org",
+                "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
                 "created_by": "00000000-0000-0000-0000-000000000002",
                 "created_at": "2026-01-02T03:04:05Z",
                 "updated_at": "2026-01-02T03:04:05Z",
@@ -5424,12 +5520,23 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "output_schema_id": None,
         "parameter_schema_id": None,
         "version": "1.0.0",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/runs/{run_id}/work-items/enrichment": {"items": []},
     "/api/v1/runs/{run_id}/schema-enforcement": {},
+    "/api/v1/runs/{run_id}/tool-events": {
+        "status": "accepted",
+        "call_id": "call-1",
+        "seq": 1,
+        "provenance": "reported",
+        "witnessed_via": "opencode@1.2.3/plugin@abc123",
+        "stream_unavailable": False,
+    },
     "/api/v1/schemas": {
         "items": [
             {
@@ -5517,6 +5624,208 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/judge-backends/{backend_id}": _JUDGE_BACKEND_RESPONSE_SAMPLE,
     "/api/v1/judge-backends/{backend_id}/probe": {"ok": True, "detail": "linked model backend 'stub' is active"},
     "/api/v1/judge-backends/{backend_id}/activate": _JUDGE_BACKEND_RESPONSE_SAMPLE,
+    # FAR-3679 definition workspace containment samples.
+    "get /api/v1/external-agents": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract External Agent",
+                "runtime_kind": "opencode",
+                "host_descriptor": None,
+                "status": "active",
+                "discovery_provenance": "manual",
+                "first_seen": None,
+                "last_seen": None,
+                "visibility": "org",
+                "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/external-agents": {
+        "id": "00000000-0000-0000-0000-0000000000e1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract External Agent",
+        "runtime_kind": "opencode",
+        "host_descriptor": None,
+        "status": "active",
+        "discovery_provenance": "manual",
+        "first_seen": None,
+        "last_seen": None,
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/external-agents": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract External Agent",
+                "runtime_kind": "opencode",
+                "host_descriptor": None,
+                "status": "active",
+                "discovery_provenance": "manual",
+                "first_seen": None,
+                "last_seen": None,
+                "visibility": "org",
+                "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "get /api/v1/mcp-servers": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e2",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract MCP Server",
+                "transport": "http",
+                "endpoint": "https://mcp.example.com/sse",
+                "command": None,
+                "declared_scopes": [],
+                "owner_account_id": None,
+                "has_credentials": False,
+                "tools_json": [],
+                "tools_hash": None,
+                "approval_status": "unapproved",
+                "approved_by": None,
+                "approved_at": None,
+                "approved_hash": None,
+                "last_observed_at": None,
+                "visibility": "org",
+                "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/mcp-servers": {
+        "id": "00000000-0000-0000-0000-0000000000e2",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract MCP Server",
+        "transport": "http",
+        "endpoint": "https://mcp.example.com/sse",
+        "command": None,
+        "declared_scopes": [],
+        "owner_account_id": None,
+        "has_credentials": False,
+        "tools_json": [],
+        "tools_hash": None,
+        "approval_status": "unapproved",
+        "approved_by": None,
+        "approved_at": None,
+        "approved_hash": None,
+        "last_observed_at": None,
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/mcp-servers": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e2",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract MCP Server",
+                "transport": "http",
+                "endpoint": "https://mcp.example.com/sse",
+                "command": None,
+                "declared_scopes": [],
+                "owner_account_id": None,
+                "has_credentials": False,
+                "tools_json": [],
+                "tools_hash": None,
+                "approval_status": "unapproved",
+                "approved_by": None,
+                "approved_at": None,
+                "approved_hash": None,
+                "last_observed_at": None,
+                "visibility": "org",
+                "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "get /api/v1/parameter-schemas": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e3",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Parameter Schema",
+                "description": None,
+                "version": 1,
+                "parameters": [],
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "account_id": "00000000-0000-0000-0000-000000000002",
+                "visibility": "org",
+                "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/parameter-schemas": {
+        "id": "00000000-0000-0000-0000-0000000000e3",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Parameter Schema",
+        "description": None,
+        "version": 1,
+        "parameters": [],
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+    },
+    "/api/v1/parameter-schemas": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e3",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Parameter Schema",
+                "description": None,
+                "version": 1,
+                "parameters": [],
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "account_id": "00000000-0000-0000-0000-000000000002",
+                "visibility": "org",
+                "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
 }
 
 

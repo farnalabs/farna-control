@@ -314,6 +314,8 @@ class TestEdgeToPlainDict:
         edge.target_port = "in"
         edge.hitl_review_config = {"some": "config"}
         edge.condition_expression = "x > 0"
+        edge.max_iterations = 4
+        edge.default_target = "node-exit"
         d = _edge_to_plain_dict(edge)
         assert d["source_node_id"] == edge.source_node_id
         assert d["target_node_id"] == edge.target_node_id
@@ -322,6 +324,8 @@ class TestEdgeToPlainDict:
         assert d["target_port"] == "in"
         assert d["hitl_review_config"] == {"some": "config"}
         assert d["condition_expression"] == "x > 0"
+        assert d["max_iterations"] == 4
+        assert d["default_target"] == "node-exit"
 
     def test_defaults_ports_when_none(self) -> None:
         edge = MagicMock()

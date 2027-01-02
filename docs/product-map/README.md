@@ -250,6 +250,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 ### Build
 - **feat-dashboard** - Home dashboard and metrics overview - routes: `/`
 - **feat-pipelines** - Visual pipeline editor and composite editor (Node Categories deferred from the MVP nav – hidden via unreleased; see FAR-545) - routes: `/library/:id/create-pipeline`, `/pipelines`, `/pipelines/copy`, `/pipelines/:id/editor`, `/composites/:id/editor`
+- **feat-workspaces** - Workspace grouping container management page (Phase 1 org-visible workspaces; admins create, rename, describe, change visibility and delete) - routes: `/workspaces`
 - **feat-router** - Router decision nodes and branching in the execution graph (FAR-402 P1 / F2-A) - routes: `/pipelines`
 - **feat-library** - Reusable pipeline templates and library collections (collection authoring/publishing is flag-gated behind `library_collection`; see FAR-760) - routes: `/library/:id/create-pipeline`, `/library`, `/library/collections/new`, `/library/collections/:id`
 - **feat-library-collections** - Install, uninstall, and manage library collection installs into runnable org entities; install, uninstall, the install reads and the update preview/upgrade are ungated (a default organisation can consume a shipped collection), while collection authoring is gated behind `library_collection` (see FAR-760 / FAR-762 / FAR-764 / FAR-2839) - routes: `/library/collections/new`, `/library/collections/:id`
@@ -1614,6 +1615,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-router](pipelines/router-hitl-nodes.md) => PRD N/A
 - [feat-lifecycle-maps](pipelines/lifecycle-maps.md) => PRD N/A
 - [feat-system-maps](pipelines/system-maps.md) => PRD N/A
+- [feat-workspaces](workspaces/workspaces.md) => PRD N/A
 
 ### Schema & Data
 - [feat-schemas](schemas/schemas.md) => PRD N/A

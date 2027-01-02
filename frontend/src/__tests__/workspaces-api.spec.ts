@@ -6,7 +6,7 @@ vi.mock('../lib/api/client', () => ({
   api: { GET: mockGet },
 }))
 
-import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
+import { blockingPipelineCount, resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 
 function workspace(id: string, name: string) {
   return {
@@ -115,5 +115,37 @@ describe('resolveDefaultWorkspaceId', () => {
       code: 'workspace_multiple_defaults',
       message: 'Multiple workspaces are named Default; cannot choose one',
     })
+  })
+})
+
+describe('blockingPipelineCount', () => {
+  it('reads the count from the real problem detail body', () => {
+    const problem = {
+      type: 'urn:problem:conflict',
+      title: 'Conflict',
+      status: 409,
+      detail: 'Workspace cannot be deleted while 2 pipeline(s) reference it',
+      code: 'workspace_has_pipelines',
+    }
+    expect(blockingPipelineCount(problem, 9)).toBe(2)
+  })
+
+  it('ignores a phantom top-level pipeline_count field', () => {
+    const problem = {
+      detail: 'Workspace cannot be deleted while 3 pipeline(s) reference it',
+      pipeline_count: 99,
+    }
+    expect(blockingPipelineCount(problem, 9)).toBe(3)
+  })
+
+  it('falls back to the supplied item count when the detail has no count', () => {
+    expect(blockingPipelineCount({ detail: 'Workspace cannot be deleted' }, 4)).toBe(4)
+    expect(blockingPipelineCount({}, 7)).toBe(7)
+    expect(blockingPipelineCount('not an object', 5)).toBe(5)
+  })
+
+  it('returns null when neither the detail nor the fallback supplies a count', () => {
+    expect(blockingPipelineCount({ detail: 'Workspace cannot be deleted' }, null)).toBeNull()
+    expect(blockingPipelineCount(null, null)).toBeNull()
   })
 })

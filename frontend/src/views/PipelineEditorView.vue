@@ -1703,6 +1703,24 @@
               </div>
             </dd>
           </div>
+          <NodeAgentVersionSection
+            v-if="selectedNodeData.node_type === 'sandbox_agent'"
+            :node-id="selectedNodeData.id"
+            :agent-id="selectedNodeData.agent_id ?? null"
+            :agent-version-id="selectedNodeData.agent_version_id ?? null"
+            :agents="agents"
+            :agent-catalog-loaded="agentCatalogLoaded"
+            :versions="selectedNodeAgentVersions"
+            :versions-loading="selectedNodeAgentVersionsLoading"
+            :versions-error="selectedNodeAgentVersionsError"
+            :read-only="graphReadOnly"
+            :pending-version-required="isAgentVersionPending(selectedNodeData)"
+            :validation-issues="graphValidationIssues"
+            :save-error="saveGraphError"
+            :run-error="runError"
+            @update:selection="setSelectedNodeAgentSelection"
+            @retry-versions="reloadSelectedNodeAgentVersions"
+          />
           <!-- Runner (sandbox_agent): template, command, env, context -->
           <NodeRunnerSection
             v-if="showNodeRunnerControl && (selectedNodeData.node_type === 'sandbox_agent' || selectedNodeData.node_type === 'composite')"
@@ -1717,6 +1735,8 @@
             :validation-issues="graphValidationIssues"
             :snapshot-pins="viewSnapshot?.environment_profile_pins_json ?? null"
             :profiles-error="environmentProfilesStore.error"
+            :show-agent-summary="selectedNodeData.node_type === 'sandbox_agent'"
+            :agent-label="selectedNodeAgentSummaryLabel"
             @update:environment-profile-id="setSelectedNodeEnvironmentProfile"
             @retry-profiles="retryEnvironmentProfiles"
           />
@@ -2489,7 +2509,6 @@ import {
   findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
 } from '../composables/legacyHitlIssues'
 import { formatApiError, throwOnError } from '../lib/api/formatError'
-import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import { usePlanStore } from '../stores/planStore'
 
 import FormDialog from '../components/shared/FormDialog.vue'
@@ -2530,7 +2549,6 @@ import { randomUuid } from '../lib/randomId'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { spotlight } from '../composables/useSpotlight'
 import { useEnvironmentProfilesStore } from '../stores/environmentProfiles'
-import { NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
@@ -2540,15 +2558,19 @@ import PipelineGovernanceVisibility from '../components/pipeline/PipelineGoverna
 import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
 import PipelineQueuePriorityControl from '../components/pipeline/PipelineQueuePriorityControl.vue'
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
+import NodeAgentVersionSection from '../components/pipeline/NodeAgentVersionSection.vue'
 import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
+import { usePipelineEditorAgentVersion } from '../composables/usePipelineEditorAgentVersion'
 import {
-  type AgentRecord, type ConnectorRecord, type EditorEdge, type EditorNode, type ModelBackendRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
+  type AgentRecord, type EditorEdge, type EditorNode, type PipelineRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
 import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
 import { onTextInput, textValue } from './parameterValues'
+import { usePipelineEditorCatalog } from '../composables/usePipelineEditorCatalog'
 import { usePipelineEditorNodeInspector } from '../composables/usePipelineEditorNodeInspector'
+import { usePipelineEditorPipelineActions } from '../composables/usePipelineEditorPipelineActions'
 import { usePipelineEditorPipelineSettings } from '../composables/usePipelineEditorPipelineSettings'
 import { usePipelineEditorRunFlow } from '../composables/usePipelineEditorRunFlow'
 import { usePipelineEditorViewportFit } from '../composables/usePipelineEditorViewportFit'
@@ -2566,11 +2588,6 @@ const Select = AppSelect
  * focus-return wiring.
  */
 type ButtonInstance = InstanceType<typeof Button>
-
-// The legacy useApi `post` helper aborted every request after 30s; the typed
-// client has no deadline of its own, so the archive/pause toggles keep the
-// same bound and still surface an error if the request stalls.
-const TOGGLE_REQUEST_TIMEOUT_MS = 30000
 
 const { t } = useI18n()
 const { track } = useProductAnalytics()
@@ -2675,35 +2692,36 @@ const canvasAnnouncement = ref('')
 // padding these constants used to hand-write (see components/ui/Button.vue).
 const groupDividerClass = 'mx-0.5 hidden h-5 w-px shrink-0 bg-border md:block'
 
-const agents = ref<AgentRecord[]>([])
-const agentCatalogLoaded = ref(false)
-const connectors = ref<ConnectorRecord[]>([])
-const modelBackends = ref<ModelBackendRecord[]>([])
-// FAR-2891: whether the model-backend list was actually READ (not merely
-// empty). The model-backend PREREQUISITE is only claimed from an observed
-// empty list, never from a request that failed — a false "no model backend"
-// would send an operator to fix something that is already configured.
-const modelBackendsLoaded = ref(false)
-const schemas = ref<SchemaRecord[]>([])
-const snapshots = ref<SnapshotRecord[]>([])
-// FAR-1895: the newest SUBSTANTIVE version, resolved by a server-filtered
-// query (`exclude_created_kind=<NON_VERSION_CREATED_KINDS>` + `exclude_drafts`,
-// enough rows to survive the version-0 post-filter). Deliberately separate from
-// `snapshots` (the unfiltered catalog page the compare pickers use): the chip
-// must not depend on a substantive version happening to fall inside a
-// fixed-size page of run-streaked history.
-//
-// This is an AUXILIARY request. On failure `currentVersionSnapshot` falls back
-// to the substantive version in the already-loaded catalog; if that catalog's
-// first page has no substantive version, the chip is hidden and the failure is
-// surfaced via `versionChipError` / retry. It never serves a STALE version (the
-// loader clears `currentVersionSnapshots` on every failure).
-const currentVersionSnapshots = ref<SnapshotRecord[]>([])
-const versionChipError = ref<string | null>(null)
-// Monotonic token: loadCatalog re-runs on mount and after a rollback, so a
-// stale in-flight filtered response must never overwrite a newer one (same
-// guard as versionLookupToken for the `?version=` alias search).
-let versionChipToken = 0
+// Declared before useDataFetch: vue-query invokes the fetcher synchronously
+// during setup, and the fetcher + the loaders it calls (loadPipeline,
+// loadGraph, loadLifecycleMaps) read/write pageError — the binding must be
+// initialised before the fetcher can run.
+const pageError = ref<string | null>(null)
+// A failed PIPELINE-RECORD load is non-fatal: the graph and the editors below
+// it still work (the record only supplies the name and settings), so it is
+// surfaced as an inline banner instead of taking the page over. Kept separate
+// from `pageError`, which replaces the editor.
+const pipelineLoadError = ref<string | null>(null)
+
+const {
+  agents,
+  agentCatalogLoaded,
+  connectors,
+  modelBackends,
+  modelBackendsLoaded,
+  schemas,
+  snapshots,
+  currentVersionSnapshots,
+  versionChipError,
+  loadCatalog,
+  loadCurrentVersionSnapshot,
+} = usePipelineEditorCatalog({
+  pipelineId,
+  pageError,
+  setParamSchemas: (items) => {
+    paramSchemas.value = items
+  },
+})
 
 const showAgentPicker = ref(false)
 const showRevertDialog = ref(false)
@@ -2821,8 +2839,8 @@ const {
   openRunDialog,
   closeRunDialog,
   onRunDialogKeydown,
-  saveGraph,
-  triggerRun,
+  saveGraph: runFlowSaveGraph,
+  triggerRun: runFlowTriggerRun,
 } = usePipelineEditorRunFlow({
   pipelineId,
   pipeline,
@@ -2949,8 +2967,45 @@ const {
   pipeline,
   selectedNodeData,
   canUpdatePipeline,
-  loadPipeline,
+  loadPipeline: () => loadPipeline(),
   saveGraphError,
+})
+
+// FAR-3293: pipeline record lifecycle actions (load, rename, archive, pause,
+// resume, delete) live in usePipelineEditorPipelineActions. Called after the
+// settings and popovers composables so the four sync* helpers it calls on a
+// successful load are already declared; `loadPipeline` reaches popovers through
+// a getter for the same reason.
+const {
+  loadPipeline,
+  openRenameDialog,
+  handleRename,
+  handleArchive,
+  handleUnarchive,
+  handlePause,
+  handleResume,
+  handleDelete,
+} = usePipelineEditorPipelineActions({
+  pipelineId,
+  pageError,
+  pipelineLoadError,
+  pipeline,
+  maxDurationInput,
+  circuitBreakerInput,
+  maxAutonomyInput,
+  syncHitlReviewWindowFromPipeline,
+  syncQueueTimeoutFromPipeline,
+  syncOwnerTeamFromPipeline,
+  syncRetryPolicyFromPipeline,
+  renameName,
+  renameError,
+  showRenameDialog,
+  renaming,
+  canUpdatePipeline,
+  canDeletePipeline,
+  deleteError,
+  saveGraphError,
+  router,
 })
 
 const folders = ref<FolderItem[]>([])
@@ -3112,7 +3167,7 @@ const {
   edgeSaveError,
   onNodeClick,
   onEdgeClick,
-  saveEdgeConfig,
+  saveEdgeConfig: canvasSaveEdgeConfig,
   onPaneClick,
   onConnect,
 } = usePipelineEditorCanvasInteraction({
@@ -3143,6 +3198,36 @@ const {
   },
   showSaveAsDropdown,
   loadGraph,
+})
+
+const {
+  selectedNodeAgentVersions,
+  selectedNodeAgentVersionsLoading,
+  selectedNodeAgentVersionsError,
+  reloadSelectedNodeAgentVersions,
+  selectedNodeAgentSummaryLabel,
+  isAgentVersionPending,
+  setSelectedNodeAgentSelection,
+  saveGraph,
+  triggerRun,
+  saveEdgeConfig,
+} = usePipelineEditorAgentVersion({
+  pipeline,
+  agents,
+  rawNodes,
+  selectedNodeData,
+  graphReadOnly,
+  canRunPipeline,
+  canEditGraph,
+  isViewing: () => isViewing.value,
+  graphValidationIssues,
+  saveGraphError,
+  edgeSaveError,
+  runError,
+  runErrorNeedsModelBackend,
+  saveGraphImpl: runFlowSaveGraph,
+  triggerRunImpl: runFlowTriggerRun,
+  saveEdgeConfigImpl: canvasSaveEdgeConfig,
 })
 
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
@@ -3222,131 +3307,6 @@ async function loadGraph(preserveDraftOwnership = false): Promise<boolean> {
   } catch (e: unknown) {
     pageError.value = t('views.PipelineEditorView.failed_to_load_graph', { error: formatApiError(e) })
     return false
-  }
-}
-
-// FAR-1812: this list feeds the version chip / compare dropdown only. The
-// `?version=` alias does NOT resolve against it — it resolves through
-// resolveVersionAlias()'s own bounded search over the same endpoint (page 1
-// at page_size=100 + a binary search), so a partial or failed catalog load
-// can never make an existing deep version read as missing.
-//
-// FAR-1816/1817: the catalog fetches the same widened window the timeline
-// fetches (lib/pipelineVersion SNAPSHOT_PAGE_SIZE) for the compare pickers.
-//
-// FAR-1895: the CHIP does not read that window. Run-start snapshots are
-// created unconditionally per run and never pruned, so any fixed page can be
-// entirely `run` rows on a long-lived scheduled pipeline. The chip therefore
-// asks the server for the newest version directly — an `exclude_created_kind`
-// filter plus `exclude_drafts` — a query that cannot be starved by history
-// size. It is resolved by loadCurrentVersionSnapshot BELOW, on a request that
-// is STARTED alongside this catalog load but is NOT awaited by it: its failure
-// and its latency (including its own deadline) degrade the chip, never the
-// whole catalog.
-async function loadCatalog() {
-  pageError.value = null
-  modelBackendsLoaded.value = false
-  // FAR-1895: start the chip's candidate request CONCURRENTLY with the catalog
-  // and DO NOT await it. It is an independent auxiliary request; a stalled
-  // filtered query sits until its own request deadline, and awaiting it here
-  // (as this previously did) carried that deadline onto the editor's load —
-  // loadCatalog is one leg of the useDataFetch Promise.all, so the whole-page
-  // spinner waited on it. The catalog below resolves and the editor paints
-  // without this request; the chip resolves or degrades when it settles.
-  // loadCurrentVersionSnapshot records its own failure in `versionChipError`
-  // and never rejects, so this can neither blank the catalog nor produce an
-  // unhandled rejection.
-  void loadCurrentVersionSnapshot()
-  try {
-    const [agentsResult, c, mb, s, snaps, ps] = await Promise.all([
-      withTimeout((signal) => api.GET('/api/v1/agents', { signal }).then((r) => {
-        if (r.error) throw new Error('agents request failed')
-        return { loaded: true, items: r.data?.items ?? [] }
-      })).catch(() => ({ loaded: false, items: [] })),
-      withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
-      withTimeout((signal) => fetchAllModelBackends({ signal, requireOkResponse: true })
-        .then((items) => {
-          modelBackendsLoaded.value = true
-          return items
-        })
-        .catch(() => [])),
-      withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
-      withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
-        params: { path: { pipeline_id: pipelineId }, query: { page_size: SNAPSHOT_PAGE_SIZE } },
-        signal,
-      }).then(r => r.data?.items ?? [])).catch(() => []),
-      withTimeout((signal) => api.GET('/api/v1/parameter-schemas', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
-    ])
-    agents.value = agentsResult.items
-    // FAR-2901: gate the "no agents yet - create one" empty-state on the
-    // catalog having actually loaded. `agents` is `[]` both when the org has no
-    // agents and when the request failed, so the bare length is not an
-    // authoritative empty signal.
-    agentCatalogLoaded.value = agentsResult.loaded
-    connectors.value = c
-    modelBackends.value = mb
-    schemas.value = s
-    snapshots.value = snaps.filter((sn) => sn.snapshot_version > 0)
-    paramSchemas.value = ps
-  } catch (e) {
-    console.warn('Failed to load pipeline data', e)
-  }
-}
-
-/**
- * FAR-1895: resolve the newest VERSION (substantive kind, not a draft) with a
- * server-filtered query that no run streak can starve.
- *
- * Failure handling is the point of this helper. The typed client returns
- * `{ error }` WITHOUT throwing on 4xx/5xx, and `withTimeout` can reject on its
- * own deadline, so both HTTP failures and timeouts are caught here and recorded
- * in `versionChipError`. `currentVersionSnapshots` is CLEARED on failure — not
- * merely left untouched — so `currentVersionSnapshot` falls back to the
- * already-loaded unfiltered catalog even when a PREVIOUS query succeeded. That
- * matters after a rollback: the reload re-queries this endpoint, and without the
- * clear a failed re-query would keep serving the pre-rollback version. On
- * failure the chip falls back to the substantive version in the loaded catalog;
- * if the catalog's first page has no substantive version, the chip is hidden and
- * the failure is surfaced via `versionChipError` / retry. It never serves a
- * STALE version.
- */
-async function loadCurrentVersionSnapshot() {
-  const token = ++versionChipToken
-  versionChipError.value = null
-  try {
-    // page_size 2, not 1: the shared client predicate post-filters
-    // `snapshot_version > 0` (a version-0 placeholder must never be the chip),
-    // so a single row could be consumed by that filter and collapse the chip.
-    // (pipeline_id, snapshot_version) is unique, so at most one version-0 row
-    // exists; two rows are enough to survive it. `exclude_drafts` keeps an
-    // in-progress autosave (created_kind='edit', real version) from being
-    // labelled the current version — the sibling channel resolver filters
-    // drafts the same way.
-    const { data, error } = await withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
-      params: {
-        path: { pipeline_id: pipelineId },
-        query: { page_size: 2, exclude_created_kind: [...NON_VERSION_CREATED_KINDS], exclude_drafts: true },
-      },
-      signal,
-    }))
-    if (token !== versionChipToken) return
-    if (error) {
-      // Clear the previous success FIRST. This ref is only reassigned on
-      // success, so without the clear a failed RE-query (e.g. the reload after
-      // a rollback) would leave the pre-rollback list in place; the `??` in
-      // currentVersionSnapshot prefers it over the fresh catalog, so the chip
-      // would show the OLD version and the documented catalog fallback would be
-      // unreachable. Emptying it makes the fallback real and the docstring true.
-      currentVersionSnapshots.value = []
-      versionChipError.value = formatApiError(error)
-      return
-    }
-    currentVersionSnapshots.value = (data?.items ?? []).filter((sn) => sn.snapshot_version > 0)
-  } catch (e: unknown) {
-    if (token !== versionChipToken) return
-    console.warn('Failed to resolve the pipeline version chip', e)
-    currentVersionSnapshots.value = []
-    versionChipError.value = formatApiError(e)
   }
 }
 
@@ -3443,7 +3403,7 @@ async function handleSaveAsComposite() {
   saving.value = true
   saveAsError.value = null
   try {
-    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/save-as-composite', {
+    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/save-as-composite', {
       params: { path: { pipeline_id: pipelineId } },
       body: {
         name: saveAsName.value,
@@ -3451,7 +3411,7 @@ async function handleSaveAsComposite() {
         selected_node_ids: saveAsSelectedNodeIds.value,
       },
       signal,
-    }))
+    })))
     showSaveAsComposite.value = false
     router.push({ name: 'library' })
   } catch (e: unknown) {
@@ -3471,7 +3431,7 @@ async function convertToAgent() {
   convertError.value = null
   try {
     const nodeId = selectedNodeData.value.id
-    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent', {
+    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent', {
       params: { path: { pipeline_id: pipelineId, node_id: nodeId } },
       body: {
         agent_id: pickerAgentId.value,
@@ -3490,7 +3450,7 @@ async function convertToAgent() {
         model_backend_id: selectedAgent.value?.model_backend_id ?? '',
       },
       signal,
-    }))
+    })))
     showAgentPicker.value = false
     await loadGraph()
     selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
@@ -3506,13 +3466,13 @@ async function revertToManual() {
   revertLoading.value = true
   try {
     const nodeId = selectedNodeData.value.id
-    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual', {
+    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual', {
       params: {
         path: { pipeline_id: pipelineId, node_id: nodeId },
         query: { snapshot_id: revertSnapshotId.value },
       },
       signal,
-    }))
+    })))
     showRevertDialog.value = false
     await loadGraph()
     selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
@@ -3520,128 +3480,6 @@ async function revertToManual() {
     revertError.value = formatApiError(e)
   } finally {
     revertLoading.value = false
-  }
-}
-
-async function loadPipeline() {
-  pageError.value = null
-  pipelineLoadError.value = null
-  try {
-    const { data, error: pipelineError } = await withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }))
-    // A non-2xx response RESOLVES with `error` set rather than throwing, so
-    // without this branch a 403/404/500 left `pipeline` null and the editor
-    // rendered nameless with no failure surface at all. It is non-fatal: the
-    // graph-driven editor stays usable and this banner offers the retry.
-    if (pipelineError) {
-      pipelineLoadError.value = t('views.PipelineEditorView.failed_to_load_pipeline', { error: formatApiError(pipelineError) })
-      return
-    }
-    pipeline.value = data
-    maxDurationInput.value = data?.max_duration_seconds ?? undefined
-    circuitBreakerInput.value = data?.circuit_breaker_threshold ?? ''
-    maxAutonomyInput.value = data?.max_autonomy_level ?? null
-    syncHitlReviewWindowFromPipeline()
-    syncQueueTimeoutFromPipeline()
-    syncOwnerTeamFromPipeline()
-    syncRetryPolicyFromPipeline()
-  } catch (e) {
-    pipelineLoadError.value = t('views.PipelineEditorView.failed_to_load_pipeline', { error: formatApiError(e) })
-  }
-}
-
-function openRenameDialog() {
-  renameName.value = pipeline.value?.name || ''
-  renameError.value = null
-  showRenameDialog.value = true
-}
-
-async function handleRename() {
-  if (!canUpdatePipeline.value) return
-  if (!renameName.value.trim()) return
-  renaming.value = true
-  renameError.value = null
-  try {
-    const { data } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { name: renameName.value.trim() },
-      signal,
-    }))
-    pipeline.value = data
-    showRenameDialog.value = false
-  } catch (e: unknown) {
-    renameError.value = formatApiError(e)
-  } finally {
-    renaming.value = false
-  }
-}
-
-async function handleArchive() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/archive', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-  } catch (e: unknown) {
-    pageError.value = t('views.PipelineEditorView.failed_to_archive_pipeline', { error: formatApiError(e) })
-  }
-}
-
-async function handleUnarchive() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/unarchive', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-  } catch (e: unknown) {
-    pageError.value = t('views.PipelineEditorView.failed_to_unarchive_pipeline', { error: formatApiError(e) })
-  }
-}
-
-// FAR-1530: pause/resume are in-place toolbar toggles, so their failures report
-// through the inline toolbar error (not `pageError`, which replaces the whole
-// editor and would drop the open graph over a failed toggle).
-async function handlePause() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/pause', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_pause_pipeline', { error: formatApiError(e) })
-  }
-}
-
-async function handleResume() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/resume', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_resume_pipeline', { error: formatApiError(e) })
-  }
-}
-
-async function handleDelete() {
-  if (!canDeletePipeline.value) return
-  deleteError.value = null
-  try {
-    await withTimeout((signal) => api.DELETE('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }))
-    router.push({ name: 'library' })
-  } catch (e: unknown) {
-    deleteError.value = formatApiError(e)
   }
 }
 
@@ -3736,17 +3574,6 @@ async function loadFolders() {
     console.warn('Failed to load folders', e)
   }
 }
-
-// Declared before useDataFetch: vue-query invokes the fetcher synchronously
-// during setup, and the fetcher + the loaders it calls (loadPipeline,
-// loadGraph, loadLifecycleMaps) read/write pageError — the binding must be
-// initialised before the fetcher can run.
-const pageError = ref<string | null>(null)
-// A failed PIPELINE-RECORD load is non-fatal: the graph and the editors
-// below it still work (the record only supplies the name and settings), so
-// it is surfaced as an inline banner instead of taking the page over. Kept
-// separate from `pageError`, which replaces the editor.
-const pipelineLoadError = ref<string | null>(null)
 
 // ---------------------------------------------------------------------------
 // FAR-1812: read-only historic version view.
