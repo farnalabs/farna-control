@@ -187,11 +187,14 @@ reference, the target release and the backup's completion time in UTC
 timestamp with an explicit UTC offset, converted to UTC>`, for example
 `backup=fly-postgres-backup:20270101T065627;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z`). The gate
 accepts the acknowledgement only when it names this target release and the
-backup was taken within the last 24 hours; a missing, malformed, stale or
+backup is at most 24 hours old; a missing, malformed, stale or
 future-dated timestamp is rejected. A fresh, at-head or ahead database needs no
 acknowledgement. A provider-managed backup is a valid recovery point: Fly
-Postgres WAL backups (`FullBackupFrequency 24h`, listed by
-`fly postgres backup list`), Fly Managed Postgres, or Railway Postgres. Record
+Postgres WAL backups (enable them with `fly postgres backup enable` -
+`fly postgres backup list` returns no rows until backups are enabled, and the
+CLI prints that fix; the full backup cadence is set with
+`fly postgres backup config update --full-backup-frequency 24h`), Fly Managed
+Postgres, or Railway Postgres. Record
 the newest DONE backup's id as the backup reference and its completion time in
 UTC as `backed_up_at`. The all-in-one image's `deploy/supervisor/entrypoint.sh`
 applies the same gate when `FARNA_CONTROL_SNAPSHOT_DIR` is unset.

@@ -118,7 +118,7 @@ heads`:
   `backup=<backup-reference>;release=<target-version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`
   (for example `backup=<backup-id>;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z`);
 - the gate accepts the acknowledgement only when it names this target release
-  and the backup was taken within the last 24 hours; a stale timestamp, a
+  and the backup is at most 24 hours old; a stale timestamp, a
   naive or unparseable timestamp, a placeholder, or a timestamp more than 5
   minutes in the future is rejected.
 
@@ -128,8 +128,11 @@ cluster or off Fly (and off Railway). Verify it (`pg_restore --list` for a
 `pg_dump` archive, or `farna-control restore <dir> --dry-run` for a
 `farna-control backup` directory) before you change anything. A
 provider-managed database backup is also a valid recovery point: Fly Postgres
-WAL backups (`FullBackupFrequency 24h`, listed by `fly postgres backup list`),
-Fly Managed Postgres, or Railway Postgres. Record the newest DONE backup's id
+WAL backups (enable them with `fly postgres backup enable` - `fly postgres
+backup list` returns no rows until backups are enabled, and the CLI prints
+that fix; the full backup cadence is set with `fly postgres backup config
+update --full-backup-frequency 24h`), Fly Managed Postgres, or Railway
+Postgres. Record the newest DONE backup's id
 as the backup reference and its completion time in UTC as `backed_up_at`. The
 24-hour window is strict against a 24-hour provider backup cadence, so the
 newest DONE provider backup can briefly be over 24 hours old just before the
@@ -1077,7 +1080,7 @@ volume to write a dump to). That out-of-band backup is now ENFORCED: when a
 migration is pending, the release command calls the shared gate
 (`farna.launcher.backup_gate`), which fails the deploy before any
 migration runs unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the backup
-reference, this release and a backup completion time within the last 24 hours.
+reference, this release and a backup completion time at most 24 hours old.
 The boot entrypoint
 (`deploy/fly/entrypoint.sh`) no longer migrates at all: an ahead database
 serves, an at-head database serves, and a behind database fails loudly naming
@@ -1109,18 +1112,23 @@ fallback migration is gone.
    `farna-control backup --db-url "$DATABASE_ADMIN_URL" --output-dir "<off-host-path>/pre-upgrade-<timestamp>"`
    and verify it with `farna-control restore <dir> --dry-run`. Store it off Fly.
    Expected: `pg_restore --list` (or the dry-run) exits 0. A provider-managed
-   backup is also a valid recovery point: Fly Postgres WAL backups
-   (`FullBackupFrequency 24h`) or Fly Managed Postgres. List the Fly Postgres
-   backups and take the newest DONE row's id as the backup reference and its
-   completion time in UTC as `backed_up_at`:
+   backup is also a valid recovery point: Fly Postgres WAL backups or Fly
+   Managed Postgres. `fly postgres backup list` prints no rows until backups
+   are enabled on the cluster with `fly postgres backup enable` (the CLI prints
+   that fix itself); the full backup cadence is set with
+   `fly postgres backup config update --full-backup-frequency 24h`. List the
+   Fly Postgres backups and take the newest DONE row's id as the backup
+   reference; its END TIME is printed in a non-RFC3339 format (for example
+   `Mon Jul 15 15:17:54 2024`), so convert END TIME to UTC ISO-8601 for
+   `backed_up_at`:
 
    ```bash
    fly postgres backup list -a <db-app>
    ```
 
-   For example, if the newest DONE row reports id `20270101T065627` completed
-   at `2027-01-01T06:56:27Z`, use `backup=20270101T065627` and
-   `backed_up_at=2027-01-01T06:56:27Z`.
+   For example, if the newest DONE row reports id `20270101T065627` with END
+   TIME `Fri Jan 1 06:56:27 2027`, that converts to `2027-01-01T06:56:27Z`,
+   giving `backup=20270101T065627` and `backed_up_at=2027-01-01T06:56:27Z`.
 
    Then set the acknowledgement for THIS target release and that backup time
    (the release command's gate error prints the exact `release=` value to use):
@@ -1132,8 +1140,8 @@ fallback migration is gone.
    ```
 
    Expected: the secret is set on the app. The gate accepts the acknowledgement
-   only when it names this target release and the backup was taken within the
-   last 24 hours; a stale timestamp (older than 24 hours, or more than 5 minutes
+   only when it names this target release and the backup is at most 24 hours
+   old; a stale timestamp (older than 24 hours, or more than 5 minutes
    in the future), a naive timestamp or a placeholder is rejected with the
    exact form to use. Update it for each schema-changing deploy. A fresh,
    at-head or ahead database needs no acknowledgement.
@@ -1183,8 +1191,8 @@ entrypoint rather than a Fly-style release command. Railway's boot has
 `FARNA_CONTROL_SNAPSHOT_DIR` unset (no durable snapshot directory), so the same
 shared gate runs before `alembic upgrade heads`: a pending migration fails the
 deploy before migrating unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the
-backup reference, this target release and a backup completion time within the
-last 24 hours.
+backup reference, this target release and a backup completion time at most 24
+hours old.
 
 The all-in-one image (`ghcr.io/farnalabs/farna-control`) runs
 `deploy/supervisor/entrypoint.sh` instead; with `FARNA_CONTROL_SNAPSHOT_DIR`
