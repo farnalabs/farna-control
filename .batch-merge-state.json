@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "bb87bfd75dd9d7f0b4ceb8d5c882a9946d4d692e",
-  "batch_head_sha": "f2777703149faa8b21359ed7c1677a48216488ca",
+  "batch_head_sha": "0262768fa5e5f17478c86721da2c0898b48a84f0",
   "batch_id": "1798890206-91f00ec5",
   "branch": "batch/1798890206-91f00ec5",
   "checkpointed_at": "2027-01-02T11:43:52Z",
@@ -167,13 +167,7 @@
       ],
       "number": 5102,
       "title": "fix(FAR-3850): move Directory membership check panel to bottom of Users page"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3841-worker-drain",
       "head_sha": "2b996885dadcd7a47dcff56c8d35c946321ff336",
@@ -189,8 +183,13 @@
       "title": "fix(FAR-3841): stop the SAQ runs worker claiming new sandbox runs during a deploy drain"
     }
   ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-02T11:43:55Z",
+  "updated_at": "2027-01-02T11:48:12Z",
   "version": 1
 }
