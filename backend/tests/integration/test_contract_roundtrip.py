@@ -3540,6 +3540,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "run_status": "complete",
                 "pass_rate": 0.5,
                 "total_cost_usd": 0.25,
+                "total_cost_label": "Recorded run cost",
                 "total_tokens": 42,
                 "node_token_usage": {_RUN_START_NODE_ID: {"total_tokens": 42}},
                 "check_results": [
@@ -3549,6 +3550,11 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                         "passed": True,
                         "score": 1.0,
                         "detail": None,
+                        "escalated": False,
+                        "cascade_heuristic": False,
+                        "vetoed": False,
+                        "cost_available": False,
+                        "cost_applicable": False,
                     }
                 ],
                 "node_outputs": None,
@@ -3853,6 +3859,11 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "passed": True,
                 "score": 0.9,
                 "detail": None,
+                "escalated": False,
+                "cascade_heuristic": False,
+                "vetoed": False,
+                "cost_available": False,
+                "cost_applicable": False,
                 "error_code": None,
                 "judge_confidence_kind": None,
                 "evaluated_at": "2026-01-02T03:04:05Z",
@@ -4704,7 +4715,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     # type). Multi-method paths also get a qualified "<method> <path>" key.
     "/api/v1/admin/billing/overview": {"plan_tier": "", "total_users": 0, "total_teams": 0, "total_pipelines": 0, "total_runs_this_month": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/dashboard/summary": {},  # FAR-3177 admin round-trip
-    "/api/v1/admin/checks/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0, "error_count": 0, "error_rate": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
     "/api/v1/admin/checks/okr-progress/{suite_id}": {"suite_id": "", "suite_name": "", "current_score": 0, "pass_threshold": 0, "trend": [], "trend_direction": "", "days_to_target": 0, "breach": False},  # FAR-3177 admin round-trip
     "/api/v1/admin/checks/regressions": {"alerts": [], "total_regressions": 0, "threshold": 0, "recent_window_ratio": 0, "lookback_days": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/hitl/overdue": {"claims": []},  # FAR-3177 admin round-trip
