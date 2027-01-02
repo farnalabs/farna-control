@@ -7,39 +7,62 @@ import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { nextTick } from 'vue'
+import type { components } from '../lib/api/schema'
+
+type ProblemDetail = components['schemas']['ProblemDetail']
+
+interface ApiResult {
+  data?: unknown
+  error?: Partial<ProblemDetail>
+}
+
+interface GetInit {
+  params?: unknown
+}
+
+interface CheckWriteBody {
+  config_json: Record<string, unknown>
+  [key: string]: unknown
+}
+
+interface WriteInit {
+  params?: unknown
+  body: CheckWriteBody
+}
+
+const { apiGet, apiPost, apiPut, apiDelete } = vi.hoisted(() => ({
+  apiGet: vi.fn<(url: string, init?: GetInit) => Promise<ApiResult>>(),
+  apiPost: vi.fn<(url: string, init: WriteInit) => Promise<ApiResult>>(),
+  apiPut: vi.fn<(url: string, init: WriteInit) => Promise<ApiResult>>(),
+  apiDelete: vi.fn<(url: string, init?: GetInit) => Promise<ApiResult>>(),
+}))
 
 vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
   api: {
-    GET: vi.fn(),
-    POST: vi.fn(),
-    PUT: vi.fn(),
+    GET: apiGet,
+    POST: apiPost,
+    PUT: apiPut,
     PATCH: vi.fn(),
-    DELETE: vi.fn(),
+    DELETE: apiDelete,
   },
 }))
 
 import CheckEditorView from '../views/CheckEditorView.vue'
 import enUS from '../locales/en-US.js'
-import { api } from '../lib/api/client'
 import {
   MAX_CHOICE_OPTIONS,
   MAX_SCORE_LEVELS,
   buildTypedJudgeConfig,
-  createDefaultDraft,
-  createQuestion,
+  type QuestionDraft,
+  type TypedJudgeDraft,
 } from '../components/check/typedJudge'
 import { usePlanStore } from '../stores/planStore'
 import fixtures from './fixtures/typed-judge-payload.json'
 
-const apiGET = api.GET as ReturnType<typeof vi.fn>
-const apiPOST = api.POST as ReturnType<typeof vi.fn>
-const apiPUT = api.PUT as ReturnType<typeof vi.fn>
-const apiDELETE = api.DELETE as ReturnType<typeof vi.fn>
-
 const CHECK_PUT_URL = '/api/v1/checks/{check_id}'
 
-function ok(data: unknown) {
+function ok(data: unknown): ApiResult {
   return { data, error: undefined }
 }
 
@@ -62,11 +85,11 @@ let checksList: Record<string, unknown>[] = []
 let modelBackends: Record<string, unknown>[] = []
 
 interface RouterOverrides {
-  modelBackends?: () => unknown
+  modelBackends?: () => ApiResult
 }
 
 function installRouter(overrides: RouterOverrides = {}) {
-  apiGET.mockImplementation(async (url: string) => {
+  apiGet.mockImplementation(async (url: string) => {
     if (url === '/api/v1/pipelines') {
       return ok({ items: [{ id: 'p1', name: 'P One', description: null }] })
     }
@@ -94,12 +117,12 @@ function installRouter(overrides: RouterOverrides = {}) {
     if (url === '/api/v1/admin/tiers') return ok({ tiers: [] })
     return ok({ items: [] })
   })
-  apiPOST.mockImplementation(async (url: string) => {
+  apiPost.mockImplementation(async (url: string) => {
     if (url === '/api/v1/checks') return ok({ id: 'new-check' })
     return ok({})
   })
-  apiPUT.mockImplementation(async () => ok({}))
-  apiDELETE.mockImplementation(async () => ok(null))
+  apiPut.mockImplementation(async () => ok({}))
+  apiDelete.mockImplementation(async () => ok(null))
 }
 
 const viewStubs = {
@@ -131,9 +154,72 @@ async function flush() {
 
 type ViewWrapper = ReturnType<typeof mountView>
 
+interface CheckEditorFormState {
+  name: string
+  node_id: string
+  check_type: string
+  config_json: string
+  pass_threshold: number
+}
+
+interface CheckEditorVm {
+  selectedPipelineId: string
+  onPipelineChange: () => Promise<void>
+  typedDraft: TypedJudgeDraft
+  mechanismOptions: { value: string; label: string }[]
+  onMechanismChange: (value: unknown) => void
+  onDeterministicTypeChange: (value: unknown) => void
+  setQuestionType: (question: QuestionDraft, value: unknown) => void
+  nextQuestionId: () => string
+  addOption: (question: QuestionDraft) => void
+  addLevel: (question: QuestionDraft) => void
+  form: CheckEditorFormState
+  formError: string | null
+  deterministicType: 'regex' | 'json_schema' | 'custom_function'
+  backingPreview: string
+}
+
+function isCheckEditorVm(value: unknown): value is CheckEditorVm {
+  if (typeof value !== 'object' || value === null) return false
+  if (!('form' in value) || typeof value.form !== 'object' || value.form === null) return false
+  if (!('typedDraft' in value) || typeof value.typedDraft !== 'object' || value.typedDraft === null) {
+    return false
+  }
+  if (!('mechanismOptions' in value) || !Array.isArray(value.mechanismOptions)) return false
+  return (
+    'selectedPipelineId' in value &&
+    'onPipelineChange' in value &&
+    typeof value.onPipelineChange === 'function' &&
+    'onMechanismChange' in value &&
+    typeof value.onMechanismChange === 'function' &&
+    'onDeterministicTypeChange' in value &&
+    typeof value.onDeterministicTypeChange === 'function' &&
+    'setQuestionType' in value &&
+    typeof value.setQuestionType === 'function' &&
+    'nextQuestionId' in value &&
+    typeof value.nextQuestionId === 'function' &&
+    'addOption' in value &&
+    typeof value.addOption === 'function' &&
+    'addLevel' in value &&
+    typeof value.addLevel === 'function' &&
+    'formError' in value &&
+    'deterministicType' in value &&
+    'backingPreview' in value
+  )
+}
+
+function vmOf(wrapper: ViewWrapper): CheckEditorVm {
+  const vm: unknown = wrapper.vm
+  if (!isCheckEditorVm(vm)) {
+    throw new Error('CheckEditorView vm is missing its expected setup state')
+  }
+  return vm
+}
+
 async function selectPipeline(wrapper: ViewWrapper) {
-  ;(wrapper.vm as unknown as { selectedPipelineId: string }).selectedPipelineId = 'p1'
-  await (wrapper.vm as unknown as { onPipelineChange: () => Promise<void> }).onPipelineChange()
+  const vm = vmOf(wrapper)
+  vm.selectedPipelineId = 'p1'
+  await vm.onPipelineChange()
 }
 
 async function openEditor(wrapper: ViewWrapper, checkId: string) {
@@ -142,12 +228,12 @@ async function openEditor(wrapper: ViewWrapper, checkId: string) {
   await flush()
 }
 
-function typedDraft(wrapper: ViewWrapper) {
-  return (wrapper.vm as unknown as { typedDraft: ReturnType<typeof createDefaultDraft> }).typedDraft
+function typedDraft(wrapper: ViewWrapper): TypedJudgeDraft {
+  return vmOf(wrapper).typedDraft
 }
 
 function callTo(url: string) {
-  return apiPOST.mock.calls.find((call) => call[0] === url)
+  return apiPost.mock.calls.find((call) => call[0] === url)
 }
 
 /**
@@ -183,10 +269,7 @@ describe('CheckEditorView — typed question builder', () => {
     const wrapper = mountView()
     await flush()
 
-    const vm = wrapper.vm as unknown as {
-      mechanismOptions: { value: string; label: string }[]
-      onMechanismChange: (value: string) => void
-    }
+    const vm = vmOf(wrapper)
     expect(vm.mechanismOptions.map((option) => option.label)).toEqual([
       'Typed questions',
       'Deterministic',
@@ -386,7 +469,7 @@ describe('CheckEditorView — typed question builder', () => {
   })
 
   it('surfaces the server typed 422 code inline instead of a blind submit failure', async () => {
-    apiPOST.mockResolvedValueOnce({
+    apiPost.mockResolvedValueOnce({
       data: undefined,
       error: {
         type: 'urn:problem:modulo:validation_error',
@@ -411,7 +494,7 @@ describe('CheckEditorView — typed question builder', () => {
     expect(serverError.text()).toContain(
       'verdict_kind=derivation is not supported by typed judgment in v1',
     )
-    expect((wrapper.vm as unknown as { formError: string | null }).formError).toBeNull()
+    expect(vmOf(wrapper).formError).toBeNull()
   })
 
   it('keeps a legacy prompt judge read-only and sends its config unchanged on a metadata edit', async () => {
@@ -433,7 +516,7 @@ describe('CheckEditorView — typed question builder', () => {
     await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
-    const put = apiPUT.mock.calls.find((call) => call[0] === CHECK_PUT_URL)
+    const put = apiPut.mock.calls.find((call) => call[0] === CHECK_PUT_URL)
     expect(put?.[1].body.config_json).toEqual({ field: 'output', instructions: 'Legacy prompt' })
   })
 
@@ -462,7 +545,7 @@ describe('CheckEditorView — typed question builder', () => {
     await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
-    const put = apiPUT.mock.calls.find((call) => call[0] === CHECK_PUT_URL)
+    const put = apiPut.mock.calls.find((call) => call[0] === CHECK_PUT_URL)
     expect(put?.[1].body.config_json).toEqual(expected)
     expect(put?.[1].body.config_json.answer_contract).toBe('typed_questions')
   })
@@ -471,10 +554,7 @@ describe('CheckEditorView — typed question builder', () => {
     const wrapper = mountView()
     await flush()
 
-    const vm = wrapper.vm as unknown as {
-      typedDraft: { questions: ReturnType<typeof createQuestion>[] }
-      setQuestionType: (question: ReturnType<typeof createQuestion>, value: string) => void
-    }
+    const vm = vmOf(wrapper)
     vm.setQuestionType(vm.typedDraft.questions[0], 'choice')
     await nextTick()
     expect(wrapper.findAll('[data-testid="check-editor-question-option-key"]')).toHaveLength(2)
@@ -546,18 +626,19 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
 
     await chooseOption(wrapper, 'check-editor-check-type', 'deterministic')
     expect(wrapper.find('textarea[data-testid="check-editor-config"]').exists()).toBe(true)
-    expect((wrapper.vm as any).form.check_type).toBe('regex')
+    const vm = vmOf(wrapper)
+    expect(vm.form.check_type).toBe('regex')
 
     await chooseOption(wrapper, 'check-editor-deterministic-type', 'json_schema')
-    expect((wrapper.vm as any).form.check_type).toBe('json_schema')
-    expect((wrapper.vm as any).form.config_json).toContain('"schema"')
+    expect(vm.form.check_type).toBe('json_schema')
+    expect(vm.form.config_json).toContain('"schema"')
 
     // An unknown deterministic type is ignored rather than corrupting the form.
-    ;(wrapper.vm as any).onDeterministicTypeChange('bogus')
-    expect((wrapper.vm as any).form.check_type).toBe('json_schema')
+    vm.onDeterministicTypeChange('bogus')
+    expect(vm.form.check_type).toBe('json_schema')
 
     // Empty config is not saveable and is not reported as invalid JSON.
-    ;(wrapper.vm as any).form.config_json = ''
+    vm.form.config_json = ''
     await nextTick()
     expect(wrapper.find('[data-testid="check-editor-save"]').attributes('disabled')).toBeDefined()
     expect(wrapper.text()).not.toContain('Invalid JSON')
@@ -569,7 +650,7 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
   it('preserves authored deterministic JSON across mechanism and type round-trips (STATE-4)', async () => {
     const wrapper = mountView()
     await flush()
-    const vm = wrapper.vm as any
+    const vm = vmOf(wrapper)
 
     await chooseOption(wrapper, 'check-editor-check-type', 'deterministic')
     expect(vm.form.check_type).toBe('regex')
@@ -711,7 +792,7 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
 
     // Force the id-collision loop in nextQuestionId.
     typedDraft(wrapper).questions[1].id = 'q3'
-    expect((wrapper.vm as any).nextQuestionId()).toBe('q4')
+    expect(vmOf(wrapper).nextQuestionId()).toBe('q4')
     await wrapper.find('[data-testid="check-editor-question-add"]').trigger('click')
     await nextTick()
     expect(typedDraft(wrapper).questions).toHaveLength(3)
@@ -759,7 +840,7 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
     expect(
       wrapper.find('[data-testid="check-editor-question-add-option"]').attributes('disabled'),
     ).toBeDefined()
-    ;(wrapper.vm as any).addOption(question)
+    vmOf(wrapper).addOption(question)
     expect(question.options).toHaveLength(MAX_CHOICE_OPTIONS)
 
     const built = buildTypedJudgeConfig(typedDraft(wrapper))
@@ -797,14 +878,14 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
     expect(
       wrapper.find('[data-testid="check-editor-question-add-level"]').attributes('disabled'),
     ).toBeDefined()
-    ;(wrapper.vm as any).addLevel(question)
+    vmOf(wrapper).addLevel(question)
     expect(question.levels).toHaveLength(MAX_SCORE_LEVELS)
   })
 
   it('ignores an unknown question type', async () => {
     const wrapper = mountView()
     await flush()
-    ;(wrapper.vm as any).setQuestionType(typedDraft(wrapper).questions[0], 'bogus')
+    vmOf(wrapper).setQuestionType(typedDraft(wrapper).questions[0], 'bogus')
     expect(typedDraft(wrapper).questions[0].type).toBe('noul')
   })
 
@@ -851,7 +932,7 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
   })
 
   it('surfaces a non-judge write failure in the generic form error', async () => {
-    apiPOST.mockResolvedValueOnce({
+    apiPost.mockResolvedValueOnce({
       data: undefined,
       error: {
         type: 'urn:problem:modulo:internal_error',
@@ -867,12 +948,12 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
     await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
-    expect((wrapper.vm as any).formError).toBe('boom')
+    expect(vmOf(wrapper).formError).toBe('boom')
     expect(wrapper.find('[data-testid="check-editor-server-error"]').exists()).toBe(false)
   })
 
   it('surfaces a coded non-judge failure in the generic form error', async () => {
-    apiPOST.mockResolvedValueOnce({
+    apiPost.mockResolvedValueOnce({
       data: undefined,
       error: {
         type: 'urn:problem:modulo:not_found',
@@ -889,12 +970,12 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
     await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
     await flush()
 
-    expect((wrapper.vm as any).formError).toBe('pipeline missing')
+    expect(vmOf(wrapper).formError).toBe('pipeline missing')
     expect(wrapper.find('[data-testid="check-editor-server-error"]').exists()).toBe(false)
   })
 
   it('renders an unrecognised judge code with the generic heading', async () => {
-    apiPOST.mockResolvedValueOnce({
+    apiPost.mockResolvedValueOnce({
       data: undefined,
       error: {
         type: 'urn:problem:modulo:validation_error',
@@ -927,7 +1008,7 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
     await flush()
     await openEditor(wrapper, 'check-typed')
 
-    apiPUT.mockResolvedValueOnce({
+    apiPut.mockResolvedValueOnce({
       data: undefined,
       error: {
         type: 'urn:problem:modulo:validation_error',
@@ -977,14 +1058,14 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
     await selectPipeline(wrapper)
     await flush()
     await openEditor(wrapper, 'check-1')
-    expect((wrapper.vm as any).deterministicType).toBe('regex')
+    expect(vmOf(wrapper).deterministicType).toBe('regex')
   })
 
   it('has no backing preview when the mechanism is deterministic', async () => {
     const wrapper = mountView()
     await flush()
     await chooseOption(wrapper, 'check-editor-check-type', 'deterministic')
-    expect((wrapper.vm as any).backingPreview).toBe('')
+    expect(vmOf(wrapper).backingPreview).toBe('')
   })
 
   it('seeds the deterministic draft from the check being edited without leaking it', async () => {
@@ -997,7 +1078,7 @@ describe('CheckEditorView — typed builder interaction coverage', () => {
     await selectPipeline(wrapper)
     await flush()
     await openEditor(wrapper, 'check-regex')
-    const vm = wrapper.vm as any
+    const vm = vmOf(wrapper)
     expect(vm.form.config_json).toContain('from-server')
 
     // Leaving the check and opening another must reset the per-type drafts, so
