@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -267,6 +268,54 @@ async def test_flag_read_error_propagates_fail_hard() -> None:
             await defer_sandbox_run_by_deploy_drain(bare_engine, run_id=str(uuid.uuid4()), org_id=str(_ORG))
     finally:
         await bare_engine.dispose()
+
+
+async def test_fenced_write_that_matches_no_row_proceeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A concurrent claim/cancel between the read and the fenced write proceeds.
+
+    The read sees a deferrable pending sandbox run, but the fenced UPDATE
+    (status = 'pending' AND cancellation_requested = false) matches no row
+    because another worker claimed it or a cancel landed in between. The gate
+    must return False and let the existing claim path own the run.
+    """
+    import farna.core.deploy_drain_gate as gate
+
+    class _Result:
+        def __init__(self, *, scalar: Any = None, row: Any = None, fetched: Any = None) -> None:
+            self._scalar = scalar
+            self._row = row
+            self._fetched = fetched
+
+        def scalar_one_or_none(self) -> Any:
+            return self._scalar
+
+        def one_or_none(self) -> Any:
+            return self._row
+
+        def fetchone(self) -> Any:
+            return self._fetched
+
+    class _Session:
+        def __init__(self) -> None:
+            self._calls = 0
+
+        async def execute(self, stmt: Any, params: Any = None) -> _Result:
+            self._calls += 1
+            if self._calls == 1:
+                return _Result(scalar={"active": True})
+            if self._calls == 2:
+                return _Result(row=("pending", False, _SANDBOX_GRAPH))
+            return _Result(fetched=None)
+
+    @asynccontextmanager
+    async def _fake_background_session(_org_id: Any, *, engine: Any = None) -> AsyncGenerator[Any, None]:
+        yield _Session()
+
+    monkeypatch.setattr(gate, "background_session", _fake_background_session)
+
+    deferred = await gate.defer_sandbox_run_by_deploy_drain(None, run_id=str(uuid.uuid4()), org_id=str(_ORG))  # type: ignore[arg-type]
+
+    assert deferred is False
 
 
 # ---------------------------------------------------------------------------
