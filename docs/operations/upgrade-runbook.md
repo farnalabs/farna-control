@@ -136,6 +136,32 @@ newest DONE provider backup can briefly be over 24 hours old just before the
 next one finishes; in that window take an out-of-band backup with `pg_dump` (or
 `farna-control backup`), or wait for the next DONE backup.
 
+**The Fly acknowledgement refresh is automated.** In `farnalabs/devtools` the
+scheduled GitHub Actions workflow `upgrade-backup-ack-refresh.yml` runs daily at
+10:30 UTC, shortly after the daily Fly Postgres backup completes, using
+`harness/tools/upgrade_backup_ack.py`. It covers both clusters:
+`farna-control-db` (Fly app `farna-control`) and `staging-farna-control-db`
+(Fly app `staging-farna-control`). Each run reads the newest DONE backup from
+`fly postgres backup list`, builds
+`backup=fly-postgres-backup:<newest DONE id>;release=<target release>;backed_up_at=<UTC completion time with Z>`,
+and stages it with `fly secrets set --stage`. Staging does not restart the app
+machines: the staged secret applies on the next deploy, whose release command
+sees it (a deploy restarts the machines anyway). The target release is the
+version in `backend/pyproject.toml` on `farnalabs/farna-control` main, with an
+optional dispatch override. The workflow uses the existing `FLY_API_TOKEN`
+GitHub Actions secret in `farnalabs/devtools`; no secret is stored in the repo.
+A failed refresh fails the workflow run loudly.
+
+What remains manual: Railway (the automation covers Fly only), and a Fly deploy
+the gate blocks - for example because the daily backup is overdue, no DONE
+backup is within the gate's 24-hour window, a backup timestamp is unparseable,
+or the target release changed since the last refresh. Take an out-of-band
+backup with `pg_dump`/`farna-control backup` or wait for the next DONE backup,
+then dispatch `upgrade-backup-ack-refresh.yml` (with `apply_now` if the
+acknowledgement must take effect before the next deploy) or set
+`FARNA_CONTROL_UPGRADE_BACKUP_ACK` by hand with `flyctl secrets set` and re-run
+the deploy.
+
 For Helm, the chart-owned snapshot is on a separate in-cluster PVC; still take
 an off-cluster backup before a production upgrade because deleting the cluster
 loses the PVC.
