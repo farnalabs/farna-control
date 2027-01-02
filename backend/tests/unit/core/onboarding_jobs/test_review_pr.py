@@ -980,3 +980,79 @@ async def test_execute_review_job_masks_generated_review_content_before_persisti
     assert "api_key: str" in posted_body
     assert masked_path in posted_body
     assert SECRET_TOKEN not in repr(outcome.evidence)
+
+
+async def test_collect_review_context_masks_secrets_before_truncation() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.diff = "a" * 17 + SECRET_TOKEN
+    adapter.files = [{"path": "src/app.py", "status": "modified"}]
+    adapter.file_contents = {"src/app.py": "x" * 10 + SECRET_TOKEN + "tail"}
+    context = await collect_review_context(
+        adapter,
+        "7",
+        repository="repo",
+        owner="owner",
+        max_diff_bytes=25,
+        max_file_bytes=20,
+    )
+    diff_block = context.prompt_input.split('label="diff"', 1)[1].split("</untrusted-data>", 1)[0]
+    contents_block = context.prompt_input.split('label="file_contents"', 1)[1].split("</untrusted-data>", 1)[0]
+    assert "ghp_" not in diff_block
+    assert "ghp_" not in contents_block
+
+
+async def test_collect_review_context_masks_changed_files_before_truncation() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.files = [{"path": f"{SECRET_TOKEN}.py", "status": "modified"}]
+    adapter.file_contents = {}
+    context = await collect_review_context(adapter, "7", repository="repo", owner="owner", max_diff_bytes=25)
+    files_block = context.prompt_input.split('label="files"', 1)[1].split("</untrusted-data>", 1)[0]
+    assert "ghp_" not in files_block
+
+
+async def test_collect_review_context_skips_missing_file_with_log(caplog: pytest.LogCaptureFixture) -> None:
+    adapter = FakeReviewAdapter()
+    adapter.files = [{"path": "src/missing.py", "status": "modified"}]
+    adapter.read_error_paths.add("src/missing.py")
+    with caplog.at_level(logging.INFO, logger="farna.core.onboarding_jobs.review_pr"):
+        context = await collect_review_context(adapter, "7", repository="repo", owner="owner")
+    assert not context.file_contents
+    assert not context.file_read_errors
+    assert "Diff:" in context.prompt_input
+    record = next(record for record in caplog.records if record.message == "review_pr.file_unavailable")
+    assert record.path == "src/missing.py"
+
+
+async def test_execute_review_job_redacts_secret_shaped_posted_id() -> None:
+    adapter = FakeReviewAdapter(post_error=ConnectorPartialWriteError("partial review failure", posted_id=SECRET_TOKEN))
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_PARTIALLY_POSTED
+    assert outcome.operation_record is not None
+    assert SECRET_TOKEN not in outcome.operation_record.identifier
+    assert SECRET_TOKEN not in repr(outcome.evidence)
+    assert SECRET_TOKEN not in repr(outcome.to_dict())
+
+
+async def test_execute_review_job_redacts_secret_shaped_review_id() -> None:
+    adapter = FakeReviewAdapter(post_result={"id": SECRET_TOKEN})
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_POSTED
+    assert outcome.review_id is not None
+    assert SECRET_TOKEN not in outcome.review_id
+    assert SECRET_TOKEN not in repr(outcome.to_dict())

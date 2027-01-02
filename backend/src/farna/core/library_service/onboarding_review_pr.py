@@ -179,8 +179,8 @@ REVIEW_PROMPT = (
 _CONNECTOR_REQUIREMENTS: list[dict[str, Any]] = [
     {
         "connector_type_id": forge,
-        "description": (f"{forge} connector token with pull-request read access and review posting only; contents write, branch push and issue mutation are not required"),
-        "capabilities": ["read", "code_review"],
+        "description": (f"{forge} connector token with pull-request read access and review-posting write access only; contents write, branch push and issue mutation are not required"),
+        "capabilities": ["read", "write", "code_review"],
         "alternative_group": "code_source",
     }
     for forge in SUPPORTED_FORGES

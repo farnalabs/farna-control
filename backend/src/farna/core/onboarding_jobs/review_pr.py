@@ -326,7 +326,12 @@ async def collect_review_context(
                 extra={"provider": provider, "file_error_code": error_code},
             )
             continue
-        file_contents.append({"path": path, "content": _bounded_text(str(content.get("content") or ""), max_file_bytes)})
+        file_contents.append(
+            {
+                "path": path,
+                "content": _bounded_text(mask_prompt_secrets(str(content.get("content") or "")), max_file_bytes),
+            }
+        )
     checks: tuple[dict[str, Any], ...] = ()
     checks_error: str | None = None
     try:
@@ -449,12 +454,13 @@ def _generated_not_posted(
     evidence["error_message"] = redact_secrets(str(exc))
     operation_record: OperationRecord | None = None
     if isinstance(exc, ConnectorPartialWriteError):
-        evidence["posted_id"] = exc.posted_id
+        posted_id = redact_secrets(str(exc.posted_id)) if exc.posted_id else None
+        evidence["posted_id"] = posted_id
         status = REVIEW_STATUS_PARTIALLY_POSTED
         message = f"{REVIEW_PARTIALLY_POSTED_MESSAGE}: {redact_secrets(str(exc))}"
         refusal_reason = f"review_partially_posted:{error_code}"
-        if exc.posted_id:
-            operation_record = OperationRecord(key=key, operation="review.post", identifier=exc.posted_id)
+        if posted_id:
+            operation_record = OperationRecord(key=key, operation="review.post", identifier=posted_id)
     else:
         status = REVIEW_STATUS_GENERATED_NOT_POSTED
         message = REVIEW_GENERATED_NOT_POSTED_MESSAGE
@@ -489,11 +495,12 @@ def _already_posted(
 ) -> ReviewJobOutcome:
     evidence = _evidence(context, review, key=key, target=target, marker=marker)
     pr_url = str(context.pull_request.get("url") or "")
-    review_url = _review_url(pr_url, review_id, context.provider)
+    safe_review_id = redact_secrets(str(review_id)) if review_id else None
+    review_url = _review_url(pr_url, safe_review_id, context.provider)
     audit_event = build_audit_event(
         AuditEventType.REVIEW_RECORDED,
         job=JobKind.REVIEW_A_PR,
-        details={"review_id": review_id or "", "review_url": review_url},
+        details={"review_id": safe_review_id or "", "review_url": review_url},
     )
     return ReviewJobOutcome(
         status=REVIEW_STATUS_ALREADY_POSTED,
@@ -501,7 +508,7 @@ def _already_posted(
         review=review.to_dict(),
         evidence=evidence,
         operation_key=key,
-        review_id=review_id,
+        review_id=safe_review_id,
         review_url=review_url or None,
         operation_record=record,
         audit_event=audit_event,
@@ -608,7 +615,8 @@ async def execute_review_job(
         result = await _post_review(adapter, review, number=number, body=body, repository=repository, owner=owner)
     except (CodeSourceError, ConnectorPermissionError, ConnectorPartialWriteError) as exc:
         return _generated_not_posted(context, review, key=key, target=target, marker=marker, exc=exc)
-    review_id = _extract_review_id(result)
+    raw_review_id = _extract_review_id(result)
+    review_id = redact_secrets(str(raw_review_id)) if raw_review_id else None
     record = OperationRecord(key=key, operation="review.post", identifier=review_id)
     evidence = _evidence(context, review, key=key, target=target, marker=marker)
     pr_url = str(context.pull_request.get("url") or "")

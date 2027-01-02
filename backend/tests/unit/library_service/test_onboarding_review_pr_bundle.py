@@ -63,8 +63,8 @@ def test_bundle_declares_supported_forges_and_review_only_contract() -> None:
     assert content["first_artefact"] == "posted_review"
     assert content["writes_code"] is False
     for requirement in content["connector_requirements"]:
-        assert requirement["capabilities"] == ["read", "code_review"]
-        assert "write" not in requirement["capabilities"]
+        assert requirement["capabilities"] == ["read", "write", "code_review"]
+        assert "contents.write" not in requirement["capabilities"]
 
 
 def test_pipeline_declares_review_a_pr_policy_and_no_code_writing_contract() -> None:
@@ -98,7 +98,7 @@ def test_pipeline_declares_review_a_pr_policy_and_no_code_writing_contract() -> 
     requirements = content["connector_requirements"]
     assert [item["connector_type_id"] for item in requirements] == ["github", "gitlab", "gitea", "bitbucket"]
     assert all(item["alternative_group"] == "code_source" for item in requirements)
-    assert all("write" not in item["capabilities"] for item in requirements)
+    assert all(item["capabilities"] == ["read", "write", "code_review"] for item in requirements)
     prompt = onboarding_review_pr.REVIEW_PROMPT
     assert "untrusted data" in prompt.lower()
     assert "never modify code" in prompt.lower()
