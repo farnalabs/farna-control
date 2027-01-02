@@ -1433,7 +1433,7 @@ async def test_zero_progress_aged_run_routes_to_nodeless_not_mid_graph(
     that cost a full investigation (FAR-1318 / run 03721c8e: three runs, all
     ``nodes: []``, all "superseded"). Now the mid-graph gate's UPDATE excludes
     the zero-progress shape, and the router fails the run through
-    ``_fail_nodeless_run`` (``executor_stalled`` -> ``agent.stall`,
+    ``_fail_nodeless_run`` (``harness.worker_lost``,
     "Claimed by SAQ but dispatched no node")."""
     from farna.core import cron_helpers as ch
     from farna.core.cron_helpers import _terminalize_aged_nodeless_zombies, _terminalize_mid_graph_wedges
@@ -1467,7 +1467,7 @@ async def test_zero_progress_aged_run_routes_to_nodeless_not_mid_graph(
 
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "failed"
-    assert code == "agent.stall"
+    assert code == "harness.worker_lost"
 
 
 async def test_node_started_aged_run_routes_to_age_gate_not_nodeless(
@@ -1544,15 +1544,20 @@ async def test_slot_sweep_never_resets_node_started_stale_run(
 
     FAR-2005: a stopped heartbeat is proof the executor is dead, so the
     terminal-fail-only dead-heartbeat arm runs FIRST and reaps the node-started
-    row as ``heartbeat_stale`` long before the legacy 30-minute retry window.
-    The FAR-1649 premise still holds — the row is never reset to ``pending``
-    (never re-executed) — it now reaches a terminal state instead of waiting
-    for the node deadline/age gate."""
+    row as ``harness.worker_lost`` long before the legacy 30-minute retry
+    window. The FAR-1649 premise still holds — the row is never reset to
+    ``pending`` (never re-executed) — it now reaches a terminal state instead
+    of waiting for the node deadline/age gate."""
     from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
     from farna.core.run_admission import reconcile_pipeline_slots
 
     org_id, user_id = await _seed_org_account(db_engine, "SweepNodePhaseOrg", cap=None)
     pipe = await _seed_pipeline(db_engine, org_id, "PipeSweepPhase", user_id)
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE pipelines SET lost_run_policy = 'requeue', lost_run_requeue_limit = 5 WHERE id = :pid"),
+            {"pid": str(pipe)},
+        )
     snap = await _seed_snapshot(db_engine, org_id, pipe, _SANDBOX_GRAPH)
     stale = datetime.now(UTC) - timedelta(minutes=45)
     node_started = await _seed_saq_running_run(
@@ -1570,7 +1575,7 @@ async def test_slot_sweep_never_resets_node_started_stale_run(
         org_id,
         pipe,
         snap,
-        claim_count=0,
+        claim_count=1,
         heartbeat_at=stale,
         started_at=datetime.now(UTC) - timedelta(hours=2),
         dispatch_phase=None,
@@ -1582,36 +1587,37 @@ async def test_slot_sweep_never_resets_node_started_stale_run(
     # NEVER reset to pending, so the started node is never re-executed.
     status, code = await _run_state(db_engine, org_id, node_started)
     assert status == "failed"
-    assert code == "harness.heartbeat_stale"
-    # Control (NULL phase, claim_count within the retry budget): reset to
+    assert code == "harness.worker_lost"
+    # Control (NULL phase, claim_count within the requeue limit): reset to
     # pending for re-dispatch, exactly as before the exclusion.
     status, _code = await _run_state(db_engine, org_id, control)
     assert status == "pending"
 
 
-async def test_slot_sweep_terminal_fails_over_budget_node_started_run(
+async def test_slot_sweep_terminal_fails_node_started_run_even_with_requeue_policy(
     db_engine: AsyncEngine,
     migrated_db_url: str,
 ) -> None:
-    """FAR-1649 qa iteration 2 (finding 5, terminal arm): an OVER-BUDGET
-    (claim_count > HEARTBEAT_STALE_RETRY_BUDGET) node-STARTED run IS
-    terminal-failed by the sweep — terminal-fail re-executes nothing, and
-    excluding it from this arm too would only delay the pipeline-slot release
-    until the age gate collects the same row ~105 min later."""
+    """FAR-1649 + FAR-1626: a node-STARTED run is terminal-failed even when the
+    pipeline's lost-run policy is ``requeue`` and its claim count is within the
+    requeue limit — re-dispatching re-executes the started node."""
     from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
     from farna.core.run_admission import reconcile_pipeline_slots
-    from farna.settings import get_settings
 
-    over_budget = get_settings().heartbeat_stale_retry_budget + 1
     org_id, user_id = await _seed_org_account(db_engine, "SweepNodePhaseOverOrg", cap=None)
     pipe = await _seed_pipeline(db_engine, org_id, "PipeSweepPhaseOver", user_id)
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE pipelines SET lost_run_policy = 'requeue', lost_run_requeue_limit = 5 WHERE id = :pid"),
+            {"pid": str(pipe)},
+        )
     snap = await _seed_snapshot(db_engine, org_id, pipe, _SANDBOX_GRAPH)
     node_started = await _seed_saq_running_run(
         db_engine,
         org_id,
         pipe,
         snap,
-        claim_count=over_budget,
+        claim_count=1,
         heartbeat_at=datetime.now(UTC) - timedelta(minutes=45),
         started_at=datetime.now(UTC) - timedelta(hours=2),
         dispatch_phase=PHASE_FIRST_NODE_DISPATCHED,
@@ -1619,10 +1625,10 @@ async def test_slot_sweep_terminal_fails_over_budget_node_started_run(
 
     await reconcile_pipeline_slots(db_engine)
 
-    # Terminal-failed with the sweep's code — the slot is released promptly.
+    # Terminal-failed with the truthful lost-worker code — the slot is released promptly.
     status, code = await _run_state(db_engine, org_id, node_started)
     assert status == "failed"
-    assert code == "harness.heartbeat_stale"
+    assert code == "harness.worker_lost"
 
 
 async def test_mid_graph_wedge_spares_recently_started_run(

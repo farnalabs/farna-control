@@ -114,6 +114,72 @@ export function usePipelineEditorPipelineSettings({
     }
   }
 
+  // FAR-1626: per-pipeline lost-run policy. The default "fail" terminal-fails
+  // a lost run; "requeue" re-executes it up to the limit and is only safe for
+  // idempotent pipelines.
+  const lostRunPolicyInput = ref<'fail' | 'requeue'>('fail')
+  const lostRunRequeueLimitInput = ref<string | number>(1)
+  const lostRunPolicyAcknowledged = ref(false)
+  const LOST_RUN_REQUEUE_LIMIT_MIN = 1
+  const LOST_RUN_REQUEUE_LIMIT_MAX = 5
+
+  function syncLostRunPolicyFromPipeline() {
+    const stored = (pipeline.value as { lost_run_policy?: string | null; lost_run_requeue_limit?: number | null } | null)
+    lostRunPolicyInput.value = stored?.lost_run_policy === 'requeue' ? 'requeue' : 'fail'
+    lostRunRequeueLimitInput.value = stored?.lost_run_requeue_limit ?? 1
+    lostRunPolicyAcknowledged.value = false
+  }
+
+  function storedLostRunRequeueLimit(): number {
+    const stored = (pipeline.value as { lost_run_requeue_limit?: number | null } | null)?.lost_run_requeue_limit
+    return typeof stored === 'number' && Number.isInteger(stored) && stored >= LOST_RUN_REQUEUE_LIMIT_MIN && stored <= LOST_RUN_REQUEUE_LIMIT_MAX
+      ? stored
+      : LOST_RUN_REQUEUE_LIMIT_MIN
+  }
+
+  function resetLostRunAcknowledgement() {
+    lostRunPolicyAcknowledged.value = false
+  }
+
+  function cancelLostRunPolicy() {
+    syncLostRunPolicyFromPipeline()
+    saveGraphError.value = null
+  }
+
+  async function saveLostRunPolicy() {
+    if (!canUpdatePipeline.value) return
+    const policy = lostRunPolicyInput.value === 'requeue' ? 'requeue' : 'fail'
+    if (policy === 'requeue' && !lostRunPolicyAcknowledged.value) return
+    const parsedLimit = policy === 'fail' ? storedLostRunRequeueLimit() : Number(lostRunRequeueLimitInput.value)
+    if (policy === 'requeue' && (!Number.isInteger(parsedLimit) || parsedLimit < LOST_RUN_REQUEUE_LIMIT_MIN || parsedLimit > LOST_RUN_REQUEUE_LIMIT_MAX)) {
+      saveGraphError.value = t('views.PipelineEditorView.lost_run_requeue_limit_out_of_range', {
+        min: LOST_RUN_REQUEUE_LIMIT_MIN,
+        max: LOST_RUN_REQUEUE_LIMIT_MAX,
+      })
+      syncLostRunPolicyFromPipeline()
+      return
+    }
+    try {
+      await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+        params: { path: { pipeline_id: pipelineId } },
+        body: { lost_run_policy: policy, lost_run_requeue_limit: parsedLimit },
+        signal,
+      }))
+      if (pipeline.value) {
+        const stored = pipeline.value as { lost_run_policy?: string | null; lost_run_requeue_limit?: number | null }
+        stored.lost_run_policy = policy
+        stored.lost_run_requeue_limit = parsedLimit
+      }
+      lostRunPolicyInput.value = policy
+      lostRunRequeueLimitInput.value = parsedLimit
+      lostRunPolicyAcknowledged.value = false
+      saveGraphError.value = null
+    } catch (e: unknown) {
+      saveGraphError.value = t('views.PipelineEditorView.lost_run_policy_update_failed', { error: formatApiError(e) })
+      syncLostRunPolicyFromPipeline()
+    }
+  }
+
   async function updateMaxDuration() {
     if (!canUpdatePipeline.value) return
     const val = maxDurationInput.value && maxDurationInput.value > 0 ? maxDurationInput.value : undefined
@@ -316,6 +382,13 @@ export function usePipelineEditorPipelineSettings({
     queueTimeoutInput,
     updateQueueTimeout,
     syncQueueTimeoutFromPipeline,
+    lostRunPolicyInput,
+    lostRunRequeueLimitInput,
+    lostRunPolicyAcknowledged,
+    resetLostRunAcknowledgement,
+    saveLostRunPolicy,
+    cancelLostRunPolicy,
+    syncLostRunPolicyFromPipeline,
     ownerTeamInput,
     ownerTeamSelectOptions,
     ownerTeamError,

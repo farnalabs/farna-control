@@ -98,12 +98,11 @@ async def _seed_env(db_engine: AsyncEngine) -> _Env:
         )
         await conn.execute(
             text(
-                (
-                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
-                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, workspace_id"
-                    ") VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', test_default_"
-                    "workspace(:oid))"
-                ),
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
+                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
+                "default_autonomy_level, visibility, workspace_id, lost_run_policy, lost_run_requeue_limit) "
+                "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', "
+                "test_default_workspace(:oid), 'requeue', 5)"
             ),
             {
                 "id": str(pipeline_id),
@@ -568,6 +567,33 @@ async def test_handoff_terminalises_node_started_run_when_retry_policy_forbids_r
     assert after["status"] == "failed"
     assert after["error_code"] == WORKER_LOST_ERROR_CODE
     assert "retry policy" in str(after["error_detail"])
+    assert not await _run_matches_re_dispatch_predicate(db_engine, run_id)
+
+
+async def test_handoff_terminalises_run_when_lost_run_policy_is_default_fail(
+    db_engine: AsyncEngine,
+    far1627_env: _Env,
+    clean_registry: InFlightRunRegistry,
+) -> None:
+    run_id = await _seed_running_run(
+        db_engine,
+        far1627_env,
+        run_number=1,
+        claim_token="tok-lost-fail",
+    )
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE pipelines SET lost_run_policy = 'fail' WHERE id = :pid"),
+            {"pid": str(far1627_env.pipeline_id)},
+        )
+    await _register_abandoned(clean_registry, run_id, far1627_env.org_id, "tok-lost-fail")
+
+    await _stop_worker_with_shutdown_hook(db_engine)
+
+    after = await _fetch_run(db_engine, run_id)
+    assert after["status"] == "failed"
+    assert after["error_code"] == WORKER_LOST_ERROR_CODE
+    assert "lost-run policy is 'fail'" in str(after["error_detail"])
     assert not await _run_matches_re_dispatch_predicate(db_engine, run_id)
 
 

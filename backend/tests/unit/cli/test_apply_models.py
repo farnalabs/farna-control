@@ -445,6 +445,8 @@ class TestPipelineEntityContracts:
             "stdout_retention_config": None,
             "hitl_review_window_seconds": None,
             "queue_timeout_seconds": None,
+            "lost_run_policy": "fail",
+            "lost_run_requeue_limit": 1,
             "queue_priority": 5,
             "business_owner_id": None,
             "reliability_owner_id": None,

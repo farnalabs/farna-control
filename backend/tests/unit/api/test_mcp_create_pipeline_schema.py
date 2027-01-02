@@ -33,6 +33,8 @@ _EXPECTED_PARAMS = {
     "node_timeout_seconds",
     "hitl_review_window_seconds",
     "queue_timeout_seconds",
+    "lost_run_policy",
+    "lost_run_requeue_limit",
     "default_autonomy_level",
     "max_autonomy_level",
     "folder_id",

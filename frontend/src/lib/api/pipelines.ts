@@ -62,6 +62,8 @@ export async function createBlankPipeline(
       default_autonomy_level: 'manual_approval',
       max_duration_seconds: 3600,
       stale_run_timeout_minutes: 30,
+      lost_run_policy: 'fail',
+      lost_run_requeue_limit: 1,
     },
     ...(options.idempotencyKey !== undefined
       ? { params: { header: { 'Idempotency-Key': options.idempotencyKey } } }

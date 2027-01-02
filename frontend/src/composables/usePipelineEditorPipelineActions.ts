@@ -40,6 +40,7 @@ export interface UsePipelineEditorPipelineActionsOptions {
   maxAutonomyInput: Ref<string | null>
   syncHitlReviewWindowFromPipeline: () => void
   syncQueueTimeoutFromPipeline: () => void
+  syncLostRunPolicyFromPipeline: () => void
   syncOwnerTeamFromPipeline: () => void
   syncRetryPolicyFromPipeline: () => void
   renameName: Ref<string>
@@ -63,6 +64,7 @@ export function usePipelineEditorPipelineActions({
   maxAutonomyInput,
   syncHitlReviewWindowFromPipeline,
   syncQueueTimeoutFromPipeline,
+  syncLostRunPolicyFromPipeline,
   syncOwnerTeamFromPipeline,
   syncRetryPolicyFromPipeline,
   renameName,
@@ -99,6 +101,7 @@ export function usePipelineEditorPipelineActions({
       maxAutonomyInput.value = data?.max_autonomy_level ?? null
       syncHitlReviewWindowFromPipeline()
       syncQueueTimeoutFromPipeline()
+      syncLostRunPolicyFromPipeline()
       syncOwnerTeamFromPipeline()
       syncRetryPolicyFromPipeline()
     } catch (e) {

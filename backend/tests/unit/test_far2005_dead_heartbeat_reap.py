@@ -99,7 +99,8 @@ async def _reap(session: AsyncSession, *, now: datetime, bound_seconds: int) -> 
             "first_node_phase": PHASE_FIRST_NODE_DISPATCHED,
             "dead_heartbeat_cutoff": now - timedelta(seconds=bound_seconds),
             "completed_at": now,
-            "detail": ra._DEAD_HEARTBEAT_REAP_DETAIL,
+            "detail_prefix": ra._DEAD_HEARTBEAT_REAP_DETAIL_PREFIX,
+            "dead_heartbeat_seconds_text": str(bound_seconds),
         },
     )
     return list(result.all())
@@ -134,7 +135,7 @@ class TestDeadHeartbeatReapPredicate:
         assert [row.id for row in reaped] == [dead.id.hex]
         await db_session.refresh(dead)
         assert dead.status == "failed"
-        assert dead.error_code == "harness.heartbeat_stale"
+        assert dead.error_code == "harness.worker_lost"
         assert dead.completed_at is not None
         assert dead.dispatched_at is None
         assert dead.dispatcher is None
@@ -288,26 +289,26 @@ class TestDeadHeartbeatReapStatementIsTerminalFailOnly:
         assert "COALESCE(heartbeat_at, started_at, created_at) < :dead_heartbeat_cutoff" in sql
 
     def test_legacy_redispatch_exclusion_is_unchanged(self) -> None:
-        """FAR-1649: the retry-reset arm still excludes node-started rows."""
+        """FAR-1649/FAR-1626: the requeue arm still excludes node-started rows."""
         sql = str(ra._RECONCILE_RUNS_SQL)
-        assert "AND (claim_count > :retry_budget " in sql
-        assert "OR dispatch_phase IS NULL " in sql
-        assert "OR dispatch_phase <> :first_node_phase)" in sql
         assert "THEN 'pending'" in sql
+        assert "r.dispatch_phase IS NULL OR r.dispatch_phase <> :first_node_phase" in sql
+        assert "lost_run_policy" in sql
+        assert "harness.worker_lost" in sql
 
 
 class TestDeadHeartbeatBound:
     """The chosen bound and the configurable-cadence widening."""
 
     def test_default_cadence_uses_the_five_minute_floor(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        settings = SimpleNamespace(slot_reconcile_stale_seconds=1800, heartbeat_stale_retry_budget=3)
+        settings = SimpleNamespace(slot_reconcile_stale_seconds=1800)
         settings.run_heartbeat_seconds = 30  # type: ignore[attr-defined]
         monkeypatch.setattr(ra, "get_settings", lambda: settings)
 
         assert ra.dead_heartbeat_reap_seconds() == 300
 
     def test_slow_configured_cadence_never_encodes_fewer_than_five_beats(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        settings = SimpleNamespace(slot_reconcile_stale_seconds=1800, heartbeat_stale_retry_budget=3)
+        settings = SimpleNamespace(slot_reconcile_stale_seconds=1800)
         settings.run_heartbeat_seconds = 120  # type: ignore[attr-defined]
         monkeypatch.setattr(ra, "get_settings", lambda: settings)
 
@@ -324,13 +325,13 @@ class TestDeadHeartbeatBound:
 class TestReapedCodeIsHarnessVocabulary:
     """A dead worker is not the pipeline's fault — and not a code failure."""
 
-    def test_recorded_code_canonicalizes_to_harness_heartbeat_stale(self) -> None:
-        assert map_legacy_code("heartbeat_stale") == "harness.heartbeat_stale"
+    def test_recorded_code_canonicalizes_to_harness_worker_lost(self) -> None:
+        assert map_legacy_code("harness.worker_lost") == "harness.worker_lost"
 
-    def test_recorded_code_is_distinct_from_dispatch_failed_and_worker_lost(self) -> None:
-        canonical = map_legacy_code("heartbeat_stale")
-        assert canonical != map_legacy_code("worker_lost")
+    def test_recorded_code_is_distinct_from_dispatch_failed_and_never_dispatched(self) -> None:
+        canonical = map_legacy_code("harness.worker_lost")
         assert canonical != map_legacy_code("never_dispatched")
+        assert canonical != map_legacy_code("dispatch_failed")
         assert canonical.startswith("harness.")
 
 
@@ -407,7 +408,6 @@ class TestSweepWiresTheReapArm:
             "get_settings",
             lambda: SimpleNamespace(
                 slot_reconcile_stale_seconds=1800,
-                heartbeat_stale_retry_budget=3,
                 run_heartbeat_seconds=30,
             ),
         )
@@ -430,7 +430,6 @@ class TestSweepWiresTheReapArm:
             "get_settings",
             lambda: SimpleNamespace(
                 slot_reconcile_stale_seconds=1800,
-                heartbeat_stale_retry_budget=3,
                 run_heartbeat_seconds=30,
             ),
         )
@@ -447,7 +446,6 @@ class TestSweepWiresTheReapArm:
             "get_settings",
             lambda: SimpleNamespace(
                 slot_reconcile_stale_seconds=1800,
-                heartbeat_stale_retry_budget=3,
                 run_heartbeat_seconds=30,
             ),
         )
@@ -470,7 +468,6 @@ class TestSweepWiresTheReapArm:
             "get_settings",
             lambda: SimpleNamespace(
                 slot_reconcile_stale_seconds=1800,
-                heartbeat_stale_retry_budget=3,
                 run_heartbeat_seconds=30,
             ),
         )

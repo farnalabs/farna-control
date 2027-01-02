@@ -91,7 +91,6 @@
           </li>
         </ul>
       </Notice>
-
       <ForgeEnforcementNotice :display="forgeEnforcement" />
       <!-- Queue position banner (pending + waiting on sandbox capacity) -->
       <Notice
@@ -114,7 +113,6 @@
       >
         {{ queuedCapacityReason(run.capacity, t) }}
       </output>
-
       <!-- HITL Gate -->
       <!-- qa F4: a parked run still shows its open (claimable) gate — the status changed, the review did not. -->
       <!-- A claim flips the run to `claimed` (FAR-612), so the section must
@@ -139,7 +137,6 @@
           @actioning="hitlActioning = $event"
         />
       </BaseCard>
-
       <!-- HITL action feedback. Hoisted outside the per-gate loop AND outside
            the section gate (FAR-631): approve/reject empties pendingReviews and
            flips the run status, unmounting the section — a message rendered
@@ -415,6 +412,8 @@
           </details>
         </div>
       </BaseCard>
+
+      <RunLostRunHistoryCard :entries="run.lost_run_history" />
 
       <!-- Cancellation reason (FAR-1233): WHY this run was cancelled.
            Rendered for every cancelled run — the reason itself degrades to a
@@ -1094,6 +1093,7 @@ import RunAgentProvenance from '../components/runs/RunAgentProvenance.vue'
 import RunNotProven from '../components/runs/RunNotProven.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
 import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
+import RunLostRunHistoryCard from '../components/runs/RunLostRunHistoryCard.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'

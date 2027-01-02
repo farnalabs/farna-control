@@ -36,13 +36,15 @@ class ErrorCodeSpec:
     executions of a run's graph this failure class may consume, the attempt that
     just failed included (so ``2`` means exactly one retry). ``None`` — the
     default — means no class-specific cap: the run's retry budgets alone bound
-    the attempts. The capped entries are ``sandbox.no_output_json``, the
+    the attempts. The five capped entries are ``sandbox.no_output_json``, the
     harness infrastructure classes ``harness.executor_failed``,
-    ``harness.dispatch_failed``, ``harness.heartbeat_stale`` and
-    ``harness.worker_lost``, and ``agent.stall`` (the stall failure class
-    written by both the in-execute stalled outcome and the zombie watchdog
-    kill, so its cap applies to in-execute stall re-dispatch through the
-    executor retry-policy path as well), each capped at two executions.
+    ``harness.dispatch_failed`` and ``harness.heartbeat_stale``, and
+    ``agent.stall`` (the stall failure class written by both the in-execute
+    stalled outcome and the zombie watchdog kill, so its cap applies to
+    in-execute stall re-dispatch through the executor retry-policy path as
+    well), each capped at two executions. ``harness.worker_lost`` is not
+    class-capped: the per-pipeline ``lost_run_policy`` and
+    ``lost_run_requeue_limit`` (1..5) bound its requeue decision.
 
     It is a NARROWING on top of ``retryable``, never a widening: an entry marked
     non-retryable is never re-enabled by also carrying a cap (``agent.stall``
@@ -50,14 +52,17 @@ class ErrorCodeSpec:
     covers its re-dispatch). Presentation, notification and analytics code
     continue to read ``retryable`` alone. The executor retry paths enforce the
     cap directly through ``pipeline_engine.retry_policy``
-    (``_failure_class_attempt_cap`` / ``_attempt_cap_reached``); the worker
-    handoff re-run gate, the heartbeat-stale slot-reconciliation reset, the
-    dispatcher-reconcile re-enqueue backstop and the watchdog retry path
-    enforce it through the shared rule ``cron_helpers._spent_class_attempt_cap``.
-    The watchdog retry path reads the kill's error code, so it bounds
-    ``agent.stall`` while the other watchdog kill code
-    (``node.deadline_exceeded``) carries no cap. Direct terminalisation writers
-    grant no retry, so the cap does not apply to them.
+    (``_failure_class_attempt_cap`` / ``_attempt_cap_reached``).
+    ``cron_helpers._spent_class_attempt_cap`` has two call sites: the
+    dispatcher-reconcile re-enqueue backstop
+    (``cron_helpers._reconcile_refusal_bound``) and the watchdog retry path
+    (``watchdog_retry.py``). The watchdog retry path reads the kill's error
+    code, so it bounds ``agent.stall`` while the other watchdog kill code
+    (``node.deadline_exceeded``) carries no cap. The heartbeat-stale slot
+    reconciliation and the worker-handoff re-run gate route
+    ``harness.worker_lost`` through the per-pipeline lost-run policy, not the
+    class cap. Direct terminalisation writers grant no retry, so the cap does
+    not apply to them.
     """
 
     error_class: str
@@ -74,21 +79,23 @@ class ErrorCodeSpec:
 _CODE_HARNESS_UNKNOWN = "harness.unknown"
 _CODE_HARNESS_EXECUTOR_FAILED = "harness.executor_failed"
 _CODE_HARNESS_DISPATCH_FAILED = "harness.dispatch_failed"
-# FAR-604 P1: the heartbeat-stale slot-reconciliation sweep (run_admission)
-# terminalizes a run whose heartbeat froze past the stale threshold. A DISTINCT
-# code from ``harness.dispatch_failed`` (the legacy ``worker_lost`` alias) so
-# analytics can tell "never dispatched" from "dispatched, then the heartbeat
-# went silent and the slot was force-released".
+# FAR-604 P1: the registered class for a run whose heartbeat froze past the
+# stale threshold. A DISTINCT code from ``harness.dispatch_failed`` (the legacy
+# ``worker_lost`` alias) so analytics can tell "never dispatched" from
+# "dispatched, then the heartbeat went silent and the slot was force-released".
+# FAR-1626: the slot-reconciliation sweep, the worker-shutdown handback and the
+# stale-run worker-lost arms now write the truthful ``harness.worker_lost``
+# instead; this code stays registered so historical rows still resolve and
+# never collapse to harness.unknown.
 _CODE_HARNESS_HEARTBEAT_STALE = "harness.heartbeat_stale"
-# FAR-1627: the graceful worker-shutdown handoff (core.worker_handoff) releases
-# an in-flight run the instant its executing worker is shut down (deploy /
-# restart) and stamps THIS code — a distinct class from both
-# ``harness.dispatch_failed`` ("never dispatched") and
-# ``harness.heartbeat_stale`` (30-min TTL sweep). The raw legacy spelling
-# ``worker_lost`` keeps its historical ``harness.dispatch_failed`` alias (the
-# pre-FAR-1627 sweeps wrote it for a different class); the handback writes the
-# dotted registry key directly so it never resolves through that alias and
-# never resurrects the misattribution this ticket removes.
+# FAR-1627/FAR-1626: the canonical worker-loss code. The graceful shutdown
+# handoff, the stale-heartbeat slot-reconciliation sweep, the dead-heartbeat
+# reap and the stale-run worker-lost orphan arm stamp THIS code with a detail
+# naming the lost worker. The raw legacy spelling ``worker_lost`` keeps its
+# historical ``harness.dispatch_failed`` alias (the pre-FAR-1627 sweeps wrote
+# it for a different class); every new writer stamps the dotted registry key
+# directly so it never resolves through that alias and never resurrects the
+# misattribution this ticket removes.
 _CODE_HARNESS_WORKER_LOST = "harness.worker_lost"
 # FAR-2076: the ``dispatcher_reconcile`` re-enqueue backstop is the LAST gate
 # before the enqueue, so it bounds every producer that can hand back a pending
@@ -358,7 +365,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         error_class="agent",
         retryable=False,
         alert_severity="warning",
-        guidance="Run claimed by a worker but never dispatched a node (wedged worker); recovered by re-dispatch.",
+        guidance="Run stalled with no node progress (setup-grace zombie watchdog or zero-progress sweep); re-dispatch is bounded by the retry policy and the two-execution class cap.",
         max_attempts=2,
     ),
     # --- contract (output) codes ----------------------------------------
@@ -485,8 +492,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         error_class="harness",
         retryable=True,
         alert_severity="warning",
-        guidance=("Worker executing the run was shut down (deploy or restart); claim released and run handed back for re-dispatch."),
-        max_attempts=2,
+        guidance=("Worker executing the run was lost (worker shutdown, dead or stale heartbeat, or claimed with no node dispatched); the run is requeued or terminal-failed according to the pipeline's lost_run_policy (default fail)."),
     ),
     # FAR-2076: the reconcile re-enqueue backstop found a pending run whose
     # retry budget was already consumed, so it terminal-failed the row instead

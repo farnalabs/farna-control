@@ -205,7 +205,6 @@ def _settings(**overrides: object) -> MagicMock:
         "saq_reenqueue_window": 600,
         "saq_job_heartbeat": 300,
         "saq_claimed_nodeless_minutes": 35,
-        "saq_nodeless_redispatch_budget": 4,
         "redis_url": "redis://localhost:6379/0",
         "saq_redis_pool_size": 5,
         "saq_run_claim_cap": 20,
@@ -656,17 +655,15 @@ class TestExecutorWriteSiteSharesPhaseConstant:
         assert "enter_phase(PHASE_FIRST_NODE_DISPATCHED)" in source
 
 
-class TestSlotSweepExcludesNodeStartedFromRetryOnly:
-    """FAR-1649 qa iteration 2 (finding 5): the slot sweep's UPDATE excludes
-    a node-STARTED row from the RETRY-RESET arm only. The over-budget
-    terminal-fail arm still collects it (terminal-fail re-executes nothing)
-    so the pipeline slot is released promptly instead of ~105 min later via
-    the age gate.
+class TestSlotSweepNodeStartedNeverRequeued:
+    """FAR-1649 + FAR-1626: the slot sweep's UPDATE never resets a node-STARTED
+    row to pending. Terminal-failing it still releases the pipeline slot
+    promptly instead of ~105 min later via the age gate.
     """
 
-    async def test_slot_sweep_sql_excludes_node_started_from_retry_arm_only(self) -> None:
-        """The emitted UPDATE carries the claim_count OR-arm: over-budget
-        rows bypass the phase exclusion entirely."""
+    async def test_slot_sweep_sql_never_requeues_node_started_rows(self) -> None:
+        """The requeue decision combines the pipeline policy, the requeue limit
+        and the node-started exclusion in one predicate."""
         import farna.core.run_admission as ra
 
         statements: list[str] = []
@@ -704,7 +701,7 @@ class TestSlotSweepExcludesNodeStartedFromRetryOnly:
         with patch.object(
             ra,
             "get_settings",
-            return_value=SimpleNamespace(slot_reconcile_stale_seconds=1800, heartbeat_stale_retry_budget=3),
+            return_value=SimpleNamespace(slot_reconcile_stale_seconds=1800),
         ):
             result = await ra.reconcile_pipeline_slots(_Engine())  # type: ignore[arg-type]
 
@@ -713,9 +710,8 @@ class TestSlotSweepExcludesNodeStartedFromRetryOnly:
         release_stmts = [s for s in statements if "status = 'running'" in s and ":stale_seconds" in s]
         assert len(release_stmts) == 1
         sql = release_stmts[0]
-        # The exclusion is OR'd with the over-budget arm, not AND'd onto the
-        # whole WHERE: over-budget rows are terminal-failed regardless of phase.
-        assert "claim_count > :retry_budget" in sql
+        assert "lost_run_policy" in sql
+        assert "lost_run_requeue_limit" in sql
         assert "dispatch_phase <> :first_node_phase" in sql
 
 

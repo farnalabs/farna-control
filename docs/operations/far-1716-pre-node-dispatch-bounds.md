@@ -96,8 +96,10 @@ FAR-1649), and the age gate collects it `no_progress` at the bound.
 ## 3. Therefore a zero-node run legitimately lives ~35–135 minutes
 
 Under current defaults, a run claimed by SAQ that executes no node is
-re-dispatched by (b) on a 35-minute cycle (budget `SAQ_NODELESS_REDISPATCH_BUDGET`,
-default 4, `cron_helpers.py:4861`), with each attempt bounded by (a)'s 600 s
+re-dispatched by (b) on a 35-minute cycle when the pipeline opts in with
+`lost_run_policy: requeue` (bounded by `lost_run_requeue_limit`, 1..5; the
+default `fail` terminal-fails without re-dispatch — FAR-1626), with each
+attempt bounded by (a)'s 600 s
 grace, until the (c) ~135-minute age bound terminal-fails it regardless. A
 zero-node run sitting in `running` for an hour is **not** a diagnosis of a
 55-minute cap being ignored - no such cap applies to it. A node-STARTED run

@@ -22643,6 +22643,18 @@ export interface components {
              * @description Per-pipeline capacity-queue timeout in seconds (1..604800 = 7 days). null (default) = NEVER expire: a capacity-queued run waits indefinitely and the queue-state alert is the escalation path. When set, a pending run carrying a capacity marker older than this window (anchored on created_at, the time it was queued) is ended as a SUPERSESSION (status rejected, error_code queue.expired) - never a failure, never paged. Applies ONLY to capacity-queued runs; never-dispatched and enqueue-failed runs keep their own timeouts. Cron pipelines should set this to their period (e.g. 3600 for an hourly cron) so a stale fire self-drops; webhook/manual/MCP pipelines should leave it null.
              */
             queue_timeout_seconds?: number | null;
+            /**
+             * Lost Run Policy
+             * @description What happens when a run's worker is lost (worker shutdown, dead/stale heartbeat, claimed-but-nodeless zombie). 'fail' (default) terminal-fails the run with the truthful worker-loss code and detail; 'requeue' re-dispatches it while claim_count is within lost_run_requeue_limit and then terminal-fails at the bound. Requeue re-executes the run, so it is only safe for idempotent pipelines.
+             * @default fail
+             */
+            lost_run_policy: string;
+            /**
+             * Lost Run Requeue Limit
+             * @description Hard-bounded requeue allowance (1..5, default 1) for a lost run. Only meaningful when lost_run_policy is 'requeue'.
+             * @default 1
+             */
+            lost_run_requeue_limit: number;
             /** Run Context Defaults */
             run_context_defaults?: {
                 [key: string]: unknown;
@@ -23335,6 +23347,16 @@ export interface components {
             hitl_review_window_seconds?: number | null;
             /** Queue Timeout Seconds */
             queue_timeout_seconds?: number | null;
+            /**
+             * Lost Run Policy
+             * @default fail
+             */
+            lost_run_policy: string;
+            /**
+             * Lost Run Requeue Limit
+             * @default 1
+             */
+            lost_run_requeue_limit: number;
             /** Run Context Defaults */
             run_context_defaults: {
                 [key: string]: unknown;
@@ -23491,6 +23513,16 @@ export interface components {
              * @description Per-pipeline capacity-queue timeout (1..604800s). Omit to leave unchanged; null clears it (never expire - the default). On expiry a capacity-queued run is ended as a supersession (queue.expired), not a failure. Cron pipelines should set it to their period; webhook/manual/MCP pipelines should leave it null.
              */
             queue_timeout_seconds?: number | null;
+            /**
+             * Lost Run Policy
+             * @description What happens when a run's worker is lost. 'fail' (default) terminal-fails with the truthful worker-loss code; 'requeue' re-dispatches up to lost_run_requeue_limit and then terminal-fails. Omit to leave unchanged; null is rejected (the field always has a value). Requeue is only safe for idempotent pipelines.
+             */
+            lost_run_policy?: string | null;
+            /**
+             * Lost Run Requeue Limit
+             * @description Hard-bounded requeue allowance (1..5). Omit to leave unchanged; null is rejected.
+             */
+            lost_run_requeue_limit?: number | null;
             /** Run Context Defaults */
             run_context_defaults?: {
                 [key: string]: unknown;
@@ -25943,6 +25975,10 @@ export interface components {
             capacity?: {
                 [key: string]: unknown;
             } | null;
+            /** Lost Run History */
+            lost_run_history?: {
+                [key: string]: unknown;
+            }[] | null;
             /** Input Payload */
             input_payload?: {
                 [key: string]: unknown;
