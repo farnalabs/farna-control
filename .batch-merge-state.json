@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "62d076c5ac3beccbe4ed9efa665cc0fb50f73a4f",
-  "batch_head_sha": "7e3bf702a52c9bf1f97a7617df207da0582c2b1d",
+  "batch_head_sha": "a2027c2b55b321d255285278b191262abd9461b5",
   "batch_id": "1798884210-d6728e30",
   "branch": "batch/1798884210-d6728e30",
   "checkpointed_at": "2027-01-02T10:03:49Z",
@@ -224,9 +224,18 @@
       "group_total": 4,
       "partial": false,
       "sha": "7e3bf702a52c9bf1f97a7617df207da0582c2b1d"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 4,
+      "group_key": "job:Validation: backend unit (shard 2/6)",
+      "group_total": 4,
+      "partial": false,
+      "sha": "a2027c2b55b321d255285278b191262abd9461b5"
     }
   ],
-  "repair_commit": "7e3bf702a52c9bf1f97a7617df207da0582c2b1d",
+  "repair_commit": "a2027c2b55b321d255285278b191262abd9461b5",
   "repair_progress": {
     "groups": [
       {
@@ -322,12 +331,13 @@
     "groups_done": [
       "file:backend/tests/architecture/test_transport_policy.py",
       "file:tests/architecture/test_transport_policy.py",
-      "file:tests/unit/connectors/test_code_source_review_reads.py"
+      "file:tests/unit/connectors/test_code_source_review_reads.py",
+      "job:Validation: backend unit (shard 2/6)"
     ],
     "run_id": 53282132295
   },
   "run_id": 53282132295,
-  "updated_at": "2027-01-02T10:37:16Z",
+  "updated_at": "2027-01-02T10:38:15Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5101,
   "version": 1
