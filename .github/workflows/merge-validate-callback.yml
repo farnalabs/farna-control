@@ -6,10 +6,11 @@
 # mean latency per validation round. This workflow restores roughly one minute
 # of latency by POSTing the existing continuation contract to the Modulo runs
 # API when a BATCH validation run completes. The 30-minute cron stays as the
-# fallback: every failure path here is a warning, never a hard failure, and the
-# API call is idempotent (`resume_batch=true` only resumes an existing
-# resumable batch state and is a no-op otherwise, so a duplicate or spurious
-# call can never start a new batch).
+# fallback: every API/network failure here is a warning, never a hard failure.
+# The API call is idempotent: the batch script handles `resume_batch=true` in
+# its prepare stage by routing to the resume stage (never to a fresh batch
+# allocation) - it resumes an existing resumable state and reports a no-op when
+# none exists, so a duplicate or spurious call cannot start a new batch.
 #
 # WHY A SEPARATE WORKFLOW: this is a `workflow_run` trigger in its own file, so
 # nothing here can change the validation workflow's own conclusion. Do NOT fold

@@ -138,7 +138,8 @@ def test_callback_is_non_blocking_and_minimally_permissioned() -> None:
     assert job.get("timeout-minutes"), "the callback job needs a timeout-minutes bound"
     permissions = wf.get("permissions") or {}
     assert permissions == {"contents": "read"}, f"the callback needs only contents: read (got {permissions!r})"
-    assert "exit 1" not in _step_run(), "a callback failure is a warning, never a failed job (the cron is the fallback)"
+    # A structural tripwire only; the behavioural tests below prove every API/network failure path exits 0.
+    assert "exit 1" not in _step_run(), "the step script must not exit 1 on a callback failure (the cron is the fallback)"
 
 
 def test_contract_constants_match_the_continuation_contract() -> None:
@@ -146,7 +147,6 @@ def test_contract_constants_match_the_continuation_contract() -> None:
     assert env.get("TRIGGER_URL") == TRIGGER_URL, "callback must POST the runs API route"
     assert env.get("PIPELINE_ID") == PIPELINE_ID, "callback must target the Batch Merge pipeline"
     assert env.get("TRIGGER_API_KEY") == "${{ secrets.BATCH_MERGE_TRIGGER_API_KEY }}", "the key must come from the BATCH_MERGE_TRIGGER_API_KEY repository secret"
-    assert SECRET_NAME in _raw(), "the workflow must name the secret the Operator has to create"
 
 
 # --- behavioural: execute the callback step against a fake curl ------------
@@ -196,15 +196,26 @@ exit "$rc"
 """
 
 
-def _install_fake_curl(tmp_path: Path) -> None:
+#: A fake `sleep` that records its argument instead of waiting, so the backoff
+#: test observes the delay values without spending real seconds.
+_FAKE_SLEEP = """#!/usr/bin/env bash
+printf '%s\\n' "$@" >> "${FAKE_SLEEP_LOG:?}"
+exit 0
+"""
+
+
+def _install_fakes(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    curl = bin_dir / "curl"
-    curl.write_text(_FAKE_CURL, encoding="utf-8")
-    curl.chmod(curl.stat().st_mode | stat.S_IXUSR)
+    for name, body in (("curl", _FAKE_CURL), ("sleep", _FAKE_SLEEP)):
+        path = bin_dir / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
 def _materialize_step_script(tmp_path: Path) -> Path:
+    # The step's run block carries no ${{ }} expression today; substitute any
+    # future one so it cannot reach bash as a syntax error.
     script = re.sub(r"\$\{\{[^}]*\}\}", "github-expression", _step_run())
     path = tmp_path / "step.sh"
     path.write_text(script, encoding="utf-8")
@@ -227,11 +238,10 @@ def _step_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
             "GITHUB_STEP_SUMMARY": str(tmp_path / "github_summary.md"),
             "GITHUB_OUTPUT": str(tmp_path / "github_output.txt"),
             "FAKE_CURL_LOG": str(tmp_path / "curl_calls.log"),
+            "FAKE_SLEEP_LOG": str(tmp_path / "sleep_calls.log"),
             "WORKFLOW_EVENT": "workflow_dispatch",
             "HEAD_BRANCH": BATCH_BRANCH,
             "TRIGGER_API_KEY": DUMMY_KEY,
-            # Keep the test fast; the backoff arithmetic is asserted through
-            # the echoed delay in test_retry_backoff_doubles_between_attempts.
             "RETRY_SLEEP_SECONDS": "0",
         }
     )
@@ -240,7 +250,7 @@ def _step_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
 
 
 def _run_callback(tmp_path: Path, **overrides: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    _install_fake_curl(tmp_path)
+    _install_fakes(tmp_path)
     script_path = _materialize_step_script(tmp_path)
     bash = shutil.which("bash") or "/bin/bash"
     result = subprocess.run(  # noqa: S603 — fixed argv: an interpreter and a workflow-derived script
@@ -333,8 +343,9 @@ def test_retry_backoff_doubles_between_attempts(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert len(calls) == 3, f"expected three attempts, got {len(calls)}"
-    assert "retrying in 1s." in result.stdout, "first retry must wait the base backoff"
-    assert "retrying in 2s." in result.stdout, "second retry must double the backoff"
+    sleep_log = tmp_path / "sleep_calls.log"
+    delays = sleep_log.read_text(encoding="utf-8").splitlines() if sleep_log.exists() else []
+    assert delays == ["1", "2"], f"backoff must be the base delay then double (got {delays!r})"
 
 
 @pytest.mark.posix_only
@@ -348,8 +359,16 @@ def test_network_error_is_retried_and_can_succeed(tmp_path: Path) -> None:
 
 
 @pytest.mark.posix_only
-def test_final_failure_is_loud_but_leaves_the_job_green(tmp_path: Path) -> None:
-    result, calls = _run_callback(tmp_path, FAKE_CURL_CODES="500,500,500")
+@pytest.mark.parametrize(
+    ("codes", "rcs"),
+    [
+        ("500,500,500", "0,0,0"),
+        ("000,000,000", "7,7,7"),
+    ],
+    ids=["http-error", "network-error"],
+)
+def test_final_failure_is_loud_but_leaves_the_job_green(tmp_path: Path, codes: str, rcs: str) -> None:
+    result, calls = _run_callback(tmp_path, FAKE_CURL_CODES=codes, FAKE_CURL_RCS=rcs)
 
     assert result.returncode == 0, "the callback must never fail the job (cron is the fallback)"
     assert len(calls) == 3, f"the retry must be bounded at three attempts, got {len(calls)}"
@@ -358,16 +377,6 @@ def test_final_failure_is_loud_but_leaves_the_job_green(tmp_path: Path) -> None:
     summary = (tmp_path / "github_summary.md").read_text(encoding="utf-8")
     assert "cron fallback" in summary, "the failure must be recorded in the step summary"
     assert DUMMY_KEY not in _all_output(tmp_path, result), "the secret must never appear in the logs"
-
-
-@pytest.mark.posix_only
-def test_all_attempts_network_failing_is_also_a_loud_warning(tmp_path: Path) -> None:
-    result, calls = _run_callback(tmp_path, FAKE_CURL_CODES="000,000,000", FAKE_CURL_RCS="7,7,7")
-
-    assert result.returncode == 0, result.stderr
-    assert len(calls) == 3
-    assert "::warning::Batch Merge resume callback failed after 3 attempts" in result.stdout
-    assert DUMMY_KEY not in _all_output(tmp_path, result)
 
 
 @pytest.mark.posix_only
