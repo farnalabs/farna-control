@@ -19,7 +19,8 @@ A membership is marked when any of these holds:
 * the audit log holds a successful SCIM user write for it in that organisation.
 
 A team is marked when it carries a SCIM ``externalId`` or the audit log holds a
-successful SCIM group write for it. Refused or failed writes never mark a row.
+successful SCIM group create or update event for it (delete events are not
+backfilled). Refused or failed writes never mark a row.
 A record SCIM wrote that left none of this evidence stays unmarked until the
 identity provider next writes it.
 

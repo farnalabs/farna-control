@@ -372,20 +372,28 @@ then team rows by ascending team id, then the last-admin advisory lock. SCIM
 user deactivation and deletion, and admin user deactivation, lock every target
 membership row in ascending organisation-id order inside the bootstrap read
 before the last-admin guard and definer, and SSO group mappings process their
-matched mappings in ascending team-id order. Removal re-checks each team's
-`scim_managed` marker while holding that team's `FOR UPDATE` row lock before
-removing the team membership, and rolls back with `409` if the team became
-SCIM-managed (an exempt account instead keeps that SCIM-managed team membership
-and removes the rest). The
-user's organisation role, a team's description and its members' team roles stay
-editable. The lock lifts whenever SCIM is not operating for the organisation
-(disabled, token removed, another organisation is the target, or the plan lacks
-`scim`) and there is no override; system-admin and break-glass accounts are
-never locked, including by the team-membership guards, and their SCIM-managed
-team memberships are preserved when they are deactivated or removed. The admin
-user list, team reads and the system-admin org member list report `scim_managed`
-only while the lock applies, and the admin UI badges those records and disables
-the matching controls.
+matched mappings in ascending team-id order. Removal locks the target's
+current-organisation team rows before the last-admin advisory lock and takes no
+new team row lock after it; it removes only memberships whose team was in that
+pre-advisory locked set, re-checking `scim_managed` under the existing row lock,
+and leaves a concurrently added membership in another team untouched. It rolls
+back with `409` if a pre-locked team is SCIM-managed (an exempt account instead
+keeps that SCIM-managed team membership and removes the other pre-locked team
+memberships). The user's organisation role, a team's description and its
+members' team roles stay editable. SCIM operates while it is enabled for the
+configured target organisation with a plan including `scim`, and either
+`FARNA_CONTROL_SCIM_TOKEN` is configured or a live non-revoked OAuth client
+exists whose minter is currently authorised (an active system administrator with
+live admin membership of the organisation, never break-glass). The lock lifts
+when disabled, when neither credential is live (token removed with no live OAuth
+client), when another organisation is the target, or when the plan lacks `scim`,
+and there is no override; system-admin and break-glass accounts are never
+locked, including by the team-membership guards, and their SCIM-managed team
+memberships are preserved when they are deactivated or removed. The admin user
+list, team reads and the system-admin org member list report `scim_managed` only
+while the lock applies (the admin user list also reports `scim_managed_anywhere`
+for an account managed in the enforced target organisation), and the admin UI
+badges those records and disables the matching controls.
 
 Evidence: `backend/src/farna/core/scim_managed.py`;
 `backend/tests/unit/scim/test_scim_managed_lock.py`;

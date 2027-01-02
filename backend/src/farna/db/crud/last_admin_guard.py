@@ -15,7 +15,7 @@ transaction). On polling EXHAUSTION the guard raises an error that surfaces as
 
 import asyncio
 import uuid
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 from typing import Any
 
 from sqlalchemy import func, select, text
@@ -54,16 +54,25 @@ async def _dialect_name(session: AsyncSession) -> str:
     return str(getattr(getattr(bind, "dialect", None), "name", "") or "")
 
 
-async def _acquire_org_lock(session: AsyncSession, org_id: uuid.UUID) -> None:
+async def _acquire_org_lock(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    deadline: float | None = None,
+) -> None:
     """Acquire the org's two-int4 MD5 advisory xact lock via polling.
 
     Uses ``pg_try_advisory_xact_lock`` so the lock is released automatically
     when the surrounding transaction commits or rolls back — never explicitly
     unlocked, never mixed with ``pg_advisory_unlock`` (which cannot release a
     xact lock). On exhaustion raises ``LastAdminLockoutUnavailableError``.
+    A caller taking several org locks passes one shared ``deadline`` so the
+    batch stays bounded by ``_LOCK_TIMEOUT_SECONDS`` overall.
     """
     k1, k2 = _str_to_lock_keys(str(org_id))
-    deadline = asyncio.get_running_loop().time() + _LOCK_TIMEOUT_SECONDS
+    loop = asyncio.get_running_loop()
+    if deadline is None:
+        deadline = loop.time() + _LOCK_TIMEOUT_SECONDS
     while True:
         result = await session.execute(
             text("SELECT pg_try_advisory_xact_lock(:key1, :key2)"),
@@ -71,9 +80,24 @@ async def _acquire_org_lock(session: AsyncSession, org_id: uuid.UUID) -> None:
         )
         if bool(result.scalar_one()):
             return
-        if asyncio.get_running_loop().time() >= deadline:
+        if loop.time() >= deadline:
             raise LastAdminLockoutUnavailableError(org_id=org_id)
         await asyncio.sleep(_POLL_INTERVAL)
+
+
+async def acquire_last_admin_org_locks(session: AsyncSession, org_ids: Iterable[uuid.UUID]) -> None:
+    """Acquire last-admin advisory locks for every org in ascending id order.
+
+    Postgres only. Reuses :func:`_acquire_org_lock` and its key derivation so
+    the later per-org ``assert_not_last_admin`` call and the SECURITY DEFINER's
+    advisory locks are re-entrant no-ops. One overall ``_LOCK_TIMEOUT_SECONDS``
+    deadline bounds the whole batch rather than multiplying per org.
+    """
+    if await _dialect_name(session) != "postgresql":
+        return
+    deadline = asyncio.get_running_loop().time() + _LOCK_TIMEOUT_SECONDS
+    for org_id in sorted(set(org_ids)):
+        await _acquire_org_lock(session, org_id, deadline=deadline)
 
 
 async def assert_not_last_admin(

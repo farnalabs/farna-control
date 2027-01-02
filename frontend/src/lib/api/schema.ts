@@ -29476,6 +29476,11 @@ export interface components {
              * @default false
              */
             scim_managed: boolean;
+            /**
+             * Scim Managed Anywhere
+             * @default false
+             */
+            scim_managed_anywhere: boolean;
             /** Auth Provider */
             auth_provider: string;
             /** Created At */

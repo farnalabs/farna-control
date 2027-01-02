@@ -302,6 +302,10 @@ class TestUserDeactivateAuthorization:
                 AsyncMock(return_value=[membership_one, membership_two]),
             ),
             patch(
+                "farna.api.routes.admin.scim_team_locks_for_account",
+                AsyncMock(return_value=({membership_one.team_id, membership_two.team_id}, set())),
+            ),
+            patch(
                 "farna.api.routes.admin.remove_team_member",
                 AsyncMock(return_value=True),
             ) as remove_member,
@@ -456,6 +460,10 @@ class TestServiceAccountTargetRejectedOnUserAdminSurface:
                 AsyncMock(return_value=self._service_target()),
             ),
             patch(
+                "farna.api.routes.admin.get_membership_by_account_and_org",
+                AsyncMock(return_value=MagicMock()),
+            ),
+            patch(
                 "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=MagicMock()),
             ),
@@ -493,6 +501,7 @@ class TestServiceAccountCrossOrgTargetIsNotFound:
         account.decommissioned_at = None
         stack = ExitStack()
         stack.enter_context(patch("farna.api.routes.admin.get_account_by_id", AsyncMock(return_value=account)))
+        stack.enter_context(patch("farna.api.routes.admin.get_membership_by_account_and_org", AsyncMock(return_value=None)))
         stack.enter_context(patch("farna.api.routes.admin.get_membership_for_update", AsyncMock(return_value=None)))
         return stack
 
@@ -1411,6 +1420,10 @@ class TestAdminResetPasswordLifecycle:
         with (
             patch("farna.api.routes.admin.get_account_by_id", new=AsyncMock(return_value=account)),
             patch(
+                "farna.api.routes.admin.get_membership_by_account_and_org",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
+            patch(
                 "farna.api.routes.admin.get_membership_for_update",
                 new=AsyncMock(return_value=MagicMock()),
             ),
@@ -1440,6 +1453,10 @@ class TestAdminResetPasswordLifecycle:
         with (
             patch("farna.api.routes.admin.get_account_by_id", new=AsyncMock(return_value=account)),
             patch(
+                "farna.api.routes.admin.get_membership_by_account_and_org",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
+            patch(
                 "farna.api.routes.admin.get_membership_for_update",
                 new=AsyncMock(return_value=MagicMock()),
             ),
@@ -1458,6 +1475,10 @@ class TestAdminResetPasswordLifecycle:
         mock_audit = AsyncMock()
         with (
             patch("farna.api.routes.admin.get_account_by_id", new=AsyncMock(return_value=account)),
+            patch(
+                "farna.api.routes.admin.get_membership_by_account_and_org",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
             patch(
                 "farna.api.routes.admin.get_membership_for_update",
                 new=AsyncMock(return_value=MagicMock()),

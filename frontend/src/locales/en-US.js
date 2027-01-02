@@ -5170,6 +5170,7 @@ export default {
       "system_admin_badge": "System admin",
       "scim_managed_badge": "Managed by SCIM",
       "scim_managed_hint": "Status, name, email and membership are changed in your identity provider. The role can be changed here.",
+      "scim_managed_banner": "Some users are managed by SCIM: their status, name, email and membership are changed in your identity provider. Password reset is unavailable for SCIM-managed accounts. The role can still be changed here.",
       "grant_system_admin": "Grant system admin",
       "revoke_system_admin": "Revoke system admin",
       "grant_system_admin_title": "Grant system admin?",

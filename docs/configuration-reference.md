@@ -1102,11 +1102,12 @@ and cannot be modified. `DELETE /scim/v2/Groups/{id}` removes the group (team).
 #### SCIM-managed records and the hand-edit lock
 
 SCIM marks an organisation membership or team when SCIM writes it. While SCIM
-is operating for the organisation (`FARNA_CONTROL_SCIM_ENABLED=true`, a
-configured `FARNA_CONTROL_SCIM_TOKEN`, the organisation named by
-`FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`, and a plan that includes the `scim`
-feature), the marked records are locked against hand edits of the fields the
-identity provider owns:
+is operating for the organisation (`FARNA_CONTROL_SCIM_ENABLED=true`, the
+organisation named by `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`, a plan that includes
+the `scim` feature, and either `FARNA_CONTROL_SCIM_TOKEN` is configured or a
+live non-revoked OAuth client exists whose minter is currently authorised), the
+marked records are locked against hand edits of the fields the identity
+provider owns:
 
 - A SCIM-managed organisation membership: `PUT /api/v1/admin/users/{user_id}`
   refuses a changed `is_active`; `POST /api/v1/admin/users/{user_id}/deactivate`
@@ -1161,21 +1162,32 @@ advisory lock. SCIM user deactivation and deletion, and admin user deactivation,
 lock every target membership row in ascending organisation-id order inside the
 bootstrap read before the last-admin guard and definer, and SSO group mappings
 process their matched mappings in ascending team-id order.
-Removal re-checks each team's `scim_managed` marker while holding that team's
-`FOR UPDATE` row lock before removing the team membership; if the team became
-SCIM-managed the transaction rolls back with `409` (an exempt account instead
-keeps that SCIM-managed team membership and removes the rest).
+Removal locks the target's current-organisation team rows before the last-admin
+advisory lock and takes no new team row lock after it; it removes only
+memberships whose team was in that pre-advisory locked set, re-checking
+`scim_managed` under the existing row lock, and leaves a concurrently added
+membership in another team untouched. It rolls back with `409` if a pre-locked
+team is SCIM-managed (an exempt account instead keeps that SCIM-managed team
+membership and removes the other pre-locked team memberships).
 
 The admin user list, team reads (`GET /api/v1/teams`, `GET /api/v1/teams/{id}`,
 `GET /api/v1/admin/teams`) and the system-admin org member list report
-`scim_managed` on those records while the lock applies; the admin UI shows a
-Managed by SCIM badge and hint and disables the matching controls. The lock
-lifts whenever SCIM is not operating for the organisation (disabled, token
-unset, another target organisation, or a plan without `scim`); the stored marker
-is kept, so the lock and the marking return when SCIM operates again. There is
-no override. System-admin and break-glass accounts are never locked, including
-by the team-membership guards, and their SCIM-managed team memberships are
-preserved when they are deactivated or removed.
+`scim_managed` on those records while the lock applies; the admin user list also
+reports `scim_managed_anywhere` when the account is SCIM-managed in the enforced
+target organisation, so the frontend can disable reset-password for a
+cross-organisation managed account. The admin UI shows a Managed by SCIM badge
+and hint and disables the matching controls. SCIM operates while it is enabled
+for the configured target organisation with a plan that includes `scim`, and
+either `FARNA_CONTROL_SCIM_TOKEN` is configured or a live non-revoked OAuth
+client exists whose minter is currently authorised (an active system
+administrator with live admin membership of the organisation, never
+break-glass). The lock lifts when SCIM is disabled, neither credential is live
+(token removed with no live OAuth client), another organisation is the target,
+or the plan lacks `scim`; the stored marker is kept, so the lock and the marking
+return when SCIM operates again. There is no override. System-admin and
+break-glass accounts are never locked, including by the team-membership guards,
+and their SCIM-managed team memberships are preserved when they are deactivated
+or removed.
 
 Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
 `not` and parentheses, case-insensitively. Filterable User attributes are

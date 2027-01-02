@@ -41,11 +41,10 @@ from farna.core.principals import is_service_account
 from farna.core.scim_managed import (
     SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL,
     SCIM_MANAGED_USER_DETAIL,
-    account_has_scim_locked_team_membership,
-    account_is_scim_exempt,
     account_is_scim_managed_anywhere,
     is_scim_marked_user,
     scim_marks_shown,
+    scim_team_locks_for_account,
     team_is_scim_locked,
     user_is_scim_locked,
 )
@@ -75,9 +74,9 @@ from farna.db.crud.organisation import (
     list_organisations,
     update_organisation,
 )
-from farna.db.crud.team import get_team_for_update
 from farna.db.crud.team_membership import list_team_memberships_for_account, remove_team_member
 from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
+from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
 
@@ -859,6 +858,80 @@ async def admin_update_org_member(
         _raise_internal_error("Unexpected error in admin_update_org_member", exc)
 
 
+async def _lock_target_teams_for_member_removal(
+    session: AsyncSession,
+    settings: Settings,
+    org_id: uuid.UUID,
+    account: Any,
+) -> set[uuid.UUID]:
+    prelocked_team_ids, scim_locked_team_ids = await scim_team_locks_for_account(
+        session,
+        settings,
+        org_id=org_id,
+        account=account,
+    )
+    if scim_locked_team_ids:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
+    return prelocked_team_ids
+
+
+async def _deactivate_and_remove_org_member(
+    session: AsyncSession,
+    settings: Settings,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    prelocked_team_ids: set[uuid.UUID],
+) -> None:
+    await deactivate_org_membership(
+        session,
+        org_id=org_id,
+        account_id=account_id,
+        now=datetime.now(UTC),
+        revocation_reason=REVOCATION_REASON_OPERATOR,
+    )
+    team_memberships = await list_team_memberships_for_account(session, account_id)
+    for team_membership in sorted(team_memberships, key=lambda membership: membership.team_id):
+        if team_membership.team_id not in prelocked_team_ids:
+            continue
+        team = await session.get(Team, team_membership.team_id)
+        if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+            continue
+        await remove_team_member(session, team_membership.id)
+    await session.flush()
+
+
+async def _delete_org_member_in_transaction(
+    session: AsyncSession,
+    settings: Settings,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> None:
+    await _load_org_in_org_scope(session, org_id)
+    member = await get_org_member(session, account_id=account_id, org_id=org_id, for_update=True)
+    if member is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
+    membership, account = member
+    if membership.deactivated_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
+    _reject_non_human_member(account)
+    await _refuse_scim_managed_member(session, settings, org_id, account, membership)
+    prelocked_team_ids = await _lock_target_teams_for_member_removal(session, settings, org_id, account)
+    await assert_not_last_admin(
+        session,
+        org_id=org_id,
+        target_account_id=account_id,
+        target_role_after=None,
+        target_active_after=False,
+    )
+    await _deactivate_and_remove_org_member(
+        session,
+        settings,
+        org_id,
+        account_id,
+        prelocked_team_ids,
+    )
+
+
 @router.delete(
     "/{org_id}/members/{account_id}",
     dependencies=[Depends(audited("organisation_member_removed", "user", principal_dep=resolve_audit_principal))],
@@ -881,41 +954,7 @@ async def admin_delete_org_member(
         )
     try:
         async with session.begin():
-            await _load_org_in_org_scope(session, org_id)
-            member = await get_org_member(session, account_id=account_id, org_id=org_id, for_update=True)
-            if member is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
-            membership, account = member
-            if membership.deactivated_at is not None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
-            _reject_non_human_member(account)
-            await _refuse_scim_managed_member(session, settings, org_id, account, membership)
-            if await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account=account):
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
-            await assert_not_last_admin(
-                session,
-                org_id=org_id,
-                target_account_id=account_id,
-                target_role_after=None,
-                target_active_after=False,
-            )
-            await deactivate_org_membership(
-                session,
-                org_id=org_id,
-                account_id=account_id,
-                now=datetime.now(UTC),
-                revocation_reason=REVOCATION_REASON_OPERATOR,
-            )
-            team_memberships = await list_team_memberships_for_account(session, account_id)
-            exempt = account_is_scim_exempt(account)
-            for team_membership in sorted(team_memberships, key=lambda membership: membership.team_id):
-                team = await get_team_for_update(session, team_membership.team_id)
-                if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
-                    if exempt:
-                        continue
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
-                await remove_team_member(session, team_membership.id)
-            await session.flush()
+            await _delete_org_member_in_transaction(session, settings, org_id, account_id)
     except (LastAdminLockoutError, LastAdminLockoutUnavailableError) as exc:
         _guard_member_refusal(exc)
     except ProgrammingError as exc:

@@ -203,7 +203,7 @@ async def test_apply_group_mappings_locks_team_and_uses_injected_settings():
             org_id,
             ["team-a"],
             [{"idp_group": "team-a", "team_id": str(team_id), "team_role": "operator"}],
-            settings=settings,  # type: ignore[arg-type]
+            settings=settings,  # type: ignore[arg-type]  # minimal settings double
         )
     get_team.assert_awaited_once_with(session, team_id)
     locked.assert_awaited_once_with(session, settings, org_id=org_id, team=team)
@@ -271,6 +271,56 @@ async def test_apply_group_mappings_updates_existing_role():
     add_member.assert_not_awaited()
     upd.assert_awaited_once()
     assert upd.call_args.args[1] == existing.id
+
+
+async def test_apply_group_mappings_skips_update_when_existing_role_matches():
+    session = AsyncMock()
+    account = _account()
+    org_id = uuid.uuid4()
+    team_id = uuid.uuid4()
+    existing = SimpleNamespace(id=uuid.uuid4(), role="operator")
+    settings = SimpleNamespace(scim_enabled=False)
+    with (
+        patch("farna.auth.sso.get_membership_by_team_and_account", new=AsyncMock(return_value=existing)) as get_mem,
+        patch("farna.auth.sso.update_member_role", new=AsyncMock()) as upd,
+        patch("farna.auth.sso.add_team_member", new=AsyncMock()) as add_member,
+    ):
+        await apply_group_mappings(
+            session,
+            account,
+            org_id,
+            ["team-a"],
+            [{"idp_group": "team-a", "team_id": str(team_id), "team_role": "operator"}],
+            settings=settings,  # type: ignore[arg-type]  # minimal settings double
+        )
+    get_mem.assert_awaited_once_with(session, team_id, account.id)
+    upd.assert_not_awaited()
+    add_member.assert_not_awaited()
+
+
+async def test_apply_group_mappings_updates_existing_role_when_it_differs():
+    session = AsyncMock()
+    account = _account()
+    org_id = uuid.uuid4()
+    team_id = uuid.uuid4()
+    existing = SimpleNamespace(id=uuid.uuid4(), role="viewer")
+    settings = SimpleNamespace(scim_enabled=False)
+    with (
+        patch("farna.auth.sso.get_membership_by_team_and_account", new=AsyncMock(return_value=existing)) as get_mem,
+        patch("farna.auth.sso.update_member_role", new=AsyncMock()) as upd,
+        patch("farna.auth.sso.add_team_member", new=AsyncMock()) as add_member,
+    ):
+        await apply_group_mappings(
+            session,
+            account,
+            org_id,
+            ["team-a"],
+            [{"idp_group": "team-a", "team_id": str(team_id), "team_role": "operator"}],
+            settings=settings,  # type: ignore[arg-type]  # minimal settings double
+        )
+    get_mem.assert_awaited_once_with(session, team_id, account.id)
+    upd.assert_awaited_once_with(session, existing.id, "operator")
+    add_member.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

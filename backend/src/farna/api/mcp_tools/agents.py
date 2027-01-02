@@ -418,10 +418,16 @@ async def list_users(
             return {"error": "validation_failed", "detail": "search must be a non-empty string"}
 
         from farna.api.routes.admin import _list_org_accounts, _to_user_list_item
+        from farna.core.scim_managed import (
+            accounts_scim_managed_anywhere,
+            is_scim_marked_user,
+            scim_marks_shown,
+        )
 
         org_id = _ctx_org_id_val()
         pg = max(1, page)
         ps = max(1, min(page_size, 1000))
+        settings = get_settings()
 
         async with _session(org_id) as s:
             accounts_memberships, total = await _list_org_accounts(
@@ -432,9 +438,29 @@ async def list_users(
                 search=search,
                 role_filter=role,
             )
+            scim_enforced = await scim_marks_shown(
+                s,
+                settings,
+                org_id,
+                any_marked=any(is_scim_marked_user(a, m) for a, m in accounts_memberships),
+            )
+            scim_managed_anywhere = await accounts_scim_managed_anywhere(
+                s,
+                settings,
+                {a.id for a, _ in accounts_memberships},
+            )
 
         return {
-            "data": [_to_user_list_item(a, m.role, org_membership=m).model_dump() for a, m in accounts_memberships],
+            "data": [
+                _to_user_list_item(
+                    a,
+                    m.role,
+                    org_membership=m,
+                    scim_enforced=scim_enforced,
+                    scim_managed_anywhere=a.id in scim_managed_anywhere,
+                ).model_dump()
+                for a, m in accounts_memberships
+            ],
             "total": total,
             "page": pg,
             "page_size": ps,

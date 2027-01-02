@@ -76,19 +76,22 @@ def test_attribution_consistency_check_accepts_and_rejects_shapes() -> None:
     attribution = _check_constraint(ErrorEvent.__table__, "ck_error_events_attribution")
     consistent = _check_constraint(ErrorEvent.__table__, "ck_error_events_attribution_consistent")
     connection = sqlite3.connect(":memory:")
-    connection.execute(f"CREATE TABLE error_events (organisation_id TEXT, attribution TEXT, CHECK ({attribution.sqltext}), CHECK ({consistent.sqltext}))")
+    try:
+        connection.execute(f"CREATE TABLE error_events (organisation_id TEXT, attribution TEXT, CHECK ({attribution.sqltext}), CHECK ({consistent.sqltext}))")
 
-    for organisation_id, attribution_value in ((None, ATTRIBUTION_UNATTRIBUTED), ("org-1", ATTRIBUTION_ORGANISATION), ("org-1", None)):
-        connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution_value))
-
-    for organisation_id, attribution_value in (
-        (None, None),
-        (None, ATTRIBUTION_ORGANISATION),
-        ("org-1", ATTRIBUTION_UNATTRIBUTED),
-        (None, "other"),
-    ):
-        with pytest.raises(sqlite3.IntegrityError):
+        for organisation_id, attribution_value in ((None, ATTRIBUTION_UNATTRIBUTED), ("org-1", ATTRIBUTION_ORGANISATION), ("org-1", None)):
             connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution_value))
+
+        for organisation_id, attribution_value in (
+            (None, None),
+            (None, ATTRIBUTION_ORGANISATION),
+            ("org-1", ATTRIBUTION_UNATTRIBUTED),
+            (None, "other"),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution_value))
+    finally:
+        connection.close()
 
 
 def test_aggregate_model_matches_the_bounded_dedupe_contract() -> None:

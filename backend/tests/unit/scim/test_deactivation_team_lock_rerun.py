@@ -191,8 +191,13 @@ def test_deactivate_route_runs_team_lock_pass_twice_before_advisory_lock(
 ) -> None:
     calls: list[str] = []
 
-    async def _team_guard(*_args: Any, **_kwargs: Any) -> None:
+    async def _first_team_lock_pass(*_args: Any, **_kwargs: Any) -> list[tuple[uuid.UUID, Any]]:
         calls.append("team")
+        return []
+
+    async def _second_team_lock_pass(*_args: Any, **_kwargs: Any) -> set[uuid.UUID]:
+        calls.append("team")
+        return set()
 
     async def _advisory(*_args: Any, **_kwargs: Any) -> None:
         calls.append("advisory")
@@ -207,7 +212,8 @@ def test_deactivate_route_runs_team_lock_pass_twice_before_advisory_lock(
             )
 
     with (
-        patch.object(admin_routes, "_refuse_scim_managed_team_membership", new=_team_guard),
+        patch.object(admin_routes, "_lock_target_teams", new=_first_team_lock_pass),
+        patch.object(admin_routes, "_lock_current_org_scim_teams", new=_second_team_lock_pass),
         patch.object(admin_routes, "assert_not_last_admin", new=_advisory),
         patch.object(admin_routes, "_deactivate_target_membership", new=AsyncMock(return_value="runner")),
         patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())),
@@ -223,8 +229,7 @@ def test_late_team_membership_is_locked_by_rerun_before_advisory_lock(
 ) -> None:
     events: list[tuple[str, str, uuid.UUID | None]] = []
     phase = ["pre_guard"]
-    guard_calls = 0
-    real_guard = admin_routes._refuse_scim_managed_team_membership
+    real_cross_org = admin_routes._refuse_cross_org_scim_managed_deactivation
     real_admin_team_lock = admin_routes.get_team_for_update
     real_scim_team_lock = scim_managed.get_team_for_update
 
@@ -236,25 +241,17 @@ def test_late_team_membership_is_locked_by_rerun_before_advisory_lock(
         events.append((phase[0], "team_lock", team_id))
         return await real_scim_team_lock(session, team_id)
 
-    async def _team_guard_with_late_membership(
+    async def _cross_org_with_late_membership(
         session: AsyncSession,
         settings: Settings,
-        org_id: uuid.UUID,
+        current_user: TenantPrincipal,
+        user_id: uuid.UUID,
         account: Account,
     ) -> None:
-        nonlocal guard_calls
-        guard_calls += 1
-        current = f"guard_{guard_calls}"
-        phase[0] = current
-        events.append((current, "guard_start", None))
-        await real_guard(session, settings, org_id, account)
-        events.append((current, "guard_end", None))
-        if guard_calls == 1:
-            _late_team_membership_insert(session, org_id, scim_managed_team=False)
-            await session.flush()
-            phase[0] = "between_guards"
-        else:
-            phase[0] = "after_guards"
+        await real_cross_org(session, settings, current_user, user_id, account)
+        _late_team_membership_insert(session, current_user.organisation_id, scim_managed_team=False)
+        await session.flush()
+        phase[0] = "rerun"
 
     async def _advisory(*_args: Any, **_kwargs: Any) -> None:
         events.append(("advisory", "lock", None))
@@ -269,7 +266,7 @@ def test_late_team_membership_is_locked_by_rerun_before_advisory_lock(
             )
 
     with (
-        patch.object(admin_routes, "_refuse_scim_managed_team_membership", new=_team_guard_with_late_membership),
+        patch.object(admin_routes, "_refuse_cross_org_scim_managed_deactivation", new=_cross_org_with_late_membership),
         patch.object(admin_routes, "assert_not_last_admin", new=_advisory),
         patch.object(admin_routes, "get_team_for_update", new=_record_admin_team_lock),
         patch.object(scim_managed, "get_team_for_update", new=_record_scim_team_lock),
@@ -278,15 +275,12 @@ def test_late_team_membership_is_locked_by_rerun_before_advisory_lock(
     ):
         asyncio.run(_deactivate())
 
-    guard_starts = [event for event in events if event[1] == "guard_start"]
-    assert len(guard_starts) == 2
-    rerun_locks = [event[2] for event in events if event[0] == "guard_2" and event[1] == "team_lock"]
+    rerun_locks = [event[2] for event in events if event[0] == "rerun" and event[1] == "team_lock"]
     assert rerun_locks == [_LATE_TEAM_ID, _TEAM_ID]
     advisory_index = events.index(("advisory", "lock", None))
-    late_lock_index = events.index(("guard_2", "team_lock", _LATE_TEAM_ID))
+    late_lock_index = events.index(("rerun", "team_lock", _LATE_TEAM_ID))
     assert late_lock_index < advisory_index
-    rerun_end_index = events.index(("guard_2", "guard_end", None))
-    assert rerun_end_index == advisory_index - 1
+    assert max(index for index, event in enumerate(events) if event[0] == "rerun") < advisory_index
     assert database.member().deactivated_at is not None
 
 
@@ -295,26 +289,23 @@ def test_late_scim_managed_team_membership_is_refused_by_rerun_before_advisory_l
     config: dict[str, Any],
 ) -> None:
     events: list[tuple[str, str, uuid.UUID | None]] = []
-    guard_calls = 0
-    real_guard = admin_routes._refuse_scim_managed_team_membership
+    real_cross_org = admin_routes._refuse_cross_org_scim_managed_deactivation
     real_scim_team_lock = scim_managed.get_team_for_update
 
     async def _record_scim_team_lock(session: Any, team_id: uuid.UUID) -> Any:
-        events.append(("guard", "team_lock", team_id))
+        events.append(("rerun", "team_lock", team_id))
         return await real_scim_team_lock(session, team_id)
 
-    async def _team_guard_with_late_membership(
+    async def _cross_org_with_late_managed_membership(
         session: AsyncSession,
         settings: Settings,
-        org_id: uuid.UUID,
+        current_user: TenantPrincipal,
+        user_id: uuid.UUID,
         account: Account,
     ) -> None:
-        nonlocal guard_calls
-        guard_calls += 1
-        await real_guard(session, settings, org_id, account)
-        if guard_calls == 1:
-            _late_team_membership_insert(session, org_id, scim_managed_team=True)
-            await session.flush()
+        await real_cross_org(session, settings, current_user, user_id, account)
+        _late_team_membership_insert(session, current_user.organisation_id, scim_managed_team=True)
+        await session.flush()
 
     async def _deactivate() -> None:
         async with database.maker() as session:
@@ -326,7 +317,7 @@ def test_late_scim_managed_team_membership_is_refused_by_rerun_before_advisory_l
             )
 
     with (
-        patch.object(admin_routes, "_refuse_scim_managed_team_membership", new=_team_guard_with_late_membership),
+        patch.object(admin_routes, "_refuse_cross_org_scim_managed_deactivation", new=_cross_org_with_late_managed_membership),
         patch.object(admin_routes, "assert_not_last_admin", new=AsyncMock()) as advisory,
         patch.object(scim_managed, "get_team_for_update", new=_record_scim_team_lock),
         patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())),
@@ -336,7 +327,6 @@ def test_late_scim_managed_team_membership_is_refused_by_rerun_before_advisory_l
 
     assert refused.value.status_code == 409
     assert refused.value.detail == SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL
-    assert guard_calls == 2
     advisory.assert_not_awaited()
     locked_team_ids = [event[2] for event in events if event[1] == "team_lock"]
     assert _LATE_TEAM_ID in locked_team_ids

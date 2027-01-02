@@ -21,7 +21,10 @@ There is no override.
 
 from __future__ import annotations
 
+import logging
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, Final
 
 from sqlalchemy import select
@@ -31,31 +34,78 @@ from farna.core.feature_flags import resolve_plan_context
 from farna.core.runtime_config.key_bridge import override_or
 from farna.db.crud.org_membership import lock_memberships_for_account
 from farna.db.crud.organisation import get_organisation
+from farna.db.crud.scim_oauth import has_live_scim_oauth_client
 from farna.db.crud.team import get_team_for_update
+from farna.db.models.account import Account
+from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team_membership import TeamMembership
-from farna.db.rls import bootstrap_read
+from farna.db.rls import bootstrap_read, clear_rls_org, read_rls_org, set_rls_org
 from farna.settings import Settings
+
+_log = logging.getLogger(__name__)
 
 SCIM_MANAGED_USER_DETAIL: Final = "scim_managed: This user is managed by SCIM. Change their status, name, email and membership in your identity provider."
 SCIM_MANAGED_TEAM_DETAIL: Final = "scim_managed: This team is managed by SCIM. Rename it, delete it and change its members in your identity provider."
 SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL: Final = "scim_managed: This user belongs to a SCIM-managed team. Remove them from that team in your identity provider first."
 
 
-def _targets_org(settings: Settings, org_id: uuid.UUID) -> bool:
+def _configured_target_org(settings: Settings) -> uuid.UUID | None:
     configured = override_or("FARNA_CONTROL_SCIM_DEFAULT_ORG_ID", settings.scim_default_org_id)
     try:
-        return uuid.UUID(str(configured)) == org_id
+        return uuid.UUID(str(configured))
     except ValueError:
-        return False
+        return None
+
+
+def _targets_org(settings: Settings, org_id: uuid.UUID) -> bool:
+    return _configured_target_org(settings) == org_id
+
+
+@asynccontextmanager
+async def _rls_org_scope(session: AsyncSession, org_id: uuid.UUID) -> AsyncIterator[None]:
+    prior = await read_rls_org(session)
+    if prior == org_id:
+        yield
+        return
+    await set_rls_org(session, org_id)
+    try:
+        yield
+    except BaseException:
+        try:
+            if prior is not None:
+                await set_rls_org(session, prior)
+            else:
+                await clear_rls_org(session)
+        except Exception:
+            _log.debug(
+                "SCIM RLS org scope restore failed after an exception; keeping the original error",
+                exc_info=True,
+            )
+        raise
+    if prior is not None:
+        await set_rls_org(session, prior)
+    else:
+        await clear_rls_org(session)
 
 
 async def scim_enforced_for_org(session: AsyncSession, settings: Settings, org_id: uuid.UUID) -> bool:
-    """Whether SCIM is operating for *org_id*, so its records are locked."""
-    if not settings.scim_enabled or not settings.scim_token or not _targets_org(settings, org_id):
+    """Whether SCIM is operating for *org_id*, so its records are locked.
+
+    SCIM operates while it is enabled for the configured target organisation
+    and the plan includes it, and either the effective token (a runtime
+    override over the boot Settings value) is configured or a live,
+    currently-authorised OAuth client exists for that organisation.
+    """
+    if not settings.scim_enabled or not _targets_org(settings, org_id):
         return False
     org = await get_organisation(session, org_id)
     plan = await resolve_plan_context(settings, session, org=org)
-    return plan.feature_enabled("scim")
+    if not plan.feature_enabled("scim"):
+        return False
+    if override_or("FARNA_CONTROL_SCIM_TOKEN", settings.scim_token):
+        return True
+    async with _rls_org_scope(session, org_id):
+        return await has_live_scim_oauth_client(session, org_id)
 
 
 def account_is_scim_exempt(account: Any) -> bool:
@@ -96,20 +146,20 @@ async def team_is_scim_locked(session: AsyncSession, settings: Settings, *, org_
     return is_scim_marked_team(team) and await scim_enforced_for_org(session, settings, org_id)
 
 
-async def scim_locked_team_ids_for_account(
+async def scim_team_locks_for_account(
     session: AsyncSession,
     settings: Settings,
     *,
     org_id: uuid.UUID,
     account: Any,
-) -> set[uuid.UUID]:
-    """Lock every team *account* belongs to, returning the SCIM-locked team ids.
+) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """Lock every team *account* belongs to and classify the locked ids.
 
-    System-admin and break-glass accounts are exempt and report no locked team
-    memberships, but their team rows are still locked here so every route takes
-    membership, team and last-admin advisory locks in one canonical order.
-    Locks are taken through :func:`get_team_for_update` in ascending team-id
-    order so concurrent removals and SCIM writes serialise without deadlocking.
+    Returns ``(prelocked_team_ids, scim_locked_team_ids)``. System-admin and
+    break-glass accounts are exempt and report no SCIM-locked teams, but their
+    team rows are still locked so every route keeps membership, team and
+    last-admin advisory locks in canonical order. Locks are taken through
+    :func:`get_team_for_update` in ascending team-id order.
     """
     rows = await session.execute(
         select(TeamMembership.team_id).where(
@@ -117,12 +167,25 @@ async def scim_locked_team_ids_for_account(
             TeamMembership.organisation_id == org_id,
         )
     )
+    prelocked = set(rows.scalars())
     locked: set[uuid.UUID] = set()
-    for team_id in sorted(set(rows.scalars())):
+    for team_id in sorted(prelocked):
         team = await get_team_for_update(session, team_id)
         if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
             locked.add(team_id)
-    return set() if account_is_scim_exempt(account) else locked
+    return prelocked, set() if account_is_scim_exempt(account) else locked
+
+
+async def scim_locked_team_ids_for_account(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    org_id: uuid.UUID,
+    account: Any,
+) -> set[uuid.UUID]:
+    """Lock every team *account* belongs to, returning the SCIM-locked team ids."""
+    _, locked = await scim_team_locks_for_account(session, settings, org_id=org_id, account=account)
+    return locked
 
 
 async def account_has_scim_locked_team_membership(
@@ -153,3 +216,34 @@ async def account_is_scim_managed_anywhere(session: AsyncSession, settings: Sett
         if is_scim_marked_user(account, membership) and await scim_enforced_for_org(session, settings, membership.organisation_id):
             return True
     return False
+
+
+async def accounts_scim_managed_anywhere(
+    session: AsyncSession,
+    settings: Settings,
+    account_ids: set[uuid.UUID],
+) -> set[uuid.UUID]:
+    """Which of *account_ids* are SCIM-marked in the enforced target org.
+
+    Uses one target-org RLS-scoped query for all accounts instead of checking
+    each account separately, and excludes the same system-admin and break-glass
+    accounts as :func:`is_scim_marked_user`.
+    """
+    if not account_ids:
+        return set()
+    target_org = _configured_target_org(settings)
+    if target_org is None or not await scim_enforced_for_org(session, settings, target_org):
+        return set()
+    async with _rls_org_scope(session, target_org):
+        result = await session.execute(
+            select(OrgMembership.account_id)
+            .join(Account, Account.id == OrgMembership.account_id)
+            .where(
+                OrgMembership.organisation_id == target_org,
+                OrgMembership.account_id.in_(account_ids),
+                OrgMembership.scim_managed.is_(True),
+                Account.is_system_admin.is_(False),
+                Account.is_break_glass.is_(False),
+            )
+        )
+        return set(result.scalars())

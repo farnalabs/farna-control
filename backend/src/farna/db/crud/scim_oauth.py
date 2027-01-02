@@ -85,6 +85,25 @@ async def has_minting_authority(session: AsyncSession, org_id: uuid.UUID, accoun
     return account_id in await minting_authorised(session, org_id, {account_id})
 
 
+async def has_live_scim_oauth_client(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    """Whether *org_id* has a non-revoked client whose minter is authorised now.
+
+    The caller sets the organisation RLS context. A client whose creator has
+    since lost active system-admin or live-admin-membership authority is not
+    live, matching the token endpoint's per-request refusal checks.
+    """
+    result = await session.execute(
+        select(ScimOAuthClient.account_id).where(
+            ScimOAuthClient.organisation_id == org_id,
+            ScimOAuthClient.revoked_at.is_(None),
+        )
+    )
+    account_ids = {account_id for account_id in result.scalars() if account_id is not None}
+    if not account_ids:
+        return False
+    return bool(await minting_authorised(session, org_id, account_ids))
+
+
 async def rotate_scim_client(session: AsyncSession, *, org_id: uuid.UUID, row_id: uuid.UUID, rotated_by: uuid.UUID) -> tuple[ScimOAuthClient, str] | None:
     """Replace the secret and bump the generation. ``None`` if absent or revoked.
 
