@@ -11,7 +11,7 @@ import WorkspaceFolderSelector from '../../components/runners/WorkspaceFolderSel
 
 const DEFAULT_FOLDER = {
   id: '11111111-1111-1111-1111-111111111111',
-  name: 'Default workspace',
+  name: 'Default run directory',
   read_only: false,
   is_default: true,
   exists_on_disk: true,
@@ -88,7 +88,7 @@ describe('WorkspaceFolderSelector', () => {
     const wrapper = mountSelector({ loaded: false, error: '' })
     const error = wrapper.find('[data-testid="workspace-folder-load-error"]')
     expect(error.exists()).toBe(true)
-    expect(error.text()).toContain('Could not load workspace folders.')
+    expect(error.text()).toContain('Could not load run directories.')
   })
 
   it('shows an empty-list state while still allowing the no-folder choice', () => {
@@ -112,12 +112,12 @@ describe('WorkspaceFolderSelector', () => {
   it('labels default and read-only folders and shows the selected summary', () => {
     const wrapper = mountSelector({ providerType: 'runner_docker', modelValue: DEFAULT_FOLDER.id })
     const text = wrapper.text()
-    expect(text).toContain('Default workspace')
+    expect(text).toContain('Default run directory')
     expect(text).toContain('Default')
     expect(text).toContain('Read-only')
     const summary = wrapper.find('[data-testid="workspace-folder-selected"]')
     expect(summary.exists()).toBe(true)
-    expect(summary.text()).toContain('Default workspace')
+    expect(summary.text()).toContain('Default run directory')
     expect(summary.text()).toContain('Default')
     expect(summary.text()).toContain('Read-write')
   })
@@ -195,5 +195,25 @@ describe('WorkspaceFolderSelector', () => {
       modelValue: DEFAULT_FOLDER.id,
     })
     expect(wrapper.find('[data-testid="workspace-folder-unverified-warning"]').exists()).toBe(true)
+  })
+
+  it('can omit the no-folder option for a surface that requires a folder', () => {
+    const wrapper = mountSelector({ allowNone: false })
+    const radios = wrapper.findAll('input[type="radio"]')
+    expect(radios.some(radio => radio.attributes('value') === '')).toBe(false)
+    expect(wrapper.find(`input[type="radio"][value="${DEFAULT_FOLDER.id}"]`).exists()).toBe(true)
+  })
+
+  it('honours label, help and empty-description overrides', () => {
+    const wrapper = mountSelector({
+      capability: capability({ folders: [] }),
+      allowNone: false,
+      label: 'Custom label',
+      help: 'Custom help',
+      emptyDescription: 'Custom empty copy',
+    })
+    expect(wrapper.find('legend').text()).toBe('Custom label')
+    expect(wrapper.text()).toContain('Custom help')
+    expect(wrapper.find('[data-testid="workspace-folder-empty"]').text()).toContain('Custom empty copy')
   })
 })

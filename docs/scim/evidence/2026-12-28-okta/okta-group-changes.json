@@ -1,0 +1,392 @@
+{
+  "schema": "scim-conformance/fixture/v1",
+  "provenance": {
+    "scenario": "okta-group-changes",
+    "tool_version": "1.0.0",
+    "recorded_at": "2026-12-28T07:24:58+00:00",
+    "base_url": "https://scim.example.com",
+    "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+    "tenant": "okta-dev",
+    "source": "logging relay, anonymised"
+  },
+  "transactions": [
+    {
+      "name": "okta.get.Groups#20",
+      "recorded_at": "2026-12-28T07:24:58+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-5e0a32a0c421\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-5e0a32a0c421\",\"type\":\"User\"},{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.patch.Groups#21",
+      "recorded_at": "2026-12-28T07:24:58+00:00",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"replace\",\"value\":{\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\"}}]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-5e0a32a0c421\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-5e0a32a0c421\",\"type\":\"User\"},{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.patch.Groups#22",
+      "recorded_at": "2026-12-28T07:24:59+00:00",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"add\",\"path\":\"members\",\"value\":[{\"value\":\"00000000-0000-4000-8000-5e0a32a0c421\",\"display\":\"scim-okta-bob@example.com\"}]}]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-5e0a32a0c421\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-5e0a32a0c421\",\"type\":\"User\"},{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.get.Groups#23",
+      "recorded_at": "2026-12-28T07:25:28+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-5e0a32a0c421\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-5e0a32a0c421\",\"type\":\"User\"},{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.patch.Groups#24",
+      "recorded_at": "2026-12-28T07:25:29+00:00",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"replace\",\"value\":{\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\"}}]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-5e0a32a0c421\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-5e0a32a0c421\",\"type\":\"User\"},{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.patch.Groups#25",
+      "recorded_at": "2026-12-28T07:25:30+00:00",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"remove\",\"path\":\"members[value eq \\\"00000000-0000-4000-8000-5e0a32a0c421\\\"]\"}]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.get.Groups#26",
+      "recorded_at": "2026-12-28T07:26:07+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.patch.Groups#27",
+      "recorded_at": "2026-12-28T07:26:08+00:00",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"replace\",\"value\":{\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\"}}]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.patch.Groups#28",
+      "recorded_at": "2026-12-28T07:26:09+00:00",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"add\",\"path\":\"members\",\"value\":[{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"display\":\"scim-okta-alice@example.com\"}]}]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.get.Groups#29",
+      "recorded_at": "2026-12-28T07:26:39+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.patch.Groups#30",
+      "recorded_at": "2026-12-28T07:26:39+00:00",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"replace\",\"value\":{\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\"}}]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[{\"value\":\"00000000-0000-4000-8000-6b7317ae2b6e\",\"$ref\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-6b7317ae2b6e\",\"type\":\"User\"}],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.patch.Groups#31",
+      "recorded_at": "2026-12-28T07:26:40+00:00",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"remove\",\"path\":\"members[value eq \\\"00000000-0000-4000-8000-6b7317ae2b6e\\\"]\"}]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.get.Groups#32",
+      "recorded_at": "2026-12-28T07:27:32+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance\",\"members\":[],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-27T18:58:44.276759+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.patch.Groups#33",
+      "recorded_at": "2026-12-28T07:27:33+00:00",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"replace\",\"value\":{\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance-renamed\"}}]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance-renamed\",\"members\":[],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-28T07:27:33.115295+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.get.Groups#34",
+      "recorded_at": "2026-12-28T07:28:35+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-fcb0bc9e1cb0\",\"displayName\":\"scim-okta-conformance-renamed\",\"members\":[],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-27T18:58:44.276759+00:00\",\"lastModified\":\"2026-12-28T07:27:33.115295+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0\"}}"
+      }
+    },
+    {
+      "name": "okta.delete.Groups#35",
+      "recorded_at": "2026-12-28T07:28:35+00:00",
+      "request": {
+        "method": "DELETE",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-fcb0bc9e1cb0",
+        "query": "",
+        "headers": {
+          "User-Agent": "Okta SCIM Client 1.0.0",
+          "Accept": "application/scim+json",
+          "Accept-Charset": "utf-8",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 204,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": ""
+      }
+    }
+  ]
+}

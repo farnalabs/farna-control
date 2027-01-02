@@ -504,6 +504,7 @@ import PageHeader from '../components/shared/PageHeader.vue'
 import { ref, reactive, computed, useId, watch } from 'vue'
 import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import type { components } from '../lib/api/client'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
@@ -582,8 +583,15 @@ const {
   updateBackend: patchUpdateBackend,
 } = useModelBackendForm(providerChoices)
 
+async function loadModelBackendList(): Promise<{ data?: { items: ModelBackendItem[] }; error?: { detail?: unknown } }> {
+  try {
+    return { data: { items: (await fetchAllModelBackends()) as ModelBackendItem[] } }
+  } catch (err) {
+    return { error: { detail: formatApiError(err) } }
+  }
+}
 const { data: backendsResp, loading, error, load: loadBackends } = useDataFetch(
-  () => api.GET('/api/v1/model-backends'),
+  loadModelBackendList,
   { initialValue: { items: [] } as { items: ModelBackendItem[] } }
 )
 

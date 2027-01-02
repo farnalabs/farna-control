@@ -82,6 +82,7 @@ ARTIFACT_RUN_SNAPSHOT: Final[str] = "run_snapshot"
 ARTIFACT_HITL_DECISION: Final[str] = "hitl_decision"
 ARTIFACT_CHECK_RESULT: Final[str] = "check_result"
 ARTIFACT_AUTONOMY_CHANGE: Final[str] = "autonomy_change"
+ARTIFACT_RELEASE_EVIDENCE: Final[str] = "release_evidence"
 ARTIFACT_RELEASE_SBOM: Final[str] = "release_sbom"
 ARTIFACT_BUILD_IDENTITY: Final[str] = "build_identity"
 ARTIFACT_CUSTOMER_RECORDS: Final[str] = "customer_records"
@@ -141,6 +142,15 @@ ARTIFACT_TYPES: Final[dict[str, ArtifactTypeSpec]] = {
     ARTIFACT_AUTONOMY_CHANGE: ArtifactTypeSpec(
         artifact_type=ARTIFACT_AUTONOMY_CHANGE,
         description=("Audited pipeline autonomy promotions and demotions, with the previous and new level and the recorded reason."),
+        indexed=True,
+        instance_observable=True,
+        provenance=PROVENANCE_OBSERVED,
+    ),
+    ARTIFACT_RELEASE_EVIDENCE: ArtifactTypeSpec(
+        artifact_type=ARTIFACT_RELEASE_EVIDENCE,
+        description=(
+            "Signed release evidence packs: one per release range, carrying the run records inside the range, the checks that ran and were skipped, the waivers and the release sign-off with its segregation-of-duties decision. The signer identities are operator-declared, not authenticated."
+        ),
         indexed=True,
         instance_observable=True,
         provenance=PROVENANCE_OBSERVED,

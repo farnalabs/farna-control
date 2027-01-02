@@ -64,7 +64,7 @@ _EXPECTED_STDOUT_RETENTION = {"tail", "full"}
 _EXPECTED_JOIN_PARTIAL = {"collect_and_proceed", "fail"}
 _EXPECTED_OPERATION = {"query", "write", "dispatch"}
 _EXPECTED_DISPATCH_ACTION = {"trigger_run", "get_run_status", "get_run_logs", "list_runs"}
-_EXPECTED_POLICY_GATE_ACTION = {"warn", "block"}
+_EXPECTED_POLICY_GATE_ACTION = {"warn", "escalate", "block"}
 _EXPECTED_FANOUT_SPLIT_REQUIRED = {"split"}
 _EXPECTED_JOIN_COLLECT_REQUIRED = {"node"}
 _EXPECTED_JOIN_AGGREGATE_REQUIRED = {"kind"}
@@ -138,6 +138,8 @@ _EXPECTED_NODE_NULLABLE = {
 _EXPECTED_EDGE_NULLABLE = {
     "condition_expression",
     "hitl_review_config",
+    "max_iterations",
+    "default_target",
 }
 
 

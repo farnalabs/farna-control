@@ -92,13 +92,23 @@ a provenance header inside their `content_json`:
 "trust_header": {"source": "modulo", "verified": true}
 ```
 
-The built-in set has grown since. `_seed_data.py` is the source of truth for
-the current count (twelve collections at the FAR-2941 catalogue pass), and
-every one of them carries the header.
+The built-in set has grown since. The current count is sixteen
+`library_collection` entries among the eighty-two built-in primitives in
+`_BUILTIN_PRIMITIVES` from
+`backend/src/farna/core/library_service/_seed_data.py`, which holds the
+primitives seeded from `_seed_data.py`, including the Find and Fix onboarding
+collection whose content is defined in `onboarding_find_fix.py`, plus the
+Deliver a Ticket starter registered through
+`backend/src/farna/core/library_service/__init__.py`
+(`_register_onboarding_deliver_ticket_primitives`, which appends the primitives
+built by `onboarding_deliver_ticket.py`); every built-in collection carries the
+header, including the Deliver a Ticket starter added after the FAR-2941
+catalogue pass. The count is frozen by
+`backend/tests/architecture/test_persisted_identifier_contract.py::test_builtin_trust_header_source_is_frozen`.
 
 The header is not the `library_primitives.source` column. That column already
 holds `farna_control` for built-ins (`_make_native` in
-`backend/src/farna/core/library_service/_seed_data.py:103-124`), and migration
+`backend/src/farna/core/library_service/_seed_data.py:226`), and migration
 `0364` rewrote every stored `modulo` value in it. The header is a separate
 nested key that no migration touched. Within the library data path it is the
 only remaining `"source": "modulo"` shape; the two stale developer scripts in

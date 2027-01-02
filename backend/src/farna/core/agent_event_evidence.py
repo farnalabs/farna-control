@@ -6,7 +6,7 @@ LangGraph) and ``farna.core.cost_controller.finalize`` (which is reachable from
 ``farna.api`` and therefore must not transit LangGraph). A single copy of each
 reader lives here so the two call sites cannot drift apart.
 
-Two readers live here:
+Three readers live here:
 
 * :func:`parse_step_finish_evidence` — the opencode CLI's per-step token/cost
   evidence. The shipped CLI emits the payload NESTED::
@@ -21,6 +21,8 @@ Two readers live here:
   of a run, from its ``started_at`` / ``heartbeat_at`` / ``completed_at``
   stamps. Shared with ``farna.core.cron_helpers`` (which re-exports it) so the
   age gate and the cancel path use one definition.
+* :func:`parse_session_id` — the OpenCode ``sessionID`` reported as the
+  top-level field on the CLI JSONL envelope, used to index the external trace.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from typing import Any
 
 from farna.core.cost_controller.breakdown.params import coerce_reported_token
 
-__all__ = ["heartbeat_liveness_seconds", "parse_step_finish_evidence"]
+__all__ = ["heartbeat_liveness_seconds", "parse_session_id", "parse_step_finish_evidence"]
 
 #: The opencode JSONL event type that closes one model step and carries the
 #: per-step ``tokens`` and ``cost`` inside its ``part`` object.
@@ -163,6 +165,40 @@ def _accumulate_event(
         if isinstance(cache, dict):
             _accumulate_counters(totals, seen, cache, _STEP_FINISH_CACHE_PAIRS)
     return _coerce_step_cost(part.get("cost"))
+
+
+def parse_session_id(raw: str | None) -> str | None:
+    """Recover the OpenCode ``sessionID`` from a retained JSONL stream.
+
+    The CLI emits ``sessionID`` as a TOP-LEVEL field on each JSONL event
+    envelope (captured production shape: ``{"type": "error", "sessionID":
+    "ses_...", ...}``). This reader scans the stream line by line and returns
+    the first valid session id, or ``None`` when the stream carries none.
+
+    BOUNDED and fail-open: malformed lines, non-dict payloads and non-string or
+    unusable values are skipped, and ANY decode failure (including
+    ``RecursionError`` on a deeply nested line) degrades to "no session id" —
+    this never raises and never changes run semantics.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    for line in raw.splitlines():
+        if "sessionID" not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        value = event.get("sessionID")
+        if not isinstance(value, str):
+            continue
+        candidate = value.strip()
+        if not candidate or len(candidate) > 255 or any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
+            continue
+        return candidate
+    return None
 
 
 def parse_step_finish_evidence(raw: str | None) -> tuple[dict[str, int], Decimal | None]:

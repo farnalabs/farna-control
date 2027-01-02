@@ -30,7 +30,7 @@ from farna.api.constants import (
     MSG_PIPELINE_NOT_FOUND,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, work_item_refs_cap_http
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     deny_break_glass_mint,
@@ -49,7 +49,8 @@ from farna.api.middleware.sensitive_mask import (
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import (
     _org_deleted_http,
-    deployment_drain_http,
+    budget_reservation_http,
+    drain_or_mismatch_http,
     pipeline_not_runnable_http,
     triggers_paused_http,
 )
@@ -75,6 +76,7 @@ from farna.core.exceptions import (
     OrgDeletedError,
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
+    SnapshotPipelineMismatchError,
     TriggersPausedError,
 )
 from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
@@ -90,11 +92,12 @@ from farna.core.trigger_streak import (
     clear_trigger_streak_after_reenable,
     get_trigger_streak_status,
 )
-from farna.core.trigger_validation import validate_ongoing_config, validate_trigger_config_keys
+from farna.core.trigger_validation import require_snapshot_pin, validate_ongoing_config, validate_trigger_config_keys
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
-from farna.db.crud.run import create_run
+from farna.db.crud.run import WorkItemRefsCapExceededError, create_run
 from farna.db.crud.team_scope import account_team_scope_clause, team_scope_clause
 from farna.db.crud.trigger import apply_trigger_event_cursor
 from farna.db.models.organisation import Organisation
@@ -107,6 +110,7 @@ from farna.db.models.trigger import (
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import org_row_is_paused
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import Settings, get_settings
 
@@ -152,6 +156,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "payload_mapping",
         "accepted_events",
         "event_filters",
+        "event_exclude_filters",
         "rate_limit",
         "work_item_ref_paths",
         # Tracker event intake (FAR-2960 — tracker_intake adapter)
@@ -813,6 +818,7 @@ def _validated_next_fire(cron_expression: str | None, cron_timezone: str | None)
 async def _apply_cron_update(session: AsyncSession, trigger: Trigger, req: "CronConfigUpdate") -> bool:
     """Mutate a cron trigger per the update; returns the PREVIOUS ``active`` value."""
     _require_trigger_type(trigger, "cron", _MSG_ONLY_CRON_TRIGGERS_CAN)
+    await require_snapshot_pin(session, req.snapshot_id, trigger_type=trigger.trigger_type, pipeline_id=trigger.pipeline_id, org_id=trigger.organisation_id)
 
     if req.cron_expression is not None or req.cron_timezone is not None:
         trigger.next_fire_at = _validated_next_fire(
@@ -1025,6 +1031,7 @@ async def update_polling_config(
             pipeline_row = await _require_team_gate_in_txn(session, principal, trigger.pipeline_id)
 
             _require_trigger_type(trigger, "polling", "Only polling triggers can have polling configuration")
+            await require_snapshot_pin(session, req.snapshot_id, trigger_type=trigger.trigger_type, pipeline_id=trigger.pipeline_id, org_id=principal.organisation_id)
 
             prev_active = await _apply_active_state(session, trigger, req.active)
             if "daily_spend_limit" in req.model_fields_set:
@@ -1144,6 +1151,7 @@ async def update_ongoing_config(
             await _require_team_gate_in_txn(session, principal, trigger.pipeline_id)
 
             _require_trigger_type(trigger, "ongoing", "Only ongoing triggers can have ongoing configuration")
+            await require_snapshot_pin(session, req.snapshot_id, trigger_type=trigger.trigger_type, pipeline_id=trigger.pipeline_id, org_id=principal.organisation_id)
 
             config = dict(trigger.config_json or {})
             old_scan = int(config.get("scan_interval_seconds") or 60)
@@ -1370,6 +1378,13 @@ async def create_trigger(
             # clear error before the insert instead of a raw IntegrityError).
             await _require_unique_trigger_name(session, pipeline_id, req.name)
             _validate_trigger_config_keys(req.config_json)
+            await require_snapshot_pin(
+                session,
+                req.config_json.get("snapshot_id"),
+                trigger_type=req.trigger_type,
+                pipeline_id=pipeline_id,
+                org_id=principal.organisation_id,
+            )
             # FAR-1595: a connector reference named at create time is
             # team-validated against the owning pipeline before the trigger can
             # ever poll it (the fire job reads the row team-blind).
@@ -1499,6 +1514,22 @@ async def _apply_trigger_config_update(
     trigger.config_json = _encrypt_trigger_config_secrets(merged, settings.fernet_key, settings.fernet_key_old)
 
 
+async def _require_snapshot_pin_for_update(
+    session: AsyncSession,
+    trigger: Trigger,
+    config_json: dict[str, Any] | None,
+) -> None:
+    if config_json is None:
+        return
+    await require_snapshot_pin(
+        session,
+        config_json.get("snapshot_id"),
+        trigger_type=trigger.trigger_type,
+        pipeline_id=trigger.pipeline_id,
+        org_id=trigger.organisation_id,
+    )
+
+
 async def _apply_trigger_update(
     session: AsyncSession,
     settings: Settings,
@@ -1506,6 +1537,8 @@ async def _apply_trigger_update(
     req: TriggerUpdate,
 ) -> tuple[bool, bool]:
     """Mutate a trigger per the update; returns (ongoing_scan_interval_changed, prev_active)."""
+    await _require_snapshot_pin_for_update(session, trigger, req.config_json)
+
     cron_changed = req.cron_expression is not None or req.cron_timezone is not None
     if cron_changed:
         _require_trigger_type(trigger, "cron", _MSG_ONLY_CRON_TRIGGERS_CAN)
@@ -1872,19 +1905,31 @@ async def _record_manual_test_run(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create pipeline snapshot for test trigger",
         )
-    run = await create_run(
-        session,
-        org_id=principal.organisation_id,
-        pipeline_id=trigger.pipeline_id,
-        snapshot_id=snapshot.id,
-        trigger_type="manual",
-        input_payload=payload,
-        account_id=principal.account_id,
-        trigger_id=trigger.id,
-        connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
-    )
+    try:
+        run = await create_run(
+            session,
+            org_id=principal.organisation_id,
+            pipeline_id=trigger.pipeline_id,
+            snapshot_id=snapshot.id,
+            trigger_type="manual",
+            input_payload=payload,
+            account_id=principal.account_id,
+            trigger_id=trigger.id,
+            connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
+        )
+    except WorkItemRefsCapExceededError as exc:
+        raise work_item_refs_cap_http(exc) from exc
     event.run_id = run.id
     return str(run.id)
+
+
+def _drain_mismatch_or_budget_http(
+    exc: SnapshotPipelineMismatchError | DeploymentDrainError | BudgetReservationExceededError,
+) -> HTTPException:
+    if isinstance(exc, BudgetReservationExceededError):
+        _log.warning("triggers.test_trigger budget_reservation_exceeded scope=%s", exc.scope)
+        return budget_reservation_http(exc)
+    return drain_or_mismatch_http(exc)
 
 
 @router.post(
@@ -1971,11 +2016,11 @@ async def test_trigger(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except DeploymentDrainError as exc:
+    except (SnapshotPipelineMismatchError, DeploymentDrainError, BudgetReservationExceededError) as exc:
         # The deployment drain (a TriggersPausedError subclass) refuses at the
         # create_run choke point. This route's in-body generic arm must not
         # convert that typed refusal to a 500 before @handle_db_errors sees it.
-        raise deployment_drain_http(exc) from None
+        raise _drain_mismatch_or_budget_http(exc) from None
     except TriggersPausedError as exc:
         # The org-wide pause kill-switch reaches the same choke point; map it
         # here for the same reason.
@@ -2003,7 +2048,7 @@ async def test_trigger(
         ) from exc
     except StorageExhaustedError:
         raise
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise

@@ -86,7 +86,7 @@ async def seeded_db(db_session: AsyncSession) -> AsyncSession:
     # Insert pipeline
     await db_session.execute(
         text(
-            "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, run_context_defaults, environment_profile_id) VALUES (:id, :oid, :name, :uid, 'org', '{}'::json, :profile) ON CONFLICT (id) DO NOTHING",
+            ("INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, run_context_defaults, environment_profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 'org', '{}'::json, :profile, test_default_workspace(:oid)) ON CONFLICT (id) DO NOTHING"),
         ),
         {
             "id": str(_PIPELINE_ID),

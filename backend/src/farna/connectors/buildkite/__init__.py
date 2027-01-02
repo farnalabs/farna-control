@@ -60,6 +60,8 @@ class BuildkiteConnector(ConnectorBase):
     Requires a Buildkite API access token.
     """
 
+    ci_redaction_profile = "buildkite"
+
     def __init__(self, token: str) -> None:
         self._token = token
 
@@ -147,14 +149,14 @@ class BuildkiteConnector(ConnectorBase):
                     r = await client.get("/organizations")
                     r.raise_for_status()
                     records = cast(_LIST_DICT_STR_ANY, r.json())
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "pipelines":
                 org = q.filters.get("organization", "")
                 async with self._client() as client:
                     r = await client.get(f"/organizations/{org}/pipelines")
                     r.raise_for_status()
                     records = cast(_LIST_DICT_STR_ANY, r.json())
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "builds":
                 org = q.filters.get("organization", "")
                 pipeline = q.filters.get("pipeline", "")
@@ -168,7 +170,7 @@ class BuildkiteConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     records = cast(_LIST_DICT_STR_ANY, r.json())
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "jobs":
                 org = q.filters.get("organization", "")
                 pipeline = q.filters.get("pipeline", "")
@@ -179,7 +181,7 @@ class BuildkiteConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     records = cast(_LIST_DICT_STR_ANY, r.json())
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case _:
                 raise ValueError(f"Unsupported query resource: {q.resource!r}")
 
@@ -241,7 +243,7 @@ class BuildkiteConnector(ConnectorBase):
                 raise ValueError(
                     f"Buildkite accepted the build request for {pipeline_id!r} but the response did not yield a consumable run id — refusing to return an unusable run id",
                 )
-            return run
+            return self._redact_retrieved_run(run)
 
     async def get_run_status(self, run_id: str) -> CIRun:
         parts = run_id.split("/", 2)
@@ -255,7 +257,7 @@ class BuildkiteConnector(ConnectorBase):
                 f"/organizations/{org}/pipelines/{pipeline_slug}/builds/{build_number}",
             )
             r.raise_for_status()
-            return self._parse_run(r.json(), org=org, pipeline_slug=pipeline_slug)
+            return self._redact_retrieved_run(self._parse_run(r.json(), org=org, pipeline_slug=pipeline_slug))
 
     async def get_run_logs(self, run_id: str, cursor: str | None = None) -> CIRunLog:
         parts = run_id.split("/", 2)
@@ -283,10 +285,12 @@ class BuildkiteConnector(ConnectorBase):
                     if content:
                         all_lines.extend(content.splitlines())
                 all_lines.append("")
-            return CIRunLog(
-                run_id=run_id,
-                lines=all_lines,
-                next_cursor=str(len(all_lines)) if cursor else None,
+            return self._redact_retrieved_log(
+                CIRunLog(
+                    run_id=run_id,
+                    lines=all_lines,
+                    next_cursor=str(len(all_lines)) if cursor else None,
+                ),
             )
 
     async def list_runs(
@@ -322,7 +326,7 @@ class BuildkiteConnector(ConnectorBase):
             )
             r.raise_for_status()
             raw_runs: list[dict[str, Any]] = r.json()
-            return [self._parse_run(run, org=org, pipeline_slug=pipeline_slug) for run in raw_runs[:limit]]
+            return self._redact_retrieved_runs([self._parse_run(run, org=org, pipeline_slug=pipeline_slug) for run in raw_runs[:limit]])
 
 
 class _BuildkiteTestDouble(CITestDoubleMixin, BuildkiteConnector):
@@ -379,7 +383,7 @@ class _BuildkiteTestDouble(CITestDoubleMixin, BuildkiteConnector):
         return CIRunLog(run_id=run_id, lines=self._run_logs)
 
     async def query(self, _q: ConnectorQuery) -> ConnectorResult:
-        return ConnectorResult(records=[])
+        return self._redact_retrieved_result(ConnectorResult(records=[]))
 
     async def write(self, _payload: ConnectorPayload) -> dict[str, Any]:
         return {}

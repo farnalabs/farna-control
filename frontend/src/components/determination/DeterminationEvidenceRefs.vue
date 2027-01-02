@@ -23,9 +23,8 @@
             <span v-else class="font-mono break-all">{{ locatorFor(reference).text }}</span>
           </span>
           <span>·</span>
-          <span>{{ $t('views.DeterminationView.evidence_provenance') }}:</span>
-          <span
-            class="ml-1 rounded-full px-2 py-0.5"
+          <span>{{ $t('views.DeterminationView.evidence_provenance') }}:</span>{{ ' ' }}<span
+            class="rounded-full px-2 py-0.5"
             :class="provenanceBadgeClass(reference.provenance)"
             data-testid="determination-evidence-provenance"
           >

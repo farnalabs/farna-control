@@ -27,10 +27,15 @@ from farna.composition_root.execution_environment import (
     require_execution_environment_binding,
 )
 from farna.composition_root.model_endpoint import (
+    DIRECT_PROVIDER_ENDPOINT_BINDING,
+    GATEWAY_ENDPOINT_BINDING,
     MODEL_ENDPOINT_BINDING_NAME,
     MODEL_ENDPOINT_MAX_PROMPT_CHARS,
     ModelEndpointError,
+    build_endpoint_profile_adapter,
+    build_endpoint_profile_adapter_for_binding,
     build_model_endpoint_adapter,
+    endpoint_profile_adapter_identity,
 )
 from farna.composition_root.rules_projection import (
     BETA_RULES_PROJECTION_BINDING_NAME,
@@ -75,7 +80,9 @@ __all__ = [
     "BETA_RULES_PROJECTION_BINDING_NAME",
     "BETA_SOURCE_HOST_BINDING_NAME",
     "BETA_TRACKER_BINDING_NAME",
+    "DIRECT_PROVIDER_ENDPOINT_BINDING",
     "EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT",
+    "GATEWAY_ENDPOINT_BINDING",
     "MODEL_ENDPOINT_BINDING_NAME",
     "MODEL_ENDPOINT_MAX_PROMPT_CHARS",
     "REQUIRED_INSTALLATION_SLOTS",
@@ -83,6 +90,8 @@ __all__ = [
     "AgentRuntimeError",
     "ModelEndpointError",
     "build_agent_runtime_adapter",
+    "build_endpoint_profile_adapter",
+    "build_endpoint_profile_adapter_for_binding",
     "build_execution_environment_adapter",
     "build_gitlab_source_host_adapter",
     "build_jira_tracker_adapter",
@@ -92,6 +101,7 @@ __all__ = [
     "build_source_host_adapter_for_connector_type",
     "build_tracker_adapter",
     "build_tracker_adapter_for_connector_type",
+    "endpoint_profile_adapter_identity",
     "execution_environment_capability_manifest",
     "execution_environment_refusal_message",
     "is_runtime_provider_registered",

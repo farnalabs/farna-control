@@ -33,7 +33,8 @@
 # as any PR.
 on:
   pull_request:
-    branches: [main]
+    # No base-branch filter (FAR-3843): a stacked PR whose base is a feature
+    # branch must run the same PR gates as a main-based PR.
     # FAR-3675: body edits still run the gate (the `Proves:` fix is a body
     # change); title-only edits are skipped at job level below because the
     # marker is read only from the body. A base retarget also re-runs (the diff

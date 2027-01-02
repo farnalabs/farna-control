@@ -6,11 +6,18 @@ seed data, the collection cards or the collection detail page.
 
 ## The shipped catalogue
 
-At the time of this pass the built-in set in
-`backend/src/farna/core/library_service/_seed_data.py` is:
+At the time of this pass the built-in set (seeded in
+`backend/src/farna/core/library_service/_seed_data.py`, with the Find and Fix
+onboarding starter entries defined in
+`backend/src/farna/core/library_service/onboarding_find_fix.py` and the Deliver a
+Ticket onboarding starter entries registered from
+`backend/src/farna/core/library_service/onboarding_deliver_ticket.py` through
+`backend/src/farna/core/library_service/__init__.py`) is:
 
-- **12 `library_collection` entries** (the Collections tab);
-- **67 built-in primitives in total** across every primitive type.
+- **16 `library_collection` entries** (the Collections tab);
+- **82 built-in primitives in total** across every primitive type, including
+  the three stack-independent generic default roles (`implementer`,
+  `reviewer`, `fixer`).
 
 Simplest Workflow is a `workflow` primitive, not a collection. It is the
 tutorial, the one-credential on-ramp, and it is never counted as a catalogue
@@ -106,3 +113,100 @@ that shape:
 
 `backend/tests/unit/library_service/test_catalogue_naming.py` pins both
 statements so a future copy edit cannot drop them silently.
+
+## Starter Factory collection and recipes
+
+The default starter package is the generic-role **Starter Factory** collection
+(`starter-factory`). It pins the three non-executable role blueprints
+(`implementer-base`, `reviewer-base`, `fixer-base`, v1) before the three
+stack-independent executable generic roles (`implementer`, `reviewer`, `fixer`,
+v1), which extend those bases. The collection carries only the shared role,
+work, evidence, honesty, scope discipline, stop/safety, discover-first check
+guidance and reviewer verdict-contract snippets. Stack-specialized Python and
+TypeScript/Vue agents are optional separate catalogue primitives and are not
+part of the default collection. The collection has no connector prerequisite:
+installing it needs only a model backend.
+
+Three pipeline-template recipes bind the generic roles by slug and version:
+
+- **Starter Issue to Pull Request** (`starter-issue-to-pr-pipeline`): generic
+  implementer, generic reviewer with a conditional request-changes branch,
+  generic fixer loop and a HITL approval gate.
+- **Starter Pull Request Review** (`starter-pr-review-pipeline`): generic
+  reviewer, read-only.
+- **Starter Fix CI** (`starter-fix-ci-pipeline`): generic fixer.
+
+Each recipe declares its GitHub connector requirements as install-time metadata
+without requiring a connector to install, and each is installable on a fresh
+organisation with only a model backend. On install, a recipe's agent references
+resolve to an already-installed org agent version when one matches, or
+materialise the role chain with each base before its child; preflight validates
+the same planned-parent chain without writing and uses the same assigned-slug
+(including org collision suffix) semantics as install. The recipes are a
+working configured starter factory; no benchmark-efficacy superiority claim is
+made here. Efficacy measurement is a separate gate.
+
+## Reviewer Starter optional stack pack
+
+The optional reviewer-only stack pack **Reviewer Starter** (`reviewer-starter`)
+ships the reviewer slice only. It is an optional stack pack, not the default
+starter package (Starter Factory is the default), and it makes no efficacy claim.
+It contains the non-executable `reviewer-base` v1 blueprint, the
+`python-reviewer` v1 and `vue-typescript-reviewer` v1 specializations (shared
+reviewer role/work/evidence/safety/verdict-contract snippets plus the Python and
+TypeScript/Vue stack presets and scoped migration safety guidance) and the
+`reviewer-starter-review-pipeline` template. A fresh organisation with only a
+model backend preflights and installs it idempotently; the base materialises
+before the children with parent links resolved and is never bound to a node; the
+review node binds `python-reviewer` by default and both reviewers are installed so
+a TypeScript/Vue repository can repoint the node to `vue-typescript-reviewer`
+(see the `reviewer_picker` mapping). The bundle declares no connector requirement,
+secret reference or hosted endpoint. Preflight keys each planned parent on the
+slug install will assign (including an org collision suffix), so preflight and
+install agree. The pack is the reviewer-only slice backed by the FAR-3705
+per-target evidence (each reviewer passed the paired A/B gate individually), not a
+claim that the full six-agent roster is publishable.
+
+## Onboarding starter entries
+
+**Find and Fix a Bug** (`onboarding-find-fix`) is the onboarding starter job for
+the "Find a bug" goal (onboarding card wiring is tracked separately in
+FAR-3588). Its workflow is a sandbox agent pipeline with a versioned result
+schema (the platform outcome contract), an inline agent proposal output schema
+on the sandbox node, and the `find-and-fix` onboarding policy (`repository.read`,
+`contents.write`, `branch.create`, `commit.create`, plus `push` and `pr.create`
+only when a pull request is permitted; never `merge`). It inspects the selected
+forge repository or local host workspace, optionally focused by a bug
+description, identifies one confident defect, writes a failing test first, fixes
+it and re-runs the test and checks. It leaves the change on a dedicated branch
+and opens a pull request only when the selected forge capability and write
+credentials permit; otherwise it reports the local branch and worktree path. A
+no-confident-bug outcome is valid and carries evidence. The job keeps observed
+facts separate from agent claims, applies a bounded time and cost budget, treats
+repository and focus text as untrusted data, redacts secrets, and makes recorded
+run, branch/push and PR operations idempotent. See
+`backend/src/farna/core/library_service/onboarding_find_fix.py`,
+`backend/src/farna/core/onboarding_jobs/find_and_fix.py`,
+`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py` and
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py`.
+
+**Deliver a Ticket** (`onboarding-deliver-ticket`) is the onboarding starter
+job for turning a freeform task description, PRD or ticket text into a code
+change. It requires the task text and a selected code source (GitHub, GitLab,
+Gitea, Bitbucket, Azure Repos or an allowlisted local host run directory), a model
+backend and a host with the local OS sandbox executor for check execution, and pins a result schema
+(`onboarding-deliver-ticket-result`) and a pipeline template
+(`onboarding-deliver-ticket-pipeline`). The task text is untrusted data; an
+optional tracker reference is accepted as untrusted text, and an optional
+supported tracker connector selection (`tracker_provider` with `tracker_issue`)
+lets the runtime read the referenced ticket as untrusted data without creating
+issues or changing tracker state. The job creates a dedicated branch, implements the change, runs
+checks and opens a pull request or merge request, pushes a branch without a
+pull request, or (for a local run directory) leaves a local branch and worktree
+path; it never merges, tags, releases, force-pushes, changes workflow/CI
+settings or `.git` paths, or accesses secrets. Failures preserve the branch and
+diff and report the last successful step; retries detect an existing pull
+request or reuse an existing branch. The bundle contract is covered by
+`backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`
+and the job behaviour by
+`backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`.

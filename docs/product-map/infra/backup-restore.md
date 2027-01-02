@@ -397,13 +397,19 @@ operator-facing contract lives in `docs/operations/backup.md`.
       explicit out-of-band backup acknowledgement instead through the one shared
       gate (`farna.launcher.backup_gate`). A pending migration fails before
       `alembic upgrade heads` unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the
-      backup reference and the target release/head; a stale acknowledgement from
-      a different head is rejected; a fresh, at-head or ahead database needs no
-      acknowledgement; a `FARNA_CONTROL_SNAPSHOT_DIR` snapshot never needs one.
+      backup reference, the target release and a backup taken within the last
+      24 hours (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`);
+      an acknowledgement naming a different release or a backup older than 24
+      hours is rejected as stale, and a naive, unparseable, placeholder or
+      future-dated (beyond a 5-minute clock-skew tolerance) timestamp is
+      rejected; a fresh, at-head or ahead database needs no acknowledgement; a
+      `FARNA_CONTROL_SNAPSHOT_DIR` snapshot never needs one.
       The Fly boot entrypoint no longer migrates at all (the 10-attempt fallback
       is removed): ahead/at-head serves and behind fails loudly naming
-      `/release.sh`. Provider-managed backups (Fly Managed Postgres, Railway
-      Postgres) are documented valid recovery points
+      `/release.sh`. Provider-managed backups (Fly Postgres WAL backups listed
+      by `fly postgres backup list`, Fly Managed Postgres, Railway Postgres) are
+      documented valid recovery points; record the newest DONE backup's id as
+      the backup reference and its completion time in UTC as `backed_up_at`
       (`backend/entrypoint.sh`, `deploy/supervisor/entrypoint.sh`,
       `deploy/fly/release.sh`, `deploy/fly/entrypoint.sh`,
       `farna.launcher.backup_gate`,
@@ -482,14 +488,18 @@ and asserts the purge is not visible) and at the unit level by
   directory. Duncan's decision keeps the out-of-band backup as the documented
   procedure for both and enforces it through the one shared helper
   (`farna.launcher.backup_gate`): when a migration is pending,
-  `FARNA_CONTROL_UPGRADE_BACKUP_ACK` must name the backup reference and THIS
-  target release/head (`backup=<ref>;release=<version>;head=<head>`); a
-  missing, malformed or stale acknowledgement fails before `alembic upgrade
-  heads` with the exact `pg_dump` / `farna-control backup` commands and how to
-  set the variable. No acknowledgement is needed for a fresh, at-head or ahead
-  database, and a `FARNA_CONTROL_SNAPSHOT_DIR` snapshot (the production Compose
-  stack) never reaches the gate. Provider-managed database backups (Fly Managed Postgres, Railway
-  Postgres) are documented as another valid recovery point. The unguarded Fly
+  `FARNA_CONTROL_UPGRADE_BACKUP_ACK` must name the backup reference, THIS
+  target release and a backup taken within the last 24 hours
+  (`backup=<ref>;release=<version>;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, converted to UTC>`); a
+  missing, malformed, stale or future-dated acknowledgement fails before
+  `alembic upgrade heads` with the exact `pg_dump` / `farna-control backup`
+  commands and how to set the variable. No acknowledgement is needed for a
+  fresh, at-head or ahead database, and a `FARNA_CONTROL_SNAPSHOT_DIR` snapshot
+  (the production Compose stack) never reaches the gate. Provider-managed
+  database backups (Fly Postgres WAL backups listed by `fly postgres backup
+  list`, Fly Managed Postgres, Railway Postgres) are documented as another
+  valid recovery point; record the newest DONE backup's id as the backup
+  reference and its completion time in UTC as `backed_up_at`. The unguarded Fly
   boot fallback (`deploy/fly/entrypoint.sh`) is closed: the boot entrypoint
   never migrates, serves an ahead/at-head database, and fails loudly naming
   `/release.sh` when the database is behind. The all-in-one supervisor
@@ -527,12 +537,13 @@ and asserts the purge is not visible) and at the unit level by
   had no pre-upgrade snapshot and nothing enforced the runbook's out-of-band
   backup step; the Fly boot entrypoint additionally kept an unguarded 10-attempt
   `alembic upgrade heads` fallback. Added one shared gate
-  (`farna.launcher.backup_gate`) requiring a release/head-bound
-  `FARNA_CONTROL_UPGRADE_BACKUP_ACK` before a pending migration on both paths,
-  removed the Fly boot fallback (ahead/at-head serves; behind fails loudly
-  naming `/release.sh`), and documented provider-managed database backups as a
-  valid recovery point. Executed both entrypoints with stubbed binaries against
-  throwaway databases in `test_migration_backup_gate.py`.
+  (`farna.launcher.backup_gate`) requiring a `FARNA_CONTROL_UPGRADE_BACKUP_ACK`
+  bound to the target release and to a backup taken within the last 24 hours
+  before a pending migration on both paths, removed the Fly boot fallback
+  (ahead/at-head serves; behind fails loudly naming `/release.sh`), and
+  documented provider-managed database backups as a valid recovery point.
+  Executed both entrypoints with stubbed binaries against throwaway databases
+  in `test_migration_backup_gate.py`.
 
 - 2026-12-04 (FAR-2949): `farna-control backup` now builds the whole archive
   from one exported PostgreSQL snapshot. Previously `database.sql` was a

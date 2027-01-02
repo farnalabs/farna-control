@@ -551,6 +551,7 @@
               />
               <span id="pipeline-queue-timeout-help" class="sr-only">{{ $t('views.PipelineEditorView.queue_timeout_help') }}</span>
             </div>
+            <PipelineQueuePriorityControl :pipeline-id="pipelineId" :pipeline="pipeline" :can-update-pipeline="canUpdatePipeline" />
             <div class="relative">
               <Button
                 type="button"
@@ -1702,6 +1703,24 @@
               </div>
             </dd>
           </div>
+          <NodeAgentVersionSection
+            v-if="selectedNodeData.node_type === 'sandbox_agent'"
+            :node-id="selectedNodeData.id"
+            :agent-id="selectedNodeData.agent_id ?? null"
+            :agent-version-id="selectedNodeData.agent_version_id ?? null"
+            :agents="agents"
+            :agent-catalog-loaded="agentCatalogLoaded"
+            :versions="selectedNodeAgentVersions"
+            :versions-loading="selectedNodeAgentVersionsLoading"
+            :versions-error="selectedNodeAgentVersionsError"
+            :read-only="graphReadOnly"
+            :pending-version-required="isAgentVersionPending(selectedNodeData)"
+            :validation-issues="graphValidationIssues"
+            :save-error="saveGraphError"
+            :run-error="runError"
+            @update:selection="setSelectedNodeAgentSelection"
+            @retry-versions="reloadSelectedNodeAgentVersions"
+          />
           <!-- Runner (sandbox_agent): template, command, env, context -->
           <NodeRunnerSection
             v-if="showNodeRunnerControl && (selectedNodeData.node_type === 'sandbox_agent' || selectedNodeData.node_type === 'composite')"
@@ -1716,6 +1735,8 @@
             :validation-issues="graphValidationIssues"
             :snapshot-pins="viewSnapshot?.environment_profile_pins_json ?? null"
             :profiles-error="environmentProfilesStore.error"
+            :show-agent-summary="selectedNodeData.node_type === 'sandbox_agent'"
+            :agent-label="selectedNodeAgentSummaryLabel"
             @update:environment-profile-id="setSelectedNodeEnvironmentProfile"
             @retry-profiles="retryEnvironmentProfiles"
           />
@@ -2463,18 +2484,17 @@
 </template>
 <script setup lang="ts">
 import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount, markRaw, provide, type Component } from 'vue'
-import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { VueFlow, useVueFlow, MarkerType, type Connection } from '@vue-flow/core'
+import { VueFlow, useVueFlow, MarkerType } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import { useDataFetch } from '../composables/useDataFetch'
-import { FOCUSABLE_SELECTOR, trapTabInElement } from '../composables/useFocusTrap'
 import { usePipelineRestore } from '../composables/usePipelineRestore'
 import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
 import { usePipelineEditorCanvasKeys } from '../composables/usePipelineEditorCanvasKeys'
+import { usePipelineEditorCanvasInteraction } from '../composables/usePipelineEditorCanvasInteraction'
 import { usePipelineEditorLayout } from '../composables/usePipelineEditorLayout'
 import { usePipelineEditorPopovers } from '../composables/usePipelineEditorPopovers'
 import { usePipelineEditorHistoricView, type VersionDetailStatus } from '../composables/usePipelineEditorHistoricView'
@@ -2514,14 +2534,13 @@ import PipelineEdge from '../components/pipeline/edges/PipelineEdge.vue'
 import { NODE_REGISTRY, PIPELINE_CONNECTORS_KEY, PIPELINE_TEAM_NAMES_KEY } from '../components/pipeline/nodes/NodeRegistry'
 import type { CanvasFlowEdge, CanvasNodeProjection } from '../types/pipeline-graph-projection'
 import { shortId } from '../utils/format'
-import { AGENT_REQUIRED_MESSAGE, defaultEdgeForm } from './pipelineEditorConstants'
+import { defaultEdgeForm } from './pipelineEditorConstants'
 import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
 import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
 import { withTimeout } from '../lib/requestTimeout'
 import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/schema'
-import { validateCanonicalGraph, type CanonicalPipelineGraphUpdate } from '../types/pipeline-graph'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
 import { useApi } from '../composables/useApi'
 import { useCurrentUser } from '../composables/useCurrentUser'
@@ -2529,9 +2548,7 @@ import { usePipelineEditorPermissions } from '../composables/usePipelineEditorPe
 import { randomUuid } from '../lib/randomId'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { spotlight } from '../composables/useSpotlight'
-import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { useEnvironmentProfilesStore } from '../stores/environmentProfiles'
-import { NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
@@ -2539,19 +2556,25 @@ import Input from '../components/ui/Input.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
 import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
+import PipelineQueuePriorityControl from '../components/pipeline/PipelineQueuePriorityControl.vue'
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
+import NodeAgentVersionSection from '../components/pipeline/NodeAgentVersionSection.vue'
 import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
+import { usePipelineEditorAgentVersion } from '../composables/usePipelineEditorAgentVersion'
 import {
-  type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
-  type EditorEdge, type EditorNode, type ModelBackendRecord,
-  type PipelineRecord, type SchemaRecord, type SnapshotRecord,
+  type AgentRecord, type EditorEdge, type EditorNode, type PipelineRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
 import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
-import { narrowValueMap, onTextInput, textValue } from './parameterValues'
+import { onTextInput, textValue } from './parameterValues'
+import { usePipelineEditorCatalog } from '../composables/usePipelineEditorCatalog'
 import { usePipelineEditorNodeInspector } from '../composables/usePipelineEditorNodeInspector'
+import { usePipelineEditorPipelineActions } from '../composables/usePipelineEditorPipelineActions'
 import { usePipelineEditorPipelineSettings } from '../composables/usePipelineEditorPipelineSettings'
+import { usePipelineEditorRunFlow } from '../composables/usePipelineEditorRunFlow'
+import { usePipelineEditorViewportFit } from '../composables/usePipelineEditorViewportFit'
+import { usePipelineEditorMobileSheets } from '../composables/usePipelineEditorMobileSheets'
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -2565,11 +2588,6 @@ const Select = AppSelect
  * focus-return wiring.
  */
 type ButtonInstance = InstanceType<typeof Button>
-
-// The legacy useApi `post` helper aborted every request after 30s; the typed
-// client has no deadline of its own, so the archive/pause toggles keep the
-// same bound and still surface an error if the request stalls.
-const TOGGLE_REQUEST_TIMEOUT_MS = 30000
 
 const { t } = useI18n()
 const { track } = useProductAnalytics()
@@ -2667,7 +2685,6 @@ const defaultEdgeOptions = {
   domAttributes: { tabindex: '0' },
 }
 
-const connectionAnnouncement = ref('')
 const canvasAnnouncement = ref('')
 
 // Docked-toolbar divider. The toolbar's action classes are gone: every control
@@ -2675,92 +2692,36 @@ const canvasAnnouncement = ref('')
 // padding these constants used to hand-write (see components/ui/Button.vue).
 const groupDividerClass = 'mx-0.5 hidden h-5 w-px shrink-0 bg-border md:block'
 
-// Fit the graph as soon as the canvas is ready and nodes exist, so the whole
-// graph is visible on load without user action. Runs after layout settles
-// (nextTick + two animation frames) so the docked toolbar's final height is
-// accounted for by the fit.
-let initialFitDone = false
-function nextFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    } else {
-      resolve()
-    }
-  })
-}
-async function runInitialFitView() {
-  if (initialFitDone || displayNodes.value.length === 0) return
-  await nextTick()
-  await nextFrame()
-  try {
-    // fitView resolves false when the viewport has nothing measurable to fit,
-    // and is a noop resolving undefined before the viewport initialises, so
-    // the guard latches only on a truthy result. Until a fit succeeds,
-    // pane-ready and the nodes watch keep re-attempting.
-    const ok = await fitView({ padding: 0.1 })
-    if (ok) initialFitDone = true
-  } catch (error) {
-    // fitView signals an unmeasured pane via its resolved value, so a
-    // rejection here is a genuine error — surface it instead of swallowing.
-    console.warn('[PipelineEditorView] initial fitView failed; retry paths remain armed', error)
-  }
-}
-/**
- * FAR-2815: keep edge badges visible over node cards.
- *
- * Vue Flow renders the edge-label layer BEFORE the nodes layer and gives
- * neither a z-index, so a label that lands over a card (a loop edge's midpoint
- * sits mid-graph) is painted underneath that card and disappears. The layer is
- * `pointer-events: none`, so raising it only changes paint order. Node cards
- * are elevated to z-index 1000 when selected (`elevateNodesOnSelect`), hence
- * 1001. Re-applied on pane-ready because Vue Flow remounts on pipeline switch.
- */
-function liftEdgeLabelsAboveNodes(): void {
-  const labels = canvasRef.value?.querySelector<HTMLElement>('.vue-flow__edge-labels')
-  if (labels) labels.style.zIndex = '1001'
-}
+// Declared before useDataFetch: vue-query invokes the fetcher synchronously
+// during setup, and the fetcher + the loaders it calls (loadPipeline,
+// loadGraph, loadLifecycleMaps) read/write pageError — the binding must be
+// initialised before the fetcher can run.
+const pageError = ref<string | null>(null)
+// A failed PIPELINE-RECORD load is non-fatal: the graph and the editors below
+// it still work (the record only supplies the name and settings), so it is
+// surfaced as an inline banner instead of taking the page over. Kept separate
+// from `pageError`, which replaces the editor.
+const pipelineLoadError = ref<string | null>(null)
 
-onPaneReady(() => {
-  void runInitialFitView()
-  liftEdgeLabelsAboveNodes()
+const {
+  agents,
+  agentCatalogLoaded,
+  connectors,
+  modelBackends,
+  modelBackendsLoaded,
+  schemas,
+  snapshots,
+  currentVersionSnapshots,
+  versionChipError,
+  loadCatalog,
+  loadCurrentVersionSnapshot,
+} = usePipelineEditorCatalog({
+  pipelineId,
+  pageError,
+  setParamSchemas: (items) => {
+    paramSchemas.value = items
+  },
 })
-watch(() => flowNodes.value.length, (len) => {
-  if (len > 0) {
-    void runInitialFitView()
-    liftEdgeLabelsAboveNodes()
-  }
-})
-
-const agents = ref<AgentRecord[]>([])
-const agentCatalogLoaded = ref(false)
-const connectors = ref<ConnectorRecord[]>([])
-const modelBackends = ref<ModelBackendRecord[]>([])
-// FAR-2891: whether the model-backend list was actually READ (not merely
-// empty). The model-backend PREREQUISITE is only claimed from an observed
-// empty list, never from a request that failed — a false "no model backend"
-// would send an operator to fix something that is already configured.
-const modelBackendsLoaded = ref(false)
-const schemas = ref<SchemaRecord[]>([])
-const snapshots = ref<SnapshotRecord[]>([])
-// FAR-1895: the newest SUBSTANTIVE version, resolved by a server-filtered
-// query (`exclude_created_kind=<NON_VERSION_CREATED_KINDS>` + `exclude_drafts`,
-// enough rows to survive the version-0 post-filter). Deliberately separate from
-// `snapshots` (the unfiltered catalog page the compare pickers use): the chip
-// must not depend on a substantive version happening to fall inside a
-// fixed-size page of run-streaked history.
-//
-// This is an AUXILIARY request. On failure `currentVersionSnapshot` falls back
-// to the substantive version in the already-loaded catalog; if that catalog's
-// first page has no substantive version, the chip is hidden and the failure is
-// surfaced via `versionChipError` / retry. It never serves a STALE version (the
-// loader clears `currentVersionSnapshots` on every failure).
-const currentVersionSnapshots = ref<SnapshotRecord[]>([])
-const versionChipError = ref<string | null>(null)
-// Monotonic token: loadCatalog re-runs on mount and after a rollback, so a
-// stale in-flight filtered response must never overwrite a newer one (same
-// guard as versionLookupToken for the `?version=` alias search).
-let versionChipToken = 0
 
 const showAgentPicker = ref(false)
 const showRevertDialog = ref(false)
@@ -2830,9 +2791,6 @@ const saveAsNodeOptions = computed(() =>
 const saveAsError = ref<string | null>(null)
 const saving = ref(false)
 
-const savingEdge = ref(false)
-const edgeSaveError = ref<string | null>(null)
-
 // `undefined` is a real state: the typed client resolves a body-less response
 // with `data: undefined`, which every reader tests by truthiness.
 const pipeline = ref<PipelineRecord | null | undefined>(null)
@@ -2842,27 +2800,6 @@ const renameError = ref<string | null>(null)
 const renaming = ref(false)
 const showDeleteConfirm = ref(false)
 const deleteError = ref<string | null>(null)
-
-const savingGraph = ref(false)
-const saveGraphError = ref<string | null>(null)
-const showRunDialog = ref(false)
-const runDialogTriggerRef = ref<ButtonInstance | null>(null)
-const runDialogRef = ref<HTMLDialogElement | null>(null)
-const runPrompt = ref('')
-const running = ref(false)
-const runError = ref<string | null>(null)
-// FAR-2891: true only when the run was refused because a node has no agent AND
-// the org has no model backend — the one refusal that has a setup page to link.
-const runErrorNeedsModelBackend = ref(false)
-const confirmEmptyRun = ref(false)
-const emptyRunWarning = ref<string | null>(null)
-
-watch(runPrompt, () => {
-  if (confirmEmptyRun.value) {
-    confirmEmptyRun.value = false
-    emptyRunWarning.value = null
-  }
-})
 
 const { isSystemAdmin, isOperator } = useCurrentUser()
 // FAR-2855: which write controls this role may use. `graphReadOnly` is the one
@@ -2878,6 +2815,53 @@ const {
   canManageRunnerBindings,
 } = usePipelineEditorPermissions()
 const graphReadOnly = computed(() => isViewing.value || !canEditGraph.value)
+
+// FAR-2891: only an OBSERVED empty model-backend list claims the prerequisite
+// (modelBackendsLoaded is set by a successful read). An empty list from a
+// failed request must not tell the operator to configure what may already be
+// configured.
+const showModelBackendPrerequisite = computed(() => modelBackendsLoaded.value && modelBackends.value.length === 0)
+
+const graphValidationIssues = ref<components['schemas']['GraphValidationIssue'][]>([])
+
+const {
+  savingGraph,
+  saveGraphError,
+  showRunDialog,
+  runDialogTriggerRef,
+  runDialogRef,
+  runPrompt,
+  running,
+  runError,
+  runErrorNeedsModelBackend,
+  confirmEmptyRun,
+  emptyRunWarning,
+  openRunDialog,
+  closeRunDialog,
+  onRunDialogKeydown,
+  saveGraph: runFlowSaveGraph,
+  triggerRun: runFlowTriggerRun,
+} = usePipelineEditorRunFlow({
+  pipelineId,
+  pipeline,
+  router,
+  track,
+  canEditGraph,
+  canRunPipeline,
+  graphReadOnly,
+  isViewing: () => isViewing.value,
+  rawNodes,
+  rawEdges,
+  selectedNodeData,
+  selectedNodeParamSetId: () => selectedNodeParamSetId.value,
+  selectedNodeOverrides: () => selectedNodeOverrides.value,
+  draftLayoutOwnership: () => draftLayoutOwnership.value,
+  commitLayoutOwnership: (ownership) => commitLayoutOwnership(ownership),
+  loadGraph,
+  unboundAgentNodeLabels: () => unboundAgentNodeLabels(),
+  showModelBackendPrerequisite,
+  graphValidationIssues,
+})
 
 const {
   maxDurationInput,
@@ -2983,8 +2967,45 @@ const {
   pipeline,
   selectedNodeData,
   canUpdatePipeline,
-  loadPipeline,
+  loadPipeline: () => loadPipeline(),
   saveGraphError,
+})
+
+// FAR-3293: pipeline record lifecycle actions (load, rename, archive, pause,
+// resume, delete) live in usePipelineEditorPipelineActions. Called after the
+// settings and popovers composables so the four sync* helpers it calls on a
+// successful load are already declared; `loadPipeline` reaches popovers through
+// a getter for the same reason.
+const {
+  loadPipeline,
+  openRenameDialog,
+  handleRename,
+  handleArchive,
+  handleUnarchive,
+  handlePause,
+  handleResume,
+  handleDelete,
+} = usePipelineEditorPipelineActions({
+  pipelineId,
+  pageError,
+  pipelineLoadError,
+  pipeline,
+  maxDurationInput,
+  circuitBreakerInput,
+  maxAutonomyInput,
+  syncHitlReviewWindowFromPipeline,
+  syncQueueTimeoutFromPipeline,
+  syncOwnerTeamFromPipeline,
+  syncRetryPolicyFromPipeline,
+  renameName,
+  renameError,
+  showRenameDialog,
+  renaming,
+  canUpdatePipeline,
+  canDeletePipeline,
+  deleteError,
+  saveGraphError,
+  router,
 })
 
 const folders = ref<FolderItem[]>([])
@@ -3028,12 +3049,6 @@ const hasLegacyEdgeIssues = computed(() => legacyHitlIssues.value.some(issue => 
 const hasLegacyNodeIssues = computed(() => legacyHitlIssues.value.some(issue => issue.kind === 'node'))
 
 const selectedAgent = computed(() => agents.value.find(a => a.id === pickerAgentId.value) || null)
-
-// FAR-2891: only an OBSERVED empty model-backend list claims the prerequisite
-// (modelBackendsLoaded is set by a successful read). An empty list from a
-// failed request must not tell the operator to configure what may already be
-// configured.
-const showModelBackendPrerequisite = computed(() => modelBackendsLoaded.value && modelBackends.value.length === 0)
 
 const eligibleConnectors = computed(() => {
   const agent = selectedAgent.value
@@ -3146,6 +3161,75 @@ const {
   runErrorNeedsModelBackend,
 })
 
+const {
+  connectionAnnouncement,
+  savingEdge,
+  edgeSaveError,
+  onNodeClick,
+  onEdgeClick,
+  saveEdgeConfig: canvasSaveEdgeConfig,
+  onPaneClick,
+  onConnect,
+} = usePipelineEditorCanvasInteraction({
+  pipelineId,
+  rawNodes,
+  rawEdges,
+  selectedNodeData,
+  selectedEdgeData,
+  graphReadOnly,
+  edgeForm,
+  hitlDescriptionTooShort,
+  inspectSourceNodes: () => inspectSourceNodes.value,
+  inspectSourceEdges: () => inspectSourceEdges.value,
+  keyboardConnectSourceId: () => keyboardConnectSourceId.value,
+  clearKeyboardConnectSourceId: () => {
+    keyboardConnectSourceId.value = null
+  },
+  connectNodes: (sourceId, targetId) => connectNodes(sourceId, targetId),
+  loadConnectorNodeFields,
+  nodeCapabilityScope,
+  capabilityToolInput,
+  capabilityContextInput,
+  selectedNodeParamSetId,
+  selectedNodeOverrides,
+  loadParamSets,
+  closeCanvasPalette: () => {
+    canvasPaletteOpen.value = false
+  },
+  showSaveAsDropdown,
+  loadGraph,
+})
+
+const {
+  selectedNodeAgentVersions,
+  selectedNodeAgentVersionsLoading,
+  selectedNodeAgentVersionsError,
+  reloadSelectedNodeAgentVersions,
+  selectedNodeAgentSummaryLabel,
+  isAgentVersionPending,
+  setSelectedNodeAgentSelection,
+  saveGraph,
+  triggerRun,
+  saveEdgeConfig,
+} = usePipelineEditorAgentVersion({
+  pipeline,
+  agents,
+  rawNodes,
+  selectedNodeData,
+  graphReadOnly,
+  canRunPipeline,
+  canEditGraph,
+  isViewing: () => isViewing.value,
+  graphValidationIssues,
+  saveGraphError,
+  edgeSaveError,
+  runError,
+  runErrorNeedsModelBackend,
+  saveGraphImpl: runFlowSaveGraph,
+  triggerRunImpl: runFlowTriggerRun,
+  saveEdgeConfigImpl: canvasSaveEdgeConfig,
+})
+
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
 
 const {
@@ -3226,481 +3310,18 @@ async function loadGraph(preserveDraftOwnership = false): Promise<boolean> {
   }
 }
 
-// FAR-1812: this list feeds the version chip / compare dropdown only. The
-// `?version=` alias does NOT resolve against it — it resolves through
-// resolveVersionAlias()'s own bounded search over the same endpoint (page 1
-// at page_size=100 + a binary search), so a partial or failed catalog load
-// can never make an existing deep version read as missing.
-//
-// FAR-1816/1817: the catalog fetches the same widened window the timeline
-// fetches (lib/pipelineVersion SNAPSHOT_PAGE_SIZE) for the compare pickers.
-//
-// FAR-1895: the CHIP does not read that window. Run-start snapshots are
-// created unconditionally per run and never pruned, so any fixed page can be
-// entirely `run` rows on a long-lived scheduled pipeline. The chip therefore
-// asks the server for the newest version directly — an `exclude_created_kind`
-// filter plus `exclude_drafts` — a query that cannot be starved by history
-// size. It is resolved by loadCurrentVersionSnapshot BELOW, on a request that
-// is STARTED alongside this catalog load but is NOT awaited by it: its failure
-// and its latency (including its own deadline) degrade the chip, never the
-// whole catalog.
-async function loadCatalog() {
-  pageError.value = null
-  modelBackendsLoaded.value = false
-  // FAR-1895: start the chip's candidate request CONCURRENTLY with the catalog
-  // and DO NOT await it. It is an independent auxiliary request; a stalled
-  // filtered query sits until its own request deadline, and awaiting it here
-  // (as this previously did) carried that deadline onto the editor's load —
-  // loadCatalog is one leg of the useDataFetch Promise.all, so the whole-page
-  // spinner waited on it. The catalog below resolves and the editor paints
-  // without this request; the chip resolves or degrades when it settles.
-  // loadCurrentVersionSnapshot records its own failure in `versionChipError`
-  // and never rejects, so this can neither blank the catalog nor produce an
-  // unhandled rejection.
-  void loadCurrentVersionSnapshot()
-  try {
-    const [agentsResult, c, mb, s, snaps, ps] = await Promise.all([
-      withTimeout((signal) => api.GET('/api/v1/agents', { signal }).then((r) => {
-        if (r.error) throw new Error('agents request failed')
-        return { loaded: true, items: r.data?.items ?? [] }
-      })).catch(() => ({ loaded: false, items: [] })),
-      withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
-      withTimeout((signal) => api.GET('/api/v1/model-backends', { signal })
-        .then((r) => {
-          if (!r.error && r.response?.ok) {
-            modelBackendsLoaded.value = true
-          }
-          return r.data?.items ?? []
-        })
-        .catch(() => [])),
-      withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
-      withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
-        params: { path: { pipeline_id: pipelineId }, query: { page_size: SNAPSHOT_PAGE_SIZE } },
-        signal,
-      }).then(r => r.data?.items ?? [])).catch(() => []),
-      withTimeout((signal) => api.GET('/api/v1/parameter-schemas', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
-    ])
-    agents.value = agentsResult.items
-    // FAR-2901: gate the "no agents yet - create one" empty-state on the
-    // catalog having actually loaded. `agents` is `[]` both when the org has no
-    // agents and when the request failed, so the bare length is not an
-    // authoritative empty signal.
-    agentCatalogLoaded.value = agentsResult.loaded
-    connectors.value = c
-    modelBackends.value = mb
-    schemas.value = s
-    snapshots.value = snaps.filter((sn) => sn.snapshot_version > 0)
-    paramSchemas.value = ps
-  } catch (e) {
-    console.warn('Failed to load pipeline data', e)
-  }
-}
-
-/**
- * FAR-1895: resolve the newest VERSION (substantive kind, not a draft) with a
- * server-filtered query that no run streak can starve.
- *
- * Failure handling is the point of this helper. The typed client returns
- * `{ error }` WITHOUT throwing on 4xx/5xx, and `withTimeout` can reject on its
- * own deadline, so both HTTP failures and timeouts are caught here and recorded
- * in `versionChipError`. `currentVersionSnapshots` is CLEARED on failure — not
- * merely left untouched — so `currentVersionSnapshot` falls back to the
- * already-loaded unfiltered catalog even when a PREVIOUS query succeeded. That
- * matters after a rollback: the reload re-queries this endpoint, and without the
- * clear a failed re-query would keep serving the pre-rollback version. On
- * failure the chip falls back to the substantive version in the loaded catalog;
- * if the catalog's first page has no substantive version, the chip is hidden and
- * the failure is surfaced via `versionChipError` / retry. It never serves a
- * STALE version.
- */
-async function loadCurrentVersionSnapshot() {
-  const token = ++versionChipToken
-  versionChipError.value = null
-  try {
-    // page_size 2, not 1: the shared client predicate post-filters
-    // `snapshot_version > 0` (a version-0 placeholder must never be the chip),
-    // so a single row could be consumed by that filter and collapse the chip.
-    // (pipeline_id, snapshot_version) is unique, so at most one version-0 row
-    // exists; two rows are enough to survive it. `exclude_drafts` keeps an
-    // in-progress autosave (created_kind='edit', real version) from being
-    // labelled the current version — the sibling channel resolver filters
-    // drafts the same way.
-    const { data, error } = await withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
-      params: {
-        path: { pipeline_id: pipelineId },
-        query: { page_size: 2, exclude_created_kind: [...NON_VERSION_CREATED_KINDS], exclude_drafts: true },
-      },
-      signal,
-    }))
-    if (token !== versionChipToken) return
-    if (error) {
-      // Clear the previous success FIRST. This ref is only reassigned on
-      // success, so without the clear a failed RE-query (e.g. the reload after
-      // a rollback) would leave the pre-rollback list in place; the `??` in
-      // currentVersionSnapshot prefers it over the fresh catalog, so the chip
-      // would show the OLD version and the documented catalog fallback would be
-      // unreachable. Emptying it makes the fallback real and the docstring true.
-      currentVersionSnapshots.value = []
-      versionChipError.value = formatApiError(error)
-      return
-    }
-    currentVersionSnapshots.value = (data?.items ?? []).filter((sn) => sn.snapshot_version > 0)
-  } catch (e: unknown) {
-    if (token !== versionChipToken) return
-    console.warn('Failed to resolve the pipeline version chip', e)
-    currentVersionSnapshots.value = []
-    versionChipError.value = formatApiError(e)
-  }
-}
-
-function onNodeClick(event: CanvasNodeClickEvent) {
-  selectedEdgeData.value = null
-  connectionAnnouncement.value = ''
-  const node = event.node
-  if (!node) return
-  if (keyboardConnectSourceId.value && keyboardConnectSourceId.value !== node.id && !graphReadOnly.value) {
-    connectNodes(keyboardConnectSourceId.value, node.id)
-    keyboardConnectSourceId.value = null
-  }
-  // FAR-1812: the inspector reads the graph the canvas is SHOWING — the
-  // frozen snapshot while viewing, the live graph otherwise.
-  const backendNode = inspectSourceNodes.value.find((n) => n.id === node.id)
-  selectedNodeData.value = backendNode || null
-  loadConnectorNodeFields(backendNode || null)
-  // Populate capability scope (narrow-not-widen)
-  const scope = backendNode?.capability_scope
-  nodeCapabilityScope.allowed_connectors = Array.isArray(scope?.allowed_connectors) ? [...scope.allowed_connectors] : []
-  nodeCapabilityScope.allowed_tools = Array.isArray(scope?.allowed_tools) ? [...scope.allowed_tools] : []
-  nodeCapabilityScope.context_scope = Array.isArray(scope?.context_scope) ? [...scope.context_scope] : []
-  // Populate parameter set + overrides
-  if (backendNode?.parameter_set_id) {
-    selectedNodeParamSetId.value = backendNode.parameter_set_id
-    selectedNodeOverrides.value = narrowValueMap(backendNode.parameter_overrides)
-    void loadParamSets()
-  } else {
-    selectedNodeParamSetId.value = undefined
-    selectedNodeOverrides.value = {}
-  }
-}
-
-function onEdgeClick(event: CanvasEdgeClickEvent) {
-  selectedNodeData.value = null
-  const edge = event.edge
-  if (!edge) return
-  const backendEdge = inspectSourceEdges.value.find((e) => e.id === edge.id)
-  if (backendEdge) {
-    selectedEdgeData.value = backendEdge
-    populateEdgeForm(edgeForm, backendEdge)
-    const labelFor = (id: string): string =>
-      inspectSourceNodes.value.find((node) => node.id === id)?.label || id
-    connectionAnnouncement.value = t('views.PipelineEditorView.connection_selected', {
-      source: labelFor(backendEdge.source_node_id),
-      target: labelFor(backendEdge.target_node_id),
-      type: backendEdge.edge_type || 'normal',
-    })
-  }
-}
-
-async function saveEdgeConfig() {
-  if (graphReadOnly.value) return
-  if (!selectedEdgeData.value) return
-  // FAR-613: a HITL gate must explain WHY it exists — the backend rejects
-  // saves whose gate config carries no usable description (min 20 trimmed
-  // chars, counted as code points to match Python's len()), so block
-  // client-side first with a clear, localised message (FAR-688 single const).
-  if (hitlDescriptionTooShort.value) {
-    edgeSaveError.value = t('views.PipelineEditorView.hitl_description_required')
-    return
-  }
-  savingEdge.value = true
-  edgeSaveError.value = null
-
-  const selectedEdgeId = selectedEdgeData.value.id
-  const updatedEdges = rawEdges.value.map((e) => {
-    if (e.id === selectedEdgeId) {
-      return {
-        ...buildEdgePayload(e),
-        edge_type: edgeForm.edge_type,
-        condition_expression: edgeForm.condition_expression || null,
-        // FAR-2457: the form owns the routing metadata for the edge being
-        // edited. The buildEdgePayload spread carries the persisted values, so
-        // without these overrides a user edit to a loop's max_iterations (or
-        // an llm edge's routing_label) would silently save the stale value.
-        max_iterations: edgeForm.edge_type === 'loop' ? (edgeForm.max_iterations || 0) : undefined,
-        routing_label: edgeForm.edge_type === 'llm' ? (edgeForm.routing_label || undefined) : undefined,
-        hitl_review_config: buildHitlReviewConfig(edgeForm, selectedEdgeData.value?.hitl_review_config, t('views.PipelineEditorView.review_gate')),
-      }
-    }
-    return buildEdgePayload(e)
-  })
-
-  try {
-    const graphPayload: CanonicalPipelineGraphUpdate = validateCanonicalGraph({
-      nodes: rawNodes.value.map(buildNodePayload),
-      edges: updatedEdges,
-    })
-    await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: graphPayload as unknown as components['schemas']['PipelineGraphUpdate'],
-      signal,
-    }))
-    await loadGraph()
-    const updatedEdge = rawEdges.value.find((e) => e.id === selectedEdgeId)
-    if (updatedEdge) {
-      selectedEdgeData.value = updatedEdge
-      populateEdgeForm(edgeForm, updatedEdge)
-    }
-  } catch (e: unknown) {
-    edgeSaveError.value = formatApiError(e)
-  } finally {
-    savingEdge.value = false
-  }
-}
-
-function onPaneClick() {
-  canvasPaletteOpen.value = false
-  keyboardConnectSourceId.value = null
-  selectedNodeData.value = null
-  selectedEdgeData.value = null
-  connectionAnnouncement.value = ''
-  showSaveAsDropdown.value = false
-  selectedNodeParamSetId.value = undefined
-  selectedNodeOverrides.value = {}
-  nodeCapabilityScope.allowed_connectors = []
-  nodeCapabilityScope.allowed_tools = []
-  nodeCapabilityScope.context_scope = []
-  capabilityToolInput.value = ''
-  capabilityContextInput.value = ''
-  loadConnectorNodeFields(null)
-}
-
-/** A drag from one node's source handle to another node's target handle. */
-function onConnect(connection: Connection): void {
-  connectNodes(connection.source, connection.target)
-}
-
-// --- Editor viewport fit (FAR-1841 mobile, FAR-1851 desktop) --------------
-// The editor root is pinned to the space actually left in the viewport below
-// the app chrome (banners, breadcrumb, fixed mobile header) at EVERY
-// breakpoint, measured at runtime rather than guessed with a `100vh - fixed`
-// height. On mobile that stops the canvas hanging below the fold where VueFlow
-// captures wheel/touch (FAR-1841); on desktop the same pin stops the editor
-// overflowing the fold by the height of the breadcrumb row above it (FAR-1851
-// — the `h-[calc(100vh-3.5rem)]` / `h-chrome-dvh` fallback only ever accounted
-// for the mobile fixed header). The 240px usability floor the mobile fix
-// introduced yields to
-// the viewport (FAR-1861): on a viewport shorter than the chrome stack the
-// editor shrinks to whatever is left instead of spilling below the fold and
-// re-introducing a trapped page scroll.
-const editorRootRef = ref<HTMLElement | null>(null)
 // The canvas region. Focusable (`tabindex="-1"`) so it can receive focus as the
 // fallback return target when a properties sheet's trigger was not focusable
 // (FAR-1861 — a VueFlow node/edge wrapper carries no tabindex, so capturing
 // `document.activeElement` at open yields <body> and restoring it is a no-op).
 const canvasRef = ref<HTMLElement | null>(null)
 const canvasPaletteInputRef = ref<HTMLInputElement | null>(null)
-const editorFitHeightPx = ref<number | null>(null)
-const editorFitStyle = computed(() =>
-  editorFitHeightPx.value != null ? { height: `${editorFitHeightPx.value}px` } : undefined,
-)
-
-function refitEditorFit() {
-  const el = editorRootRef.value
-  if (!el) return
-  // Document-relative top so the measurement is stable regardless of the
-  // current scroll position and cannot feed back through the height set here.
-  // top <= 0 means the element is not laid out yet (jsdom mounts return an
-  // all-zero rect) — skip the measure, but also clear any previously pinned
-  // height: leaving it would keep a stale pin that no longer matches layout.
-  const top = el.getBoundingClientRect().top + window.scrollY
-  if (top <= 0) {
-    editorFitHeightPx.value = null
-    return
-  }
-  const available = Math.floor(window.innerHeight - top)
-  // available <= 0 (chrome taller than the viewport) falls back to the height
-  // class: there is no space to fit into and a zero-height editor would be
-  // worse than a page that scrolls.
-  const next = available > 0 ? available : null
-  // The measurement above is the forced layout; skip the reactive write (and
-  // the re-render it causes) when nothing changed.
-  if (editorFitHeightPx.value !== next) editorFitHeightPx.value = next
-}
-
-let refitFrame = 0
-function scheduleEditorRefit() {
-  if (refitFrame) return
-  refitFrame = window.requestAnimationFrame(() => {
-    refitFrame = 0
-    refitEditorFit()
-  })
-}
-
-let editorFitObserver: MutationObserver | null = null
-// Re-measure only when the CHROME ABOVE the editor changes — that is the
-// only thing that moves the editor's document-relative top. A body-wide
-// observer (childList+subtree+attributes:class/style) also fired on
-// VueFlow's viewport transform, which is written as an inline style on
-// every pointermove during pan/zoom/node-drag — turning the mobile hot
-// path into a forced synchronous layout (the getBoundingClientRect in
-// refitEditorFit) once per animation frame. Narrow targets instead:
-//  - the editor's parent (AppLayout's <main>): its `class` carries the
-//    padding-top offsets (fixed mobile header / onboarding banner) and its
-//    direct childList catches a new chrome block inserted above the editor,
-//    without ever descending into the editor where VueFlow lives;
-//  - each element ABOVE the editor root inside that parent (banner
-//    container, breadcrumb): subtree childList + class/style attributes
-//    catch those banners mounting, unmounting and toggling asynchronously —
-//    the behaviour the original body-wide observer existed for.
-// Extracted from onMounted so each guard (root / parent present) is
-// unit-testable; `root` is null only in the defensive detached case.
-function setupEditorFitObserver(root: HTMLElement | null) {
-  const parent = root?.parentElement ?? null
-  if (root && parent) {
-    // Stop at the first element containing the root (the root itself when it
-    // is a direct child of <main>): the editor subtree — and therefore
-    // VueFlow's viewport — is never observed, however deeply the root nests.
-    const observeChromeSiblings = () => {
-      for (
-        let sibling = parent.firstElementChild;
-        sibling && !sibling.contains(root);
-        sibling = sibling.nextElementSibling
-      ) {
-        editorFitObserver?.observe(sibling, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['class', 'style'],
-        })
-      }
-    }
-    editorFitObserver = new MutationObserver((mutations) => {
-      // A chrome block inserted above the editor is a new sibling — observe
-      // it too, so mutations inside it keep re-fitting (observe() on an
-      // already-observed node just refreshes its options, no duplicates).
-      if (mutations.some((m) => m.type === 'childList' && m.target === parent)) {
-        observeChromeSiblings()
-      }
-      scheduleEditorRefit()
-    })
-    editorFitObserver.observe(parent, {
-      childList: true,
-      attributes: true,
-      attributeFilter: ['class'],
-    })
-    observeChromeSiblings()
-  }
-}
-
-// --- Mobile properties sheets as modal dialogs (FAR-1861) ------------------
-// Below the desktop breakpoint each properties aside renders as a full-screen
-// overlay sheet, and must behave as a modal dialog for keyboard/AT users
-// (ux-conformance A11Y): exposed as a labelled `role="dialog"` with
-// `aria-modal`, Escape closes it, focus moves into it on open and returns to
-// the trigger on close, and Tab is trapped inside so it can never reach the
-// content behind it. On desktop the identical element is a docked, non-modal
-// side panel, so none of the dialog semantics apply. `useMediaQuery` keeps the
-// breakpoint reactive so a resize/rotation across 768px re-applies the right
-// semantics.
-const DESKTOP_MEDIA_QUERY = '(min-width: 768px)'
-const isDesktopViewport = useMediaQuery(DESKTOP_MEDIA_QUERY)
-const isMobileSheet = computed(() => !isDesktopViewport.value)
-
-const NODE_SHEET_TITLE_ID = 'pipeline-editor-node-sheet-title'
-const EDGE_SHEET_TITLE_ID = 'pipeline-editor-edge-sheet-title'
-
-const nodePanelRef = ref<HTMLElement | null>(null)
-const edgePanelRef = ref<HTMLElement | null>(null)
-// The element focus is returned to when the sheet closes — captured at open.
-let sheetReturnFocus: HTMLElement | null = null
-// FAR-2464: the graph node the sheet was opened from, so Escape/close returns
-// keyboard focus to that node rather than to the canvas container.
-let sheetReturnNodeId: string | null = null
-
-// Spread onto a properties aside: the mobile sheet is a labelled modal dialog;
-// the desktop docked panel gets no dialog attrs (and stays out of the tab
-// order's focus entry points, hence tabindex only on the sheet).
-function sheetDialogAttrs(titleId: string): Record<string, string> {
-  return isMobileSheet.value
-    ? { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1' }
-    : {}
-}
-
-// The properties sheet currently rendered — edge wins when both are set (the
-// node aside is `selectedNodeData && !selectedEdgeData`); null when neither pane
-// is open.
-function activeSheetElement(): HTMLElement | null {
-  return selectedEdgeData.value ? edgePanelRef.value : nodePanelRef.value
-}
-
-function onSheetKeydown(event: KeyboardEvent) {
-  if (!isMobileSheet.value) return
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    onPaneClick()
-    return
-  }
-  if (event.key !== 'Tab') return
-  const panel = activeSheetElement()
-  if (!panel) return
-  // The Tab-cycle (including the freshly-opened panel-container case and the
-  // zero-focusable guard) lives in the shared helper so the algorithm and its
-  // selector have a single owner — see `src/composables/useFocusTrap.ts`.
-  trapTabInElement(event, panel)
-}
-
-// Move focus into a sheet when it opens and return it to the trigger when it
-// closes. Skipped entirely on desktop (docked panels keep the normal tab flow).
-// `flush: 'post'` matters: the sheet's template ref only points at the rendered
-// element after the DOM update, so a default (pre) flush would read a stale ref
-// and miss the open.
-watch([selectedNodeData, selectedEdgeData, isMobileSheet], () => {
-  if (!isMobileSheet.value) return
-  const panel = activeSheetElement()
-  if (!panel) {
-    // FAR-2464: return focus to the graph node the sheet was opened from when
-    // the keyboard was driving the canvas — a canvas-node trigger is the
-    // desktop/mobile equivalent of the pointer trigger the sheet remembers.
-    const nodeId = sheetReturnNodeId
-    const nodeEl = nodeId ? canvasNodeElement(nodeId) : null
-    if (nodeEl?.isConnected) {
-      nodeEl.focus({ preventScroll: true })
-    } else {
-      sheetReturnFocus?.focus()
-    }
-    sheetReturnFocus = null
-    sheetReturnNodeId = null
-    return
-  }
-  // Focus already inside the sheet (e.g. the selection changed while it was
-  // open) — nothing to move or to remember.
-  if (!panel.contains(document.activeElement)) {
-    // The real triggers (VueFlow node/edge wrappers) carry no tabindex, so a
-    // canvas click leaves `document.activeElement` on <body>; restoring <body>
-    // is a no-op. Fall back to the focusable canvas so focus actually returns
-    // somewhere sensible when the sheet closes (FAR-1861).
-    const active = document.activeElement as HTMLElement | null
-    sheetReturnFocus = active && active !== document.body ? active : canvasRef.value
-    sheetReturnNodeId = selectedNodeData.value?.id ?? null
-    // far-2464: the modal sheet's first interactive control is its focus entry
-    // point, so a keyboard user lands inside the form rather than on the
-    // dialog's own container with nothing announced.
-    const firstControl = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
-    ;(firstControl ?? panel).focus()
-  }
-}, { flush: 'post' })
 
 onMounted(() => {
-  refitEditorFit()
-  window.addEventListener('resize', scheduleEditorRefit)
   window.addEventListener('storage', handleLayoutOwnershipStorage)
-  setupEditorFitObserver(editorRootRef.value)
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', scheduleEditorRefit)
   window.removeEventListener('storage', handleLayoutOwnershipStorage)
-  editorFitObserver?.disconnect()
-  if (refitFrame) window.cancelAnimationFrame(refitFrame)
 })
 
 const newNodeType = ref<'agent' | 'router' | 'hitl' | 'connector'>('agent')
@@ -3782,7 +3403,7 @@ async function handleSaveAsComposite() {
   saving.value = true
   saveAsError.value = null
   try {
-    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/save-as-composite', {
+    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/save-as-composite', {
       params: { path: { pipeline_id: pipelineId } },
       body: {
         name: saveAsName.value,
@@ -3790,7 +3411,7 @@ async function handleSaveAsComposite() {
         selected_node_ids: saveAsSelectedNodeIds.value,
       },
       signal,
-    }))
+    })))
     showSaveAsComposite.value = false
     router.push({ name: 'library' })
   } catch (e: unknown) {
@@ -3810,7 +3431,7 @@ async function convertToAgent() {
   convertError.value = null
   try {
     const nodeId = selectedNodeData.value.id
-    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent', {
+    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent', {
       params: { path: { pipeline_id: pipelineId, node_id: nodeId } },
       body: {
         agent_id: pickerAgentId.value,
@@ -3829,7 +3450,7 @@ async function convertToAgent() {
         model_backend_id: selectedAgent.value?.model_backend_id ?? '',
       },
       signal,
-    }))
+    })))
     showAgentPicker.value = false
     await loadGraph()
     selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
@@ -3845,13 +3466,13 @@ async function revertToManual() {
   revertLoading.value = true
   try {
     const nodeId = selectedNodeData.value.id
-    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual', {
+    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual', {
       params: {
         path: { pipeline_id: pipelineId, node_id: nodeId },
         query: { snapshot_id: revertSnapshotId.value },
       },
       signal,
-    }))
+    })))
     showRevertDialog.value = false
     await loadGraph()
     selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
@@ -3859,128 +3480,6 @@ async function revertToManual() {
     revertError.value = formatApiError(e)
   } finally {
     revertLoading.value = false
-  }
-}
-
-async function loadPipeline() {
-  pageError.value = null
-  pipelineLoadError.value = null
-  try {
-    const { data, error: pipelineError } = await withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }))
-    // A non-2xx response RESOLVES with `error` set rather than throwing, so
-    // without this branch a 403/404/500 left `pipeline` null and the editor
-    // rendered nameless with no failure surface at all. It is non-fatal: the
-    // graph-driven editor stays usable and this banner offers the retry.
-    if (pipelineError) {
-      pipelineLoadError.value = t('views.PipelineEditorView.failed_to_load_pipeline', { error: formatApiError(pipelineError) })
-      return
-    }
-    pipeline.value = data
-    maxDurationInput.value = data?.max_duration_seconds ?? undefined
-    circuitBreakerInput.value = data?.circuit_breaker_threshold ?? ''
-    maxAutonomyInput.value = data?.max_autonomy_level ?? null
-    syncHitlReviewWindowFromPipeline()
-    syncQueueTimeoutFromPipeline()
-    syncOwnerTeamFromPipeline()
-    syncRetryPolicyFromPipeline()
-  } catch (e) {
-    pipelineLoadError.value = t('views.PipelineEditorView.failed_to_load_pipeline', { error: formatApiError(e) })
-  }
-}
-
-function openRenameDialog() {
-  renameName.value = pipeline.value?.name || ''
-  renameError.value = null
-  showRenameDialog.value = true
-}
-
-async function handleRename() {
-  if (!canUpdatePipeline.value) return
-  if (!renameName.value.trim()) return
-  renaming.value = true
-  renameError.value = null
-  try {
-    const { data } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { name: renameName.value.trim() },
-      signal,
-    }))
-    pipeline.value = data
-    showRenameDialog.value = false
-  } catch (e: unknown) {
-    renameError.value = formatApiError(e)
-  } finally {
-    renaming.value = false
-  }
-}
-
-async function handleArchive() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/archive', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-  } catch (e: unknown) {
-    pageError.value = t('views.PipelineEditorView.failed_to_archive_pipeline', { error: formatApiError(e) })
-  }
-}
-
-async function handleUnarchive() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/unarchive', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-  } catch (e: unknown) {
-    pageError.value = t('views.PipelineEditorView.failed_to_unarchive_pipeline', { error: formatApiError(e) })
-  }
-}
-
-// FAR-1530: pause/resume are in-place toolbar toggles, so their failures report
-// through the inline toolbar error (not `pageError`, which replaces the whole
-// editor and would drop the open graph over a failed toggle).
-async function handlePause() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/pause', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_pause_pipeline', { error: formatApiError(e) })
-  }
-}
-
-async function handleResume() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/resume', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_resume_pipeline', { error: formatApiError(e) })
-  }
-}
-
-async function handleDelete() {
-  if (!canDeletePipeline.value) return
-  deleteError.value = null
-  try {
-    await withTimeout((signal) => api.DELETE('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }))
-    router.push({ name: 'library' })
-  } catch (e: unknown) {
-    deleteError.value = formatApiError(e)
   }
 }
 
@@ -4005,7 +3504,6 @@ async function updateEnvironmentProfile(selected: unknown): Promise<void> {
 function setPipelineEnvironmentProfile(value: string | null) {
   if (pipeline.value) pipeline.value.environment_profile_id = value
 }
-const graphValidationIssues = ref<components['schemas']['GraphValidationIssue'][]>([])
 const pipelineDefaultEnvironmentProfileId = computed<string | null>(() => {
   if (isViewing.value) return viewSnapshot.value?.environment_profile_id ?? null
   return (pipeline.value as { environment_profile_id?: string | null } | null)?.environment_profile_id ?? null
@@ -4049,172 +3547,6 @@ watch(
   { immediate: true },
 )
 
-function openRunDialog() {
-  runPrompt.value = ''
-  runError.value = null
-  runErrorNeedsModelBackend.value = false
-  confirmEmptyRun.value = false
-  emptyRunWarning.value = null
-  showRunDialog.value = true
-  nextTick(() => runDialogRef.value?.focus())
-}
-
-function closeRunDialog() {
-  showRunDialog.value = false
-  runPrompt.value = ''
-  runError.value = null
-  runErrorNeedsModelBackend.value = false
-  confirmEmptyRun.value = false
-  emptyRunWarning.value = null
-  runDialogTriggerRef.value?.focus()
-}
-
-function onRunDialogKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && showRunDialog.value) {
-    event.preventDefault()
-    closeRunDialog()
-    return
-  }
-  if (showRunDialog.value && event.key === 'Tab') {
-    trapTabInElement(event, runDialogRef.value)
-  }
-}
-
-watch(showRunDialog, (open) => {
-  if (open) {
-    document.addEventListener('keydown', onRunDialogKeydown)
-  } else {
-    document.removeEventListener('keydown', onRunDialogKeydown)
-  }
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onRunDialogKeydown)
-})
-
-async function saveGraph() {
-  if (graphReadOnly.value) return
-  savingGraph.value = true
-  saveGraphError.value = null
-  graphValidationIssues.value = []
-  const ownershipToCommit = draftLayoutOwnership.value
-  try {
-    // Sync current param set + overrides into selected node data
-    if (selectedNodeData.value) {
-      selectedNodeData.value.parameter_set_id = selectedNodeParamSetId.value || null
-      selectedNodeData.value.parameter_overrides = Object.keys(selectedNodeOverrides.value).length > 0
-        ? { ...selectedNodeOverrides.value }
-        : null
-    }
-    const graphPayload: CanonicalPipelineGraphUpdate = validateCanonicalGraph({
-      nodes: rawNodes.value.map(buildNodePayload),
-      edges: rawEdges.value.map(buildEdgePayload),
-    })
-    const saveResponse = await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: graphPayload as unknown as components['schemas']['PipelineGraphUpdate'],
-      signal,
-    }))
-    // openapi-fetch returns HTTP failures in `error` without rejecting. Treat
-    // those responses like transport failures so local ownership is committed
-    // only after the server has accepted the graph.
-    const savedGraph = throwOnError(saveResponse)
-    // The server write is the commit point for ownership. Keep the local draft
-    // until the PUT succeeds; a failed PUT never changes the persisted cache.
-    if (ownershipToCommit) commitLayoutOwnership(ownershipToCommit)
-    // Reload graph to sync flowNodes with saved state. Preserve the ownership
-    // just committed even though this read starts from the backend graph.
-    await loadGraph(true)
-    graphValidationIssues.value = savedGraph?.validation_issues ?? []
-  } catch (e: unknown) {
-    saveGraphError.value = formatApiError(e)
-  } finally {
-    savingGraph.value = false
-  }
-}
-
-/**
- * Turn a failed pre-run graph save into a plain-language run error.
- *
- * FAR-2872: an agent node with no agent bound makes the graph write fail with a
- * raw schema string ("body.nodes.0: Value error, Agent nodes require an
- * agent"). Intercept that and name the node(s) instead of surfacing the schema
- * message. A sandbox_agent is excluded: it requires a template_id, not an
- * agent.
- *
- * FAR-2891: with no model backend configured, an operator cannot even create
- * the agent this node needs, so name that prerequisite too (it changes the copy
- * and offers the page that fixes it). With a backend present the existing
- * picker guidance stands.
- */
-function presentRunSaveFailure(message: string): void {
-  const missingAgentLabels = unboundAgentNodeLabels()
-  if (missingAgentLabels.length > 0 && AGENT_REQUIRED_MESSAGE.test(message)) {
-    // Plural-aware: one unbound node is "has / the node", several are
-    // "have / the nodes" (vue-i18n pluralisation on `count`).
-    const needsModelBackend = showModelBackendPrerequisite.value
-    runErrorNeedsModelBackend.value = needsModelBackend
-    runError.value = t(
-      needsModelBackend
-        ? 'views.PipelineEditorView.missing_agent_no_model_backend_before_run'
-        : 'views.PipelineEditorView.missing_agent_before_run',
-      {
-        count: missingAgentLabels.length,
-        nodes: missingAgentLabels.join(', '),
-      },
-    )
-    return
-  }
-  runErrorNeedsModelBackend.value = false
-  runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: message })
-}
-
-async function triggerRun() {
-  if (isViewing.value || !canRunPipeline.value) return
-  if (!pipeline.value) return
-  const trimmedPrompt = runPrompt.value.trim()
-  if (!trimmedPrompt) {
-    if (!confirmEmptyRun.value) {
-      confirmEmptyRun.value = true
-      emptyRunWarning.value = t('views.PipelineEditorView.empty_run_warning')
-      return
-    }
-    emptyRunWarning.value = null
-  }
-  running.value = true
-  runError.value = null
-  runErrorNeedsModelBackend.value = false
-  try {
-    // FAR-2855: a runner may start a run but not update the graph, so only a
-    // graph editor's run saves the canvas first.
-    if (canEditGraph.value) await saveGraph()
-    if (saveGraphError.value) {
-      presentRunSaveFailure(saveGraphError.value)
-      return
-    }
-    const { data } = await withTimeout((signal) => api.POST('/api/v1/runs', {
-      body: {
-        pipeline_id: pipelineId,
-        input_payload: trimmedPrompt ? { prompt: trimmedPrompt } : {},
-      },
-      signal,
-    }))
-    showRunDialog.value = false
-    // RunResponse's id field is run_id (POST /api/v1/runs) — reading `.id`
-    // navigated to /runs/undefined (FAR-1246). Typed off the generated schema
-    // so a field rename fails vue-tsc instead of silently breaking the nav.
-    if (data) {
-      track(ANALYTICS_EVENTS.PIPELINE_RUN_STARTED, { run_id: data.run_id })
-      router.push({ name: 'run-detail', params: { id: data.run_id } })
-    }
-  } catch (e: unknown) {
-    runErrorNeedsModelBackend.value = false
-    runError.value = formatApiError(e)
-  } finally {
-    running.value = false
-  }
-}
-
 async function loadFolders() {
   folderError.value = null
   try {
@@ -4242,17 +3574,6 @@ async function loadFolders() {
     console.warn('Failed to load folders', e)
   }
 }
-
-// Declared before useDataFetch: vue-query invokes the fetcher synchronously
-// during setup, and the fetcher + the loaders it calls (loadPipeline,
-// loadGraph, loadLifecycleMaps) read/write pageError — the binding must be
-// initialised before the fetcher can run.
-const pageError = ref<string | null>(null)
-// A failed PIPELINE-RECORD load is non-fatal: the graph and the editors
-// below it still work (the record only supplies the name and settings), so
-// it is surfaced as an inline banner instead of taking the page over. Kept
-// separate from `pageError`, which replaces the editor.
-const pipelineLoadError = ref<string | null>(null)
 
 // ---------------------------------------------------------------------------
 // FAR-1812: read-only historic version view.
@@ -4359,6 +3680,23 @@ const {
 })
 
 const {
+  editorRootRef,
+  editorFitHeightPx,
+  editorFitStyle,
+  refitEditorFit,
+  scheduleEditorRefit,
+  setupEditorFitObserver,
+  runInitialFitView,
+  resetInitialFit,
+} = usePipelineEditorViewportFit({
+  fitView,
+  onPaneReady,
+  flowNodes,
+  displayNodes,
+  canvasRef,
+})
+
+const {
   canvasPaletteOpen,
   canvasPaletteQuery,
   canvasPaletteIndex,
@@ -4400,6 +3738,21 @@ const {
   onEdgeClick,
 })
 
+const {
+  NODE_SHEET_TITLE_ID,
+  EDGE_SHEET_TITLE_ID,
+  nodePanelRef,
+  edgePanelRef,
+  sheetDialogAttrs,
+  onSheetKeydown,
+} = usePipelineEditorMobileSheets({
+  selectedNodeData,
+  selectedEdgeData,
+  canvasRef,
+  canvasNodeElement,
+  onPaneClick,
+})
+
 defineExpose({
   convertBackendNode,
   convertBackendEdge,
@@ -4431,6 +3784,9 @@ defineExpose({
   anchoredPopoverStyle,
   saveAsDropdownTriggerRef,
   saveAsDropdownRef,
+  runDialogTriggerRef,
+  runDialogRef,
+  confirmEmptyRun,
   retryPolicyToggleRef,
   retryPolicyPanelRef,
   positionRetryPolicyPanel,
@@ -4440,10 +3796,18 @@ defineExpose({
   autonomyPanelToggleRef,
   autonomyPanelDialogRef,
   onAutonomyPanelKeydown,
+  nodePanelRef,
+  edgePanelRef,
   paramSets,
   availableParamSets,
   ensureConnectorNodeBinding,
   syncCapabilityScopeToNode,
+  editorRootRef,
+  editorFitHeightPx,
+  editorFitStyle,
+  refitEditorFit,
+  scheduleEditorRefit,
+  setupEditorFitObserver,
 })
 
 // Re-resolve whenever the query (or the snapshot list behind a version alias)
@@ -4460,7 +3824,7 @@ watch(
 // a version replaces every canvas node, so re-fit the new graph once it has
 // landed. Latest-mode edits keep today's behaviour (no re-fit on addNode).
 watch([isViewing, resolvedSnapshotId], async () => {
-  initialFitDone = false
+  resetInitialFit()
   await nextTick()
   void runInitialFitView()
 })

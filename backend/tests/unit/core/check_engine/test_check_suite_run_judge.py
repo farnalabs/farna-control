@@ -14,9 +14,13 @@ Covers, without Docker (in-memory SQLite async engine + a stub judge backend):
   silent pass); and a suite with no judge definition builds no hub.
 """
 
+import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage
@@ -31,7 +35,17 @@ from farna.core.check_engine.suite_run_judge import (
     build_org_model_backend_hub,
     build_suite_run_model_judge_callable,
 )
-from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
+from farna.core.check_engine.typed_judge import (
+    JudgeConfidenceKind,
+    JudgeErrorCode,
+    JudgeExecutionError,
+    JudgeOutcome,
+    JudgeVerdict,
+)
+from farna.core.check_engine.typed_judge_backends import (
+    DecisionModelBackendRow,
+    ResolvedDecisionModelBacking,
+)
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.db.models import Base
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
@@ -60,6 +74,14 @@ def _tables() -> list[Any]:
         AuditEvent.__table__,
         AuditChainHead.__table__,
     ]
+
+
+@pytest.fixture(autouse=True)
+def _enable_typed_judge_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import feature_flags as ff
+
+    monkeypatch.setattr(ff.FeatureFlagRegistry, "_overrides", {"typed_judge": True})
+    monkeypatch.setattr(ff, "get_registry", lambda: ff.FeatureFlagRegistry(current_tier="community"))
 
 
 @pytest.fixture
@@ -403,6 +425,215 @@ def test_judge_callable_typed_uses_only_the_backing_backend() -> None:
     assert result["detail"] == "B"
 
 
+def test_judge_callable_dispatches_a_decision_model_definition_with_its_org_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A typed decision_model backing bypasses the hub and resolves by org."""
+    org = uuid.uuid4()
+    other_org = uuid.uuid4()
+    row_id = uuid.uuid4()
+    loader_calls: list[tuple[uuid.UUID, dict[str, Any]]] = []
+
+    async def _loader(org_id: uuid.UUID, backing: dict[str, Any]) -> ResolvedDecisionModelBacking:
+        loader_calls.append((org_id, dict(backing)))
+        return ResolvedDecisionModelBacking(
+            row=DecisionModelBackendRow(
+                id=row_id,
+                vendor="jev",
+                model_class="system_one",
+                base_url="https://jev.example.test",
+            ),
+            api_key="sk-suite-secret",
+        )
+
+    captured: list[dict[str, Any]] = []
+
+    async def _jev(**kwargs: Any) -> JudgeVerdict:
+        captured.append(kwargs)
+        return JudgeVerdict(
+            outcome=JudgeOutcome.PASS,
+            score=0.8,
+            detail="",
+            confidence=0.9,
+            confidence_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+            judge=kwargs["identity"],
+        )
+
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_backends.load_decision_model_credentials", _loader)
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_jev.judge_questions_with_jev", _jev)
+
+    config = {
+        "field": "output",
+        "answer_contract": "typed_questions",
+        "backing": {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True},
+        "questions": [{"id": "q", "type": "noul", "weight": 1.0, "required": True}],
+        "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+    }
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    first_def = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=org,
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config=config,
+    )
+    second_def = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=other_org,
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config=config,
+    )
+
+    first = judge({"output": "x"}, first_def)
+    second = judge({"output": "x"}, first_def)
+    third = judge({"output": "x"}, second_def)
+
+    assert first["outcome"] == "pass"
+    assert second["outcome"] == "pass"
+    assert third["outcome"] == "pass"
+    assert loader_calls[0][0] == org
+    assert loader_calls[1][0] == org
+    assert loader_calls[2][0] == other_org
+    assert captured[0]["api_key"] == "sk-suite-secret"
+    assert captured[0]["identity"].mechanism == "decision_model"
+    assert captured[0]["identity"].judge_backend_id == str(row_id)
+    assert captured[0]["identity"].vendor == "jev"
+
+
+def test_judge_callable_refuses_a_stored_decision_model_config_without_hosted_egress_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pre-opt-in stored decision_model config is refused before any credential load."""
+    org = uuid.uuid4()
+    loader_calls: list[tuple[Any, ...]] = []
+
+    async def _loader(*args: Any, **kwargs: Any) -> Any:
+        loader_calls.append(args)
+        raise AssertionError("credential resolution must not run without the hosted-egress opt-in")
+
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_backends.load_decision_model_credentials", _loader)
+    config = {
+        "field": "output",
+        "answer_contract": "typed_questions",
+        "backing": {"kind": "decision_model", "vendor": "jev"},
+        "questions": [{"id": "q", "type": "noul", "weight": 1.0, "required": True}],
+        "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+    }
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    definition = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=org,
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config=config,
+    )
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, definition)
+
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "allow_hosted_egress" in exc_info.value.detail
+    assert not loader_calls
+
+
+@pytest.mark.parametrize(
+    "invalid_backing",
+    [
+        {"kind": "decision_model", "vendor": "jev"},
+        {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": False},
+        {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": "true"},
+        {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": 1},
+    ],
+    ids=["missing", "false", "string-true", "int-one"],
+)
+def test_judge_callable_handles_mixed_decision_model_definitions_in_both_orders(
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_backing: dict[str, Any],
+) -> None:
+    """The cache must never bypass or misapply the per-definition opt-in.
+
+    Two decision_model definitions in the same org/vendor/model_class share one
+    dispatcher. The opted-in definition executes; the non-opted-in definition
+    is refused with JUDGE_CONFIGURATION and causes zero extra credential loads
+    or Jev calls, regardless of which definition is called first.
+    """
+    org = uuid.uuid4()
+    row_id = uuid.uuid4()
+    loader_calls: list[uuid.UUID] = []
+    jev_calls: list[str] = []
+
+    async def _loader(org_id: uuid.UUID, backing: dict[str, Any]) -> ResolvedDecisionModelBacking:
+        loader_calls.append(org_id)
+        return ResolvedDecisionModelBacking(
+            row=DecisionModelBackendRow(
+                id=row_id,
+                vendor="jev",
+                model_class="system_one",
+                base_url=None,
+            ),
+            api_key="sk-mixed-suite-secret",
+        )
+
+    async def _jev(**kwargs: Any) -> JudgeVerdict:
+        jev_calls.append(kwargs["api_key"])
+        return JudgeVerdict(
+            outcome=JudgeOutcome.PASS,
+            score=0.8,
+            detail="",
+            confidence=0.9,
+            confidence_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+            judge=kwargs["identity"],
+        )
+
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_backends.load_decision_model_credentials", _loader)
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_jev.judge_questions_with_jev", _jev)
+
+    def _definition(backing: dict[str, Any]) -> CheckDefinition:
+        return CheckDefinition(
+            id=uuid.uuid4(),
+            org_id=org,
+            name="judge",
+            check_type=CheckType.MODEL_JUDGE,
+            config={
+                "field": "output",
+                "answer_contract": "typed_questions",
+                "backing": backing,
+                "questions": [{"id": "q", "type": "noul", "weight": 1.0, "required": True}],
+                "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+            },
+        )
+
+    opted_in = _definition({"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True})
+    refused = _definition(invalid_backing)
+
+    # Opted-in first: it runs and caches its callable. The refused definition
+    # must NOT reuse that cached callable.
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    assert judge({"output": "x"}, opted_in)["outcome"] == "pass"
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, refused)
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "allow_hosted_egress" in exc_info.value.detail
+    assert len(loader_calls) == 1
+    assert len(jev_calls) == 1
+
+    # Refused first on a fresh dispatcher: refused with zero loads, and the
+    # later opted-in definition still executes (nothing poisoned the cache).
+    loader_calls.clear()
+    jev_calls.clear()
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    with pytest.raises(JudgeExecutionError) as exc_info_second:
+        judge({"output": "x"}, refused)
+    assert exc_info_second.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "allow_hosted_egress" in exc_info_second.value.detail
+    assert not loader_calls
+    assert not jev_calls
+    assert judge({"output": "x"}, opted_in)["outcome"] == "pass"
+    assert len(loader_calls) == 1
+    assert len(jev_calls) == 1
+
+
 def test_judge_callable_caches_each_built_backend_across_calls() -> None:
     """A second call for the same backend id reuses the cached judge.
 
@@ -717,3 +948,202 @@ def test_a_raw_backend_not_found_from_a_judge_is_a_configuration_error(
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
     assert "not an active model backend" in exc_info.value.detail
+
+
+def test_a_raw_backend_initialisation_error_surfaces_its_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A judge that leaks BackendInitialisationError surfaces the real
+    init-failure cause (it subclasses BackendNotFoundError, so the init arm
+    must be checked first)."""
+    from farna.core.model_backend_hub import BackendInitialisationError
+
+    backend_id = uuid.uuid4()
+    init_exc = BackendInitialisationError(
+        backend_id=backend_id,
+        backend_name="Stub",
+        reason="KeyError: missing",
+        credentials_failed=True,
+    )
+
+    class _LeakingJudge:
+        def __call__(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
+            raise init_exc
+
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.llm_judge.build_model_judge_callable",
+        lambda hub, key: _LeakingJudge(),
+    )
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, _judge_def(uuid.uuid4(), str(backend_id)))
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(backend_id) in detail
+    assert "Stub" in detail
+    assert "KeyError: missing" in detail
+    assert "not an active model backend" not in detail
+
+
+def test_a_raw_backend_initialisation_failure_from_a_judge_names_the_cause(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from farna.core.model_backend_hub import BackendInitialisationError
+
+    backend_id = uuid.uuid4()
+
+    class _LeakingJudge:
+        def __call__(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
+            raise BackendInitialisationError(
+                backend_id=backend_id,
+                backend_name="Stub Model (Demo)",
+                reason="BackendDecryptError: Failed to decrypt credentials",
+                credentials_failed=True,
+            )
+
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.llm_judge.build_model_judge_callable",
+        lambda hub, key: _LeakingJudge(),
+    )
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    caplog.set_level(logging.ERROR, logger="farna.core.check_engine.suite_run_judge")
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, _judge_def(uuid.uuid4(), str(backend_id)))
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(backend_id) in detail
+    assert "Stub Model (Demo)" in detail
+    assert "credentials could not be resolved or decrypted" in detail
+    assert "not an active model backend" not in detail
+    assert any(record.getMessage() == "suite_run_judge.backend_initialisation_failed" for record in caplog.records)
+
+
+async def test_a_resolve_time_init_failure_surfaces_through_the_typed_async_engine() -> None:
+    """A real ``_ModelJudgeCallable.ajudge`` on the typed path maps a hub.get
+    init failure through CheckEngine to a coded configuration error, not
+    JUDGE_UNAVAILABLE with the cause dropped."""
+    from farna.core.check_engine import CheckEngine
+    from farna.core.model_backend_hub import BackendInitialisationError
+    from farna.core.pipeline_engine.llm_judge import build_model_judge_callable
+
+    backend_id = uuid.uuid4()
+    init_exc = BackendInitialisationError(
+        backend_id=backend_id,
+        backend_name="Stub",
+        reason="KeyError: missing",
+        credentials_failed=True,
+    )
+
+    class _GetRaisingHub:
+        async def get(self, backend_id: uuid.UUID, **kwargs: Any) -> Any:
+            raise init_exc
+
+    check_def = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        node_id="n1",
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config={
+            "answer_contract": "typed_questions",
+            "field": "output",
+            "backing": {"kind": "model_backend", "model_backend_id": str(backend_id)},
+            "questions": [{"id": "q", "type": "noul", "weight": 1.0}],
+            "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+        },
+        failure_behaviour="warn",
+    )
+    judge = build_model_judge_callable(_GetRaisingHub(), str(backend_id))
+
+    result = await CheckEngine().evaluate_result_async(
+        {"output": "agent output"},
+        check_def,
+        model_judge_callable=judge,
+    )
+
+    assert result.outcome is JudgeOutcome.ERROR
+    assert result.passed is False
+    assert result.judge_verdict is not None
+    assert result.judge_verdict.error_code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "KeyError: missing" in result.detail
+
+
+async def test_a_suite_judge_real_hub_init_failure_surfaces_the_cause_without_credentials(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cryptography.fernet import Fernet
+
+    canary = "sk-CANARY-VALUE-3762"
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        provider="custom",
+        model_id="stub",
+        name="Stub Model (Demo)",
+        credentials_ciphertext=Fernet(Fernet.generate_key()).encrypt(canary.encode()),
+        default_params={},
+        fallback_backend_ids=(),
+    )
+    secrets = AsyncMock()
+    secrets.get_secret = AsyncMock(side_effect=KeyError("missing"))
+    settings = SimpleNamespace(fernet_key=Fernet.generate_key().decode(), fernet_key_old="")
+    hub = ModelBackendHub()
+    with patch("farna.settings.get_settings", return_value=settings):
+        await hub.initialise([row], secrets_backend=secrets)
+    judge = build_suite_run_model_judge_callable(hub)
+    caplog.set_level(logging.ERROR, logger="farna.core.pipeline_engine.llm_judge")
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, _judge_def(uuid.uuid4(), str(row.id)))
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(row.id) in detail
+    assert "Stub Model (Demo)" in detail
+    assert "credentials could not be resolved or decrypted" in detail
+    assert "not an active model backend" not in detail
+    assert canary not in detail
+    assert canary not in caplog.text
+
+
+async def test_a_suite_judge_pydantic_validation_init_failure_never_leaks_the_credential(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cryptography.fernet import Fernet
+
+    canary = "sk-CANARY-LEAK"
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        provider="openai",
+        model_id="gpt-4o",
+        name="Leaky Backend",
+        credentials_ciphertext=b"",
+        default_params={},
+        fallback_backend_ids=(),
+    )
+    secrets = AsyncMock()
+    secrets.get_secret = AsyncMock(return_value=json.dumps({"api_key": [canary]}))
+    settings = SimpleNamespace(fernet_key=Fernet.generate_key().decode(), fernet_key_old="")
+    hub = ModelBackendHub()
+    caplog.set_level(logging.WARNING, logger="farna.core.model_backend_hub")
+    caplog.set_level(logging.ERROR, logger="farna.core.pipeline_engine.llm_judge")
+    with patch("farna.settings.get_settings", return_value=settings):
+        await hub.initialise([row], secrets_backend=secrets)
+    judge = build_suite_run_model_judge_callable(hub)
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, _judge_def(uuid.uuid4(), str(row.id)))
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(row.id) in detail
+    assert "Leaky Backend" in detail
+    assert "hub initialisation failed" in detail
+    assert "invalid model backend configuration or credentials" in detail
+    assert "not an active model backend" not in detail
+    assert canary not in detail
+    assert canary not in caplog.text

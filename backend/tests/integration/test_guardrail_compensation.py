@@ -37,6 +37,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.connectors.base import CompensationOutcome, CompensationResult
+from farna.connectors.credential_issuance import (
+    AgentIdentity,
+    ConnectorCredentialRequest,
+    IssuedConnectorCredential,
+)
 from farna.core.guardrails.compensation import compensate_blocked_run
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.core.trigger_engine import is_guardrail_blocked_run
@@ -124,7 +129,11 @@ async def comp_rig(
         profile_id = await insert_local_profile(conn, org_id=test_org, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id) VALUES (:i"
+                    "d, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -594,6 +603,18 @@ class _RecordingWriteConnector:
         self.writes.append(payload)
         return {"check": {"state": payload.data.get("state")}}
 
+    def with_agent_identity(self, identity: AgentIdentity) -> _RecordingWriteConnector:
+        return self
+
+    def with_issued_credential(self, credential: IssuedConnectorCredential) -> _RecordingWriteConnector:
+        return self
+
+    async def issue_connector_credential(
+        self,
+        request: ConnectorCredentialRequest,
+    ) -> IssuedConnectorCredential | None:
+        return None
+
 
 @pytest_asyncio.fixture
 async def terminal_verdict_rig(
@@ -636,10 +657,11 @@ async def terminal_verdict_rig(
         profile_id = await insert_local_profile(conn, org_id=test_org, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
-                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
-                "environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
-                "(:defaults)::json, (:graph)::json, :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id) VALUES (:i"
+                    "d, :oid, :name, :uid, 10, 30, 300, (:defaults)::json, (:graph)::json, :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),

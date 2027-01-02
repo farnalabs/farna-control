@@ -33,6 +33,12 @@ async def get_or_create_family(session: AsyncSession, family_id: uuid.UUID, acco
     return family
 
 
+async def is_family_live(session: AsyncSession, family_id: uuid.UUID, account_id: uuid.UUID) -> bool:
+    """True when the account's refresh family exists and is not revoked (logout, reset, deactivation)."""
+    result = await session.execute(select(TokenFamily.is_blacklisted).where(TokenFamily.family_id == family_id, TokenFamily.account_id == account_id))
+    return result.scalar_one_or_none() is False
+
+
 async def create_family(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID | None) -> TokenFamily:
     # Migration 0234 makes token_families.organisation_id NOT NULL and backfills
     # NULLs to the orphan-organisation sentinel; system-admin logins resolve no

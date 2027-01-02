@@ -191,7 +191,31 @@
               },
               "edge_type": {
                 "type": "string",
-                "enum": ["normal", "reject", "conditional"]
+                "enum": ["normal", "reject", "conditional", "loop"]
+              },
+              "max_iterations": {
+                "oneOf": [
+                  { "type": "null" },
+                  { "type": "integer", "minimum": 0 }
+                ]
+              },
+              "default_target": {
+                "oneOf": [
+                  { "type": "null" },
+                  { "type": "string" }
+                ]
+              },
+              "retry": {
+                "oneOf": [
+                  { "type": "null" },
+                  { "type": "object" }
+                ]
+              },
+              "on_failure_target": {
+                "oneOf": [
+                  { "type": "null" },
+                  { "type": "string" }
+                ]
               },
               "hitl_review_config": {
                 "oneOf": [

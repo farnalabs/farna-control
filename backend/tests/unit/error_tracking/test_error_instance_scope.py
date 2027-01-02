@@ -1,20 +1,3 @@
-"""Instance-scope (SYSTEM_ORG_ID sentinel partition) error read routes (FAR-1547).
-
-The public error-ingest path and org-less backend ERRORs write instance-level
-/unattributed rows into the SYSTEM_ORG_ID partition. Before FAR-1547 every
-read route pinned ``principal.organisation_id``, so that partition was
-write-only and invisible in the product.
-
-These tests pin the four properties the read view must hold:
-
-* a SYSTEM ADMIN reads the sentinel partition (``/api/v1/errors/instance``);
-* a tenant principal is REFUSED 403 — never silently served rows;
-* unauthenticated callers are refused 401 (fail closed, no anonymous read);
-* the read transaction pins the RLS org to the sentinel BEFORE the first
-  query, and the tenant route keeps pinning the tenant's own org — the two
-  partitions never cross.
-"""
-
 from __future__ import annotations
 
 import uuid

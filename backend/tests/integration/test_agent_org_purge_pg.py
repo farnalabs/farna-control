@@ -25,6 +25,7 @@ from farna.db.crud.parameter_schema import create_schema as create_parameter_sch
 from farna.db.crud.parameter_schema import delete_schema as delete_parameter_schema
 from farna.db.crud.parameter_schema import get_schema_references
 from farna.db.crud.schema import SchemaDeletionProtectedError, create_schema, create_schema_version, delete_schema
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.agent_version import AgentVersion
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
@@ -113,9 +114,11 @@ async def test_soft_deleted_agent_still_blocks_schema_parameter_and_backend_dele
         definition_json={"type": "object"},
         account_id=test_user,
     )
+    workspace = await ensure_default_workspace(rls_session, org_id=test_org, created_by=test_user)
     parameter_schema = await create_parameter_schema(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace.id,
         name=f"SoftParams-{uuid.uuid4().hex[:6]}",
         description=None,
         parameters=[],
@@ -508,7 +511,11 @@ async def test_soft_deleted_agent_backend_reference_parity_between_guard_and_ref
     pipeline_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, max_concurrent_runs, lock_wait_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :aid, 'org', 1, 30, '{}'::json, CAST(:nodes AS json))"),
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, max_concurrent_runs, lock_wait_timeo"
+                "ut_seconds, run_context_defaults, graph_nodes_json, workspace_id) VALUES (:id, :oid, :name, :aid, 'org', 1, 30"
+                ", '{}'::json, CAST(:nodes AS json), test_default_workspace(:oid))"
+            ),
             {
                 "id": str(pipeline_id),
                 "oid": str(org_id),

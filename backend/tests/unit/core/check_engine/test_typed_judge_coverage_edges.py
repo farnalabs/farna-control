@@ -693,7 +693,7 @@ class TestBackendRefEdges:
         assert not _typed_backend_refs({"answer_contract": "typed_questions", "backing": "nope"})
 
     def test_a_decision_model_backing_contributes_no_model_ref(self) -> None:
-        assert not _typed_backend_refs({"answer_contract": "typed_questions", "backing": {"kind": "decision_model", "vendor": "jev"}})
+        assert not _typed_backend_refs({"answer_contract": "typed_questions", "backing": {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True}})
 
     def test_a_cascade_with_a_non_object_target_contributes_no_ref(self) -> None:
         config = {
@@ -708,7 +708,7 @@ class TestBackendRefEdges:
         config = {
             "answer_contract": "typed_questions",
             "backing": {"kind": "model_backend", "model_backend_id": str(uuid.uuid4())},
-            "cascade": {"enabled": True, "escalate_to": {"kind": "decision_model", "vendor": "jev"}},
+            "cascade": {"enabled": True, "escalate_to": {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True}},
         }
 
         assert len(_typed_backend_refs(config)) == 1

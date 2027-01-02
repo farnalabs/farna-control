@@ -778,10 +778,12 @@
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import type { components } from '../lib/api/schema'
 import { useDataFetch } from '../composables/useDataFetch'
 import { booleanOptions, parameterOptionValues, parameterTypeOptions } from '../composables/parameterSchemaOptions'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import { shortId } from '../utils/format'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
@@ -848,7 +850,6 @@ const { loading, error, data: schemasResp, load: loadSchemas } = useDataFetch<Sc
 )
 
 const schemas = computed(() => schemasResp.value?.items ?? [])
-
 const editingSchema = ref<SchemaItem | null>(null)
 // "New Schema" opens the editor with no schema loaded — creatingSchema keeps
 // the editor branch visible while editingSchema is still null (FAR-608).
@@ -939,7 +940,7 @@ async function saveSchema() {
 
     let resp
     if (isNew.value) {
-      resp = await api.POST('/api/v1/parameter-schemas', { body: payload })
+      resp = await api.POST('/api/v1/parameter-schemas', { body: { ...payload, workspace_id: await resolveDefaultWorkspaceId() } })
     } else if (editingSchema.value) {
       resp = await api.PUT('/api/v1/parameter-schemas/{schema_id}', {
         params: { path: { schema_id: editingSchema.value.id } },
@@ -1196,7 +1197,6 @@ async function doValidate() {
   }
 }
 
-// Model backends and schemas for ref pickers
 const modelBackends = ref<ModelBackendItem[]>([])
 const allSchemas = ref<{ id: string; name?: string }[]>([])
 const modelBackendOptions = computed(() => [
@@ -1209,16 +1209,16 @@ const schemaOptions = computed(() => [
 ])
 
 async function loadPickers() {
-  try {
-    const [mbResp, schResp] = await Promise.all([
-      api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
-      api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
-    ])
-    if (mbResp.data) modelBackends.value = (mbResp.data as { items?: ModelBackendItem[] }).items ?? []
-    if (schResp.data) allSchemas.value = (schResp.data as { items?: { id: string; name?: string }[] }).items ?? []
-  } catch (e: unknown) {
-    console.warn('Failed to load picker data', e)
-  }
+  const [backendsResult, schemasResult] = await Promise.allSettled([
+    fetchAllModelBackends(),
+    api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
+  ])
+  if (backendsResult.status === 'fulfilled') modelBackends.value = backendsResult.value as ModelBackendItem[]
+  else console.warn('Failed to load model backend picker options', formatApiError(backendsResult.reason))
+  if (schemasResult.status === 'fulfilled') {
+    if (schemasResult.value.error) console.warn('Failed to load schema picker options', formatApiError(schemasResult.value.error))
+    else if (schemasResult.value.data) allSchemas.value = (schemasResult.value.data as { items?: { id: string; name?: string }[] }).items ?? []
+  } else console.warn('Failed to load schemas for pickers', formatApiError(schemasResult.reason))
 }
 void loadPickers()
 </script>

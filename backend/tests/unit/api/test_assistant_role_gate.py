@@ -322,3 +322,21 @@ def test_viewer_cannot_be_granted_on_the_assistant_access_list(db: AsyncMock, bo
     assert response.json()["access_list"]["org_roles"] == ["admin", "runner"]
     if "access_list" in body:
         assert entry.value["access_list"]["org_roles"] == ["admin", "runner"]
+
+
+@pytest.mark.parametrize("role", ["  RUNNER  ", "Operator"])
+def test_role_comparison_normalizes_case_and_whitespace(db: AsyncMock, role: str) -> None:
+    db.get = AsyncMock(return_value=_owned_row())
+
+    response = _request(role, "PATCH", _SESSION, {"name": "renamed"})
+
+    assert response.status_code == 200, response.text
+
+
+def test_unknown_role_is_denied_even_when_authz_is_switched_off(db: AsyncMock) -> None:
+    db.get = AsyncMock(return_value=_owned_row())
+    with patch("farna.api.dependencies.resolve_authz_enforce", new_callable=AsyncMock, return_value=False):
+        response = _request("ghost", "PATCH", _SESSION, {"name": "renamed"})
+
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == _DENIED_DETAIL

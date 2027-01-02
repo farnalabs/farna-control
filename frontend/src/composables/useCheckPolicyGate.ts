@@ -17,6 +17,24 @@ export interface GateBadgeCheck {
   id: string
 }
 
+/** Policy-gate action vocabulary in enforcement order (warn < escalate < block). */
+export type PolicyGateAction = 'warn' | 'escalate' | 'block'
+
+const POLICY_GATE_ACTION_RANK: Record<PolicyGateAction, number> = {
+  warn: 0,
+  escalate: 1,
+  block: 2,
+}
+
+function isKnownPolicyGateAction(value: string): value is PolicyGateAction {
+  return Object.hasOwn(POLICY_GATE_ACTION_RANK, value)
+}
+
+/** True when moving to *newAction* LOWERS enforcement (mirrors the API rank check). */
+export function isPolicyGateWeakening(previousAction: PolicyGateAction, newAction: PolicyGateAction): boolean {
+  return POLICY_GATE_ACTION_RANK[newAction] < POLICY_GATE_ACTION_RANK[previousAction]
+}
+
 export interface CheckPolicyGateDeps {
   /** The selected pipeline's check list — badges are keyed by check id (§6.1). */
   checks: Ref<GateBadgeCheck[]>
@@ -54,7 +72,7 @@ export function useCheckPolicyGate({
 
   // Policy Gate state (§3.2)
   const policyGate = reactive({
-    action: 'warn' as 'warn' | 'block',
+    action: 'warn' as PolicyGateAction,
     exists: false,
     id: null as string | null,
     version: 1,
@@ -64,7 +82,7 @@ export function useCheckPolicyGate({
     reason: '',
   })
   const gateSnapshot = reactive({
-    action: 'warn' as 'warn' | 'block',
+    action: 'warn' as PolicyGateAction,
   })
   const gateError = ref(false)
   // Check id whose gate write is pending a retry (set when phase 2 fails after a
@@ -81,14 +99,42 @@ export function useCheckPolicyGate({
   const dirtyConfirmVisible = ref(false)
   let dirtyConfirmResolve: ((value: boolean) => void) | null = null
 
+  // True when an EXISTING gate is being moved to a lower enforcement rank
+  // (block -> escalate, block -> warn, escalate -> warn): the update needs a
+  // non-blank audit reason and `gate.enforcement.weaken`.
+  const isGateWeakening = computed(() =>
+    policyGate.exists && isPolicyGateWeakening(gateSnapshot.action, policyGate.action),
+  )
+
+  // The reason field only applies to a weakening move; clear any stale reason
+  // as soon as the selection is no longer a weakening (raising/unchanged).
+  watch(
+    () => [policyGate.action, gateSnapshot.action] as const,
+    () => {
+      if (!isGateWeakening.value) {
+        policyGate.reason = ''
+      }
+    },
+  )
+
   async function loadGateBadges() {
     const actions: Record<string, string> = {}
     await Promise.all(
       checks.value.map(async (ev) => {
         try {
-          const { data } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
+          const { data, error, response } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
             params: { path: { check_id: ev.id } },
           })
+          if (error) {
+            const status = response?.status ?? (error as { status?: number }).status
+            if (status !== 404) {
+              console.warn(
+                '[check-policy-gate] could not load a gate badge; treating it as gateless',
+                formatApiError(error),
+              )
+            }
+            return
+          }
           if (data?.action) {
             actions[ev.id] = data.action
           }
@@ -114,18 +160,31 @@ export function useCheckPolicyGate({
       disabled_at?: string | null
     } | null = null
     try {
-      const res = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
+      const { data, error, response } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
         params: { path: { check_id: checkId } },
       })
       // openapi-fetch resolves non-2xx as { data: undefined, error } — it never
       // throws, so the envelope error (404 etc.) must be handled here, not in a catch.
-      gate = res.data ?? null
-    } catch {
-      // Network-level failure only — treat as "no gate known".
+      if (error) {
+        const status = response?.status ?? (error as { status?: number }).status
+        if (status !== 404) {
+          console.warn(
+            '[check-policy-gate] could not load the policy gate; treating it as no gate known',
+            formatApiError(error),
+          )
+        }
+      } else {
+        gate = data ?? null
+      }
+    } catch (err) {
+      console.warn(
+        '[check-policy-gate] could not load the policy gate; treating it as no gate known',
+        formatApiError(err),
+      )
       gate = null
     }
-    if (gate && typeof gate.action === 'string') {
-      policyGate.action = gate.action as 'warn' | 'block'
+    if (gate && typeof gate.action === 'string' && isKnownPolicyGateAction(gate.action)) {
+      policyGate.action = gate.action
       policyGate.exists = true
       policyGate.id = gate.id ?? null
       policyGate.version = gate.version ?? 1
@@ -133,7 +192,7 @@ export function useCheckPolicyGate({
       policyGate.enabledAt = gate.enabled_at ?? null
       policyGate.disabledAt = gate.disabled_at ?? null
       policyGate.reason = ''
-      gateSnapshot.action = gate.action as 'warn' | 'block'
+      gateSnapshot.action = gate.action
     } else {
       // 404 / no gate exists — reset to defaults so a previously viewed check's
       // gate identity never leaks into this one (§3.2, criteria 13/24).
@@ -188,7 +247,7 @@ export function useCheckPolicyGate({
   // (§3.3): the check half reports its own success even when the gate half fails,
   // and the form is NOT reset so the retry stays available.
   async function persistPolicyGateIfModified(savedCheckId: string): Promise<boolean> {
-    const gateModified = policyGate.action !== gateSnapshot.action || !policyGate.exists || (policyGate.action === 'warn' && gateSnapshot.action === 'block' && policyGate.reason.trim().length > 0)
+    const gateModified = policyGate.action !== gateSnapshot.action || !policyGate.exists
     if (!gateModified) return true
     try {
       if (policyGate.exists && policyGate.id) return await updatePolicyGate(savedCheckId)
@@ -300,10 +359,11 @@ export function useCheckPolicyGate({
 
   function requestToggleGate() {
     if (!policyGate.exists || gateToggleBusy.value) return
-    // Enabling: toggle immediately. Disabling a block gate: confirm first.
+    // Enabling: toggle immediately. Disabling a block or escalate gate:
+    // confirm first, since its enforcing behaviour changes until re-enabled.
     if (!policyGate.enabled) {
       void doToggleGate(true)
-    } else if (policyGate.action === 'block') {
+    } else if (policyGate.action === 'block' || policyGate.action === 'escalate') {
       gateToggleConfirming.value = true
     } else {
       void doToggleGate(false)
@@ -368,10 +428,14 @@ export function useCheckPolicyGate({
     if (!checkId) return
     try {
       // Always the update endpoint — even when the failed write was the create
-      // (spec: the retry re-issues the same action via the update route).
+      // (spec: the retry re-issues the same action via the update route). A
+      // weakening move re-sends its audit reason, which the route requires.
+      const weakenReason = isGateWeakening.value ? policyGate.reason.trim() : ''
       const res = await api.PUT('/api/v1/checks/{check_id}/policy-gate', {
         params: { path: { check_id: checkId } },
-        body: { action: policyGate.action },
+        body: weakenReason
+          ? { action: policyGate.action, reason: weakenReason }
+          : { action: policyGate.action },
       })
       // openapi-fetch resolves non-2xx as { data: undefined, error } — a failed
       // retry keeps the error state available (§3.3 — no backoff/circuit breaker).
@@ -422,6 +486,7 @@ export function useCheckPolicyGate({
   }
 
   return {
+    isGateWeakening,
     policyGate,
     gateSnapshot,
     gateError,

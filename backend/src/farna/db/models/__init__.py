@@ -16,6 +16,7 @@ from farna.db.models.assistant_session import ChatSession
 from farna.db.models.assistant_skill import AssistantSkill
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base, OrgScoped, TimestampMixin
+from farna.db.models.budget_reservation import DailyBudgetReservation, RunBudgetReservation
 from farna.db.models.check import Check
 from farna.db.models.check_dataset import (
     CheckCase,
@@ -49,6 +50,7 @@ from farna.db.models.continuous_improvement import (
 from farna.db.models.cost_component import CostComponent, CostComponentKind
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.detection_only_output import DetectionOnlyOutputRecord
+from farna.db.models.directory_check import DirectoryCheckRun, DirectoryConnection, DirectoryGroupLink
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.error_event import ErrorEvent
 from farna.db.models.error_forwarder_config import ErrorForwarderConfig
@@ -58,6 +60,7 @@ from farna.db.models.evidence import Evidence
 from farna.db.models.evidence_redaction_rule import EvidenceRedactionRule
 from farna.db.models.external_agent import ExternalAgent
 from farna.db.models.feedback_record import FeedbackRecord
+from farna.db.models.guardrail_evasion import GuardrailEvasionMeasurement
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.invitation import Invitation
 from farna.db.models.journey import Journey
@@ -100,6 +103,7 @@ from farna.db.models.policy_gate_decision import PolicyGateDecision
 from farna.db.models.primitive_abuse_report import PrimitiveAbuseReport
 from farna.db.models.primitive_rating import PrimitiveRating
 from farna.db.models.publisher import Publisher
+from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.models.run import Run
 from farna.db.models.run_attempt import RunAttempt
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
@@ -107,10 +111,14 @@ from farna.db.models.run_daily_facts import JourneyFact, RunDailyFact
 from farna.db.models.run_event import RunEventRecord
 from farna.db.models.run_evidence import RunEvidence
 from farna.db.models.run_node_outputs import RunNodeOutput
+from farna.db.models.run_tool_event import RunToolEvent, RunToolEventStream
+from farna.db.models.run_trace_ref import RunTraceRef
 from farna.db.models.runner_probe_cache import RunnerProbeCache
 from farna.db.models.scheduled_report import ScheduledReport
 from farna.db.models.schema import Schema, SchemaFolder, SchemaVersion
 from farna.db.models.schema_release import SCHEMA_RELEASE_ROW_ID, SchemaRelease
+from farna.db.models.scim_oauth_client import ScimOAuthClient
+from farna.db.models.scim_rejected_write import ScimRejectedWrite
 from farna.db.models.secret import Secret
 from farna.db.models.secret_ref_grandfather import SecretRefGrandfather
 from farna.db.models.snapshot_agent_pin import SnapshotAgentPin
@@ -138,10 +146,12 @@ from farna.db.models.token_family import TokenFamily
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.trigger_event_finding import TriggerEventFinding
+from farna.db.models.typed_judge_backend import TypedJudgeBackend
 from farna.db.models.variant_batch_state import VariantBatchState
 from farna.db.models.variant_group import VariantGroup
 from farna.db.models.web_vital_event import WebVitalEvent
 from farna.db.models.webhook import WebhookDedupHash, WebhookPayload
+from farna.db.models.workspace import Workspace
 
 __all__ = [
     "SCHEMA_RELEASE_ROW_ID",
@@ -177,8 +187,12 @@ __all__ = [
     "ContinuousImprovementFinding",
     "CostComponent",
     "CostComponentKind",
+    "DailyBudgetReservation",
     "DeletedDefault",
     "DetectionOnlyOutputRecord",
+    "DirectoryCheckRun",
+    "DirectoryConnection",
+    "DirectoryGroupLink",
     "Dismissal",
     "EnvironmentProfile",
     "ErrorEvent",
@@ -190,6 +204,7 @@ __all__ = [
     "ExternalAgent",
     "FeatureFlagCatalog",
     "FeedbackRecord",
+    "GuardrailEvasionMeasurement",
     "HitlClaim",
     "IllegalStateTransitionError",
     "Invitation",
@@ -238,19 +253,26 @@ __all__ = [
     "PrimitiveAbuseReport",
     "PrimitiveRating",
     "Publisher",
+    "ReleaseEvidenceRecord",
     "Run",
     "RunAttempt",
     "RunBindingSnapshot",
+    "RunBudgetReservation",
     "RunDailyFact",
     "RunEventRecord",
     "RunEvidence",
     "RunNodeOutput",
+    "RunToolEvent",
+    "RunToolEventStream",
+    "RunTraceRef",
     "RunnerProbeCache",
     "ScheduledReport",
     "Schema",
     "SchemaFolder",
     "SchemaRelease",
     "SchemaVersion",
+    "ScimOAuthClient",
+    "ScimRejectedWrite",
     "Secret",
     "SecretRefGrandfather",
     "SnapshotAgentPin",
@@ -281,11 +303,13 @@ __all__ = [
     "Trigger",
     "TriggerEvent",
     "TriggerEventFinding",
+    "TypedJudgeBackend",
     "VariantBatchState",
     "VariantGroup",
     "WebVitalEvent",
     "WebhookDedupHash",
     "WebhookPayload",
+    "Workspace",
     "can_transition",
     "canonical_hash",
     "compute_definition_checksum",

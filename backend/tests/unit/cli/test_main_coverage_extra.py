@@ -294,6 +294,7 @@ def test_service_uninstall_warnings(monkeypatch: pytest.MonkeyPatch):
     mock_result.linger_disabled = True
     mock_result.warnings = ["uninstall warning"]
     monkeypatch.setattr("farna.launcher.service.uninstall", lambda: mock_result)
+    monkeypatch.setattr("farna.launcher.service.is_windows", lambda: False)
 
     result = CliRunner().invoke(cli_main.cli, ["service", "uninstall"])
     assert result.exit_code == 0

@@ -198,8 +198,18 @@ class TestFunctionsWiring:
             "key_lifecycle_automation",
             "memory_monitor_cron",
             "run_kill_switch_drill",
+            "directory_check_cleanup",
             "legacy_agent_return_sweep",
+            "autonomy_shadow_sweep",
+            "guardrail_evasion_sweep",
         }
+        gev = jobs["guardrail_evasion_sweep"]
+        assert gev.cron == "0 * * * *"
+        assert gev.timeout == 300
+        assert gev.heartbeat == 30
+        assert gev.retries == 1
+        assert gev.ttl == 900
+        assert gev.unique is True
         # fire_due_triggers: every 60s (croniter parses 5-field cron), timeout=300, retries=3 (F1).
         fdt = jobs["fire_due_triggers"]
         assert fdt.cron == "* * * * *"

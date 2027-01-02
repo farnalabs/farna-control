@@ -128,7 +128,7 @@
   data-testid="settings-guardrails-form-action"
   id="settingsguardrailsview-action"
   class="input-base"
-  :options="[{ value: 'observe', label: $t('views.SettingsGuardrailsView.action_observe') }, { value: 'warn', label: $t('views.SettingsGuardrailsView.action_warn') }, { value: 'block', label: $t('views.SettingsGuardrailsView.action_block') }, { value: 'redact', label: $t('views.SettingsGuardrailsView.action_redact') }]"
+  :options="[{ value: 'observe', label: $t('views.SettingsGuardrailsView.action_observe') }, { value: 'warn', label: $t('views.SettingsGuardrailsView.action_warn') }, { value: 'escalate', label: $t('views.SettingsGuardrailsView.action_escalate') }, { value: 'block', label: $t('views.SettingsGuardrailsView.action_block') }, { value: 'redact', label: $t('views.SettingsGuardrailsView.action_redact') }]"
   option-label="label"
   option-value="value"
 >
@@ -427,6 +427,7 @@ function actionBadgeClass(g: GuardrailItem): string {
   const classes: Record<string, string> = {
     observe: 'badge badge-context-cyan',
     warn: 'badge badge-context-amber',
+    escalate: 'badge badge-context-blue',
     block: 'badge badge-status-destructive',
     redact: 'badge badge-context-purple',
   }
@@ -467,6 +468,7 @@ const disclosureAction = computed(() => {
   const map: Record<string, string> = {
     block: t('views.SettingsGuardrailsView.disclosure_action_block'),
     warn: t('views.SettingsGuardrailsView.disclosure_action_warn'),
+    escalate: t('views.SettingsGuardrailsView.disclosure_action_escalate'),
     redact: t('views.SettingsGuardrailsView.disclosure_action_redact'),
     observe: t('views.SettingsGuardrailsView.disclosure_action_observe'),
   }

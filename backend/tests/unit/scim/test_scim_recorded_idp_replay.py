@@ -43,8 +43,11 @@ def _expected_status(transaction: dict[str, Any]) -> int:
 
 
 def _not_break_glass(_mapper: object, _connection: object, account: Account) -> None:
+    """Set the privilege flags explicitly: SQLite reads the string server default as True."""
     if account.is_break_glass is None:
         account.is_break_glass = False
+    if account.is_system_admin is None:
+        account.is_system_admin = False
 
 
 @pytest.fixture
@@ -150,6 +153,18 @@ def test_okta_shapes_that_failed_before_far_3644_now_apply(scim_app: TestClient)
     for _, group in superseded:
         assert group["displayName"] == "scim-okta-conformance"
         assert len(group["members"]) == 2
+
+
+def test_okta_deleted_group_is_no_longer_readable(scim_app: TestClient) -> None:
+    transactions = [transaction for fixture in _fixtures_for("okta") for transaction in fixture["transactions"]]
+    delete_index = next(i for i, t in enumerate(transactions) if t["request"]["method"] == "DELETE")
+    delete = transactions[delete_index]
+    read_back = {**delete, "name": "read-after-delete", "request": {**delete["request"], "method": "GET"}}
+
+    responses = _replay_through(scim_app, [*transactions, read_back])
+
+    assert responses[delete_index].status == 204
+    assert responses[-1].status == 404
 
 
 def test_entra_recreate_after_delete_reuses_the_deleted_resource_id(scim_app: TestClient) -> None:

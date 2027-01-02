@@ -1,0 +1,10 @@
+[project]
+name = "python-uv-pytest-repository"
+version = "0.1.0"
+dependencies = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120

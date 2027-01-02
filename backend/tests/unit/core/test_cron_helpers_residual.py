@@ -508,7 +508,7 @@ async def test_polling_pre_fire_gate_backpressure_skips():
 
 
 async def test_run_poll_fire_paused_race_backstop_skips():
-    trigger = _make_trigger()
+    trigger = _make_trigger(config_json={"snapshot_id": str(uuid.uuid4())})
     session = _MockSession([_mock_result(scalar_one_or_none=SimpleNamespace(records=[{"a": 1}], total=1))])
     connector = MagicMock()
     connector.query = AsyncMock(return_value=SimpleNamespace(records=[{"a": 1}], total=1))
@@ -533,7 +533,7 @@ async def test_run_poll_fire_archived_pipeline_is_a_typed_skip():
     """FAR-1528: a condition-met poll whose pipeline is archived must skip
     quietly (typed reason, no TriggerEvent) instead of failing the fire job on
     every poll cycle."""
-    trigger = _make_trigger()
+    trigger = _make_trigger(config_json={"snapshot_id": str(uuid.uuid4())})
     session = _MockSession([_mock_result(scalar_one_or_none=SimpleNamespace(records=[{"a": 1}], total=1))])
     connector = MagicMock()
     connector.query = AsyncMock(return_value=SimpleNamespace(records=[{"a": 1}], total=1))
@@ -2878,3 +2878,152 @@ async def test_fire_cron_trigger_in_session_missing_trigger_skips(monkeypatch: p
     )
 
     assert result == {"status": "skipped", "reason": "trigger_inactive_or_missing"}
+
+
+async def test_fire_cron_trigger_foreign_snapshot_is_logged_and_skipped():
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    trigger = _make_trigger()
+    session = _MockSession([_lock_result(True), _trigger_result(trigger), _mock_result(scalar_one=0), MagicMock(), MagicMock()])
+    with (
+        patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+        patch.object(ch, "_log_event", new_callable=AsyncMock) as log_event,
+        patch.object(ch, "_advance_cron_next_fire_at", new_callable=AsyncMock) as advance,
+        patch("farna.core.run_admission.evaluate_backpressure", new_callable=AsyncMock, return_value=(False, "")),
+        patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=SnapshotPipelineMismatchError(pipeline_id=PIPELINE)),
+    ):
+        outcome = await ch.fire_cron_trigger(
+            trigger_id=TRIGGER_A,
+            org_id=ORG,
+            pipeline_id=PIPELINE,
+            cron_expression="*/30 * * * * *",
+            snapshot_id=uuid.uuid4(),
+            factory=_factory_for(session),
+        )
+    assert outcome == {"status": "skipped", "reason": "snapshot_pipeline_mismatch"}
+    assert log_event.await_args.kwargs["result"] == "validation_failed"
+    advance.assert_awaited_once()
+
+
+async def test_run_poll_fire_foreign_snapshot_is_logged_and_skipped():
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    trigger = _make_trigger(config_json={"snapshot_id": str(uuid.uuid4())})
+    session = _MockSession([_mock_result(scalar_one_or_none=SimpleNamespace(records=[{"a": 1}], total=1))])
+    connector = MagicMock()
+    connector.query = AsyncMock(return_value=SimpleNamespace(records=[{"a": 1}], total=1))
+    with (
+        patch("farna.core.trigger_engine.polling.evaluate_condition", return_value=True),
+        patch.object(ch, "_log_poll_event", new_callable=AsyncMock) as log_event,
+        patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=SnapshotPipelineMismatchError(pipeline_id=PIPELINE)),
+    ):
+        outcome = await ch._run_poll_fire(
+            session,
+            trigger=trigger,
+            connector=connector,
+            org_id=ORG,
+            trigger_id=TRIGGER_A,
+            pipeline_id=PIPELINE,
+            poll_query="SELECT 1",
+            condition_expression=None,
+        )
+    assert outcome == {"status": "skipped", "reason": "snapshot_pipeline_mismatch"}
+    assert log_event.await_args.kwargs["result"] == "validation_failed"
+
+
+async def test_sweep_trace_refs_folds_counts_and_logs_transitions(caplog: pytest.LogCaptureFixture) -> None:
+    result = {
+        "orgs_checked": 1,
+        "orgs_skipped_no_read_key": 0,
+        "refs_checked": 2,
+        "confirmed": 1,
+        "pending": 0,
+        "absent": 1,
+        "stale": 0,
+        "unchanged": 0,
+        "transient_errors": 0,
+        "errors": 0,
+    }
+    factory = MagicMock()
+    summary: dict[str, Any] = {}
+    with (
+        patch.object(ch, "_open_system_factory", return_value=factory),
+        patch("farna.core.langfuse_readback.verify_trace_refs_sweep", new_callable=AsyncMock, return_value=result) as sweep,
+        caplog.at_level(logging.INFO, logger="farna.core.cron_helpers"),
+    ):
+        await ch._sweep_trace_refs(summary)
+    sweep.assert_awaited_once_with(factory)
+    assert summary["trace_refs_confirmed"] == 1
+    assert summary["trace_refs_refs_checked"] == 2
+    assert summary["trace_refs_orgs_checked"] == 1
+    assert any("dispatcher_reconcile.trace_refs_readback" in message for message in caplog.messages)
+
+
+async def test_sweep_trace_refs_quiet_when_nothing_changed(caplog: pytest.LogCaptureFixture) -> None:
+    result = {
+        "orgs_checked": 1,
+        "orgs_skipped_no_read_key": 0,
+        "refs_checked": 1,
+        "confirmed": 0,
+        "pending": 0,
+        "absent": 0,
+        "stale": 0,
+        "unchanged": 1,
+        "transient_errors": 0,
+        "errors": 0,
+    }
+    summary: dict[str, Any] = {}
+    with (
+        patch.object(ch, "_open_system_factory", return_value=MagicMock()),
+        patch("farna.core.langfuse_readback.verify_trace_refs_sweep", new_callable=AsyncMock, return_value=result),
+        caplog.at_level(logging.INFO, logger="farna.core.cron_helpers"),
+    ):
+        await ch._sweep_trace_refs(summary)
+    assert summary["trace_refs_unchanged"] == 1
+    assert not any("dispatcher_reconcile.trace_refs_readback" in message for message in caplog.messages)
+
+
+async def test_sweep_trace_refs_failure_is_swallowed(caplog: pytest.LogCaptureFixture) -> None:
+    summary: dict[str, Any] = {}
+    with (
+        patch.object(ch, "_open_system_factory", return_value=MagicMock()),
+        patch("farna.core.langfuse_readback.verify_trace_refs_sweep", new_callable=AsyncMock, side_effect=RuntimeError("boom")),
+        caplog.at_level(logging.WARNING, logger="farna.core.cron_helpers"),
+    ):
+        await ch._sweep_trace_refs(summary)
+    assert any("dispatcher_reconcile.trace_refs_readback_failed" in message for message in caplog.messages)
+
+
+async def test_sweep_trace_refs_reraises_cancellation() -> None:
+    with (
+        patch.object(ch, "_open_system_factory", return_value=MagicMock()),
+        patch("farna.core.langfuse_readback.verify_trace_refs_sweep", new_callable=AsyncMock, side_effect=asyncio.CancelledError),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await ch._sweep_trace_refs({})
+
+
+async def test_run_reconcile_sweeps_invokes_trace_ref_sweep() -> None:
+    sweep = AsyncMock()
+    other_sweeps = (
+        "_sweep_classification_counts",
+        "_sweep_budget_reservations",
+        "_sweep_workspace_input_drift",
+        "_sweep_delivery_streaks",
+        "_sweep_capacity_alerts",
+        "_sweep_pipeline_decay_alerts",
+        "_sweep_audit_chain_continuity",
+        "_sweep_run_api_keys",
+        "_sweep_agent_bundle_grants",
+        "_sweep_tool_event_streams",
+        "_sweep_rollback_thresholds",
+        "_sweep_runner_dispatch_markers",
+        "_sweep_schema_enforcement_facts",
+    )
+    with ExitStack() as stack:
+        for name in other_sweeps:
+            stack.enter_context(patch.object(ch, name, new=AsyncMock()))
+        stack.enter_context(patch.object(ch, "_sweep_trace_refs", new=sweep))
+        await ch._run_reconcile_sweeps(MagicMock(), {})
+
+    sweep.assert_awaited_once()

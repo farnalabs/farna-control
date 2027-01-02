@@ -25,7 +25,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -51,10 +51,8 @@ PASSWORD = "Sup3r-Secret!Pass"
 #: all-zero placeholder.
 _RELEASE_IMAGE_REF = "ghcr.io/farnalabs/farna-control/runner-opencode@sha256:402c6bfd" + "a" * 56
 
-T = TypeVar("T")
 
-
-def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:
+def run_db(factory: Callable[[], Awaitable[Any]]) -> Any:
     """Run one DB coroutine on a private event loop (the existing CLI test style)."""
     loop = asyncio.new_event_loop()
     try:
@@ -69,7 +67,7 @@ def _needed_tables() -> list[Any]:
     Scoped like the sibling hermetic suites: broader metadata carries
     Postgres-only column types SQLite cannot render.
     """
-    wanted = {"accounts", "organisations", "org_memberships", "environment_profiles", "teams"}
+    wanted = {"accounts", "organisations", "org_memberships", "environment_profiles", "teams", "workspaces"}
     return [table for table in Base.metadata.sorted_tables if table.name in wanted]
 
 

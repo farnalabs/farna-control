@@ -34,9 +34,9 @@ test_test_suite_quality.py EXCLUDED_PACKAGES an added package
 .gitleaks.toml allowlist ``paths``           an added path
 .trivyignore                                 an added entry
 .semgrepignore                               an added entry
-sonar-project.properties coverage.exclusions an added pattern
+sonar-project.properties coverage.exclusions an added pattern (except a measurement-boundary mirror, below)
 sonar-issue-baseline.json                    a RAISED unresolved-issue count
-read_credential_jwt_only_allowlist.txt       an added non-SCIM route, or a changed kind
+read_credential_jwt_only_allowlist.txt       an added non-SCIM route (unless approved jwt_only with owner), or a changed kind
 backend/tests/architecture/transport_policy_baseline.json
                                              an added violation fingerprint
 backend/tests/architecture/contract_roundtrip_baseline.json
@@ -74,6 +74,19 @@ therefore ignores added entries whose file is absent at the base. An entry
 added for a file that already existed in the base tree is still a loosening and
 still fails.
 
+One narrow exception applies to ``sonar-coverage-exclusions``: an added pattern
+is NOT a loosening when it mirrors a measurement boundary that the changed-lines
+gate already excludes - that is, a pattern in ``scripts/run_coverage_gate.py``'s
+``_EXCLUDE_PATTERNS`` AT THE BASE REVISION covers it (exact membership, or a
+base directory glob ``<prefix>/**`` subsuming ``<prefix>``, ``<prefix>/**`` or a
+safe repo-relative path under ``<prefix>/``; no sample-path fnmatch). The gate
+file is read from the base revision and parsed via ``ast`` (never imported or
+executed), so this change cannot widen its own exemption by editing the gate at
+the same time; missing or unparseable base gate content yields no exemptions.
+Every exempted addition is printed as evidence (``ALLOWED <pattern> via
+scripts/run_coverage_gate.py _EXCLUDE_PATTERNS <gate pattern>``); an unrelated,
+traversal or malformed added pattern still fails.
+
 Excluded by nature: the frontend visual-regression baselines (PNG snapshots
 under ``frontend/tests/``). A snapshotted image has no useful value/set diff -
 regenerating it can encode any visual change, and the meaningful control is a
@@ -92,24 +105,67 @@ The read-credential allowlist (``read_credential_jwt_only_allowlist.txt``,
 FAR-2727) is compared PER ENTRY, keyed by ``(method, path)`` - not per count. A
 count-only ratchet would let one route be swapped for another (remove A, add B)
 while the frozen total held, which is exactly the loosening that matters: an
-added route tolerates a read that does not accept an ``mk_`` key. The exception
-is a new ``shared_secret`` route under the SCIM mount (``/scim/v2/``): SCIM is
-a machine-only channel whose only credential is the shared secret, so a new
-SCIM read cannot accept an ``mk_`` key by design and declaring it does not
-widen an existing route's credential surface. Any other added route (including
-a new ``jwt_only`` read or a shared-secret route outside SCIM) is still a
-loosening. The entry's ``kind`` (``jwt_only`` or ``shared_secret``) describes
-which non-``mk_`` credential the route trusts, so a KIND change on an existing
-route is reported as a loosening and needs a human decision: both kinds reject
-``mk_`` keys, so neither direction is a tightening, and the "moved to
-``jwt_only``" case is the one this guard exists to make visible. The freeform
-``reason`` is documentation, not identity, so rewording it passes. The file
-header freezes the counts it was
-created with; the parser asserts ``jwt_only`` and ``shared_secret`` each equal
-the parsed entries of that kind (and so their sum equals the entry count) and
-that ``read routes total`` equals ``jwt_only + shared_secret + any_credential +
-public/exempt``. ``jwt_only`` and ``shared_secret`` are therefore pinned to the
-parsed entries: they cannot be edited on their own or alongside an added entry.
+added route tolerates a read that does not accept an ``mk_`` key.
+
+An entry is ``<kind>\t<method>\t<path>\t<reason>`` with an optional fifth
+``<owner>`` field. Legacy four-field entries (frozen by FAR-2727) parse with no
+owner; a five-field entry with an empty owner is malformed and fails closed, as
+are fewer than four or more than five fields, an unknown kind, an empty reason
+or a duplicate route.
+
+The shrink-only rule is the default. A new ``shared_secret`` route under the
+SCIM mount (``/scim/v2/``) is the sanctioned exception: SCIM is a machine-only
+channel whose only credential is the shared secret, so a new SCIM read cannot
+accept an ``mk_`` key by design and declaring it does not widen an existing
+route's credential surface. Every other added route is a loosening UNLESS ALL
+of these hold (FAR-3769):
+
+* human approval is present for THIS PR - the per-PR GitHub label
+  ``read-credential-addition-approved`` read from the trusted event payload at
+  ``GITHUB_EVENT_PATH`` (``pull_request.labels[].name``) for a
+  ``pull_request``/``pull_request_target`` event, bound to the event's
+  ``pull_request.number`` (a payload without a positive PR number fails
+  closed; any other event name is never approval-bearing), or the explicit
+  merge-validation caller input supplied through
+  ``RATCHET_READ_CREDENTIAL_ADDITION_APPROVED``: a JSON array of
+  ``{"pr": <positive int>, "routes": ["<METHOD> <path>", ...]}`` objects that
+  binds each approved ``(method, path)`` entry to its owning PR (absent,
+  empty or ``false`` is unapproved; the former branch-wide boolean/``true``
+  form is malformed and fails closed). The approval is NEVER a field in the
+  allowlist file, so a diff cannot approve itself. An unreadable or malformed
+  payload/marker fails closed;
+* the added entry's kind is ``jwt_only`` (a ``shared_secret`` route outside
+  SCIM always fails, even with approval); and
+* the entry is five fields with a non-empty reason and a non-empty named
+  owner. An approved addition carried as a legacy four-field entry fails,
+  naming the missing owner.
+
+An approved addition is printed as evidence (``ALLOWED ADDED jwt_only GET
+<path> via PR approval label read-credential-addition-approved for PR #<number>;
+owner <owner>`` on the PR event path, or ``... via
+RATCHET_READ_CREDENTIAL_ADDITION_APPROVED approval marker for PR #<number>;
+owner <owner>`` on the merge-validation path - the env path never claims a PR
+label was read). Removing the label reverts to shrink-only, so the same added
+entry fails; a label applied to a different PR does not approve this diff, and
+the merge-validation marker approves only the exact routes it names for their
+owning PR.
+
+The entry's ``kind`` (``jwt_only`` or ``shared_secret``) describes which
+non-``mk_`` credential the route trusts, so a KIND change on an existing route
+is ALWAYS reported as a loosening and needs a human decision - the approval
+label does not authorize a kind change: both kinds reject ``mk_`` keys, so
+neither direction is a tightening, and the "moved to ``jwt_only``" case is the
+one this guard exists to make visible. The freeform ``reason`` is
+documentation, not identity, so rewording it passes.
+
+The file header freezes the counts it was created with; the parser asserts
+``jwt_only`` and ``shared_secret`` each equal the parsed entries of that kind
+(and so their sum equals the entry count) and that ``read routes total`` equals
+``jwt_only + shared_secret + any_credential + public/exempt``. A justified
+added ``jwt_only`` entry must therefore update ``jwt_only`` AND ``read routes
+total`` together; a stale or inconsistent header still fails closed even with
+approval. ``jwt_only`` and ``shared_secret`` are pinned to the parsed entries:
+they cannot be edited on their own or alongside an added entry.
 ``any_credential`` and ``public/exempt`` are human-recorded (only the four-way
 sum constrains them), so raising those two together with ``read routes total``
 still parses - they are a review invariant, not a derived count.
@@ -252,6 +308,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import date
 from itertools import combinations
 from pathlib import Path
@@ -265,6 +322,10 @@ RENAMES_PATH = "scripts/ratchet-renames.json"
 
 #: Environment hint the CI workflow passes for a push event.
 BASE_ENV_VAR = "RATCHET_BASE_REV"
+
+#: Git subcommand and ratchet key referenced from several check sites.
+_REV_PARSE = "rev-parse"
+_BRAND_RATCHET_KEY = "brand-consistency"
 
 #: The single-commit parent revision, used as a documented fallback base.
 _PARENT_REV = "HEAD^"
@@ -286,6 +347,17 @@ _FRONTEND_PREFIX = "frontend/"
 
 #: The shrink-only read-credential allowlist introduced by FAR-2727.
 _READ_CREDENTIAL_ALLOWLIST = "backend/tests/unit/api/read_credential_jwt_only_allowlist.txt"
+
+#: Per-PR human approval label for a justified ADDED jwt_only read-credential
+#: entry (FAR-3769). Never a field in the allowlist file.
+READ_CREDENTIAL_APPROVAL_LABEL = "read-credential-addition-approved"
+
+#: Merge-validation caller approval marker: a JSON array of
+#: ``{"pr": <positive int>, "routes": ["<METHOD> <path>", ...]}`` objects, each
+#: naming the owning PR and the exact added routes it approves (default empty).
+READ_CREDENTIAL_APPROVAL_ENV_VAR = "RATCHET_READ_CREDENTIAL_ADDITION_APPROVED"
+_READ_CREDENTIAL_ENV_APPROVAL_KEYS = frozenset({"pr", "routes"})
+_GITHUB_PR_EVENT_NAMES = frozenset({"pull_request", "pull_request_target"})
 
 #: The SCIM protocol mount prefix. New shared-secret routes under it are a
 #: sanctioned addition (SCIM is a machine-only channel whose only credential is
@@ -342,7 +414,7 @@ def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def _resolve_repo_root() -> Path:
     """The git worktree containing the current directory (works in worktrees)."""
     result = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
+        ["git", _REV_PARSE, "--show-toplevel"],
         check=False,
         capture_output=True,
         text=True,
@@ -354,7 +426,7 @@ def _resolve_repo_root() -> Path:
 
 
 def _rev_exists(repo_root: Path, rev: str) -> bool:
-    result = _git(repo_root, "rev-parse", "--verify", "--quiet", f"{_validated_git_arg(rev, 'revision')}^{{commit}}")
+    result = _git(repo_root, _REV_PARSE, "--verify", "--quiet", f"{_validated_git_arg(rev, 'revision')}^{{commit}}")
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
@@ -880,6 +952,100 @@ def _parse_sonar_coverage_exclusions(text: str, source: str) -> frozenset[str]:
     return found
 
 
+#: The changed-lines gate whose measurement-boundary exclusions the sonar
+#: coverage exclusions may mirror (read at the BASE revision only).
+_COVERAGE_GATE_SCRIPT = "scripts/run_coverage_gate.py"
+
+
+def _parse_coverage_gate_exclude_patterns(text: str, source: str) -> frozenset[str]:
+    """Parse ``_EXCLUDE_PATTERNS`` from the coverage-gate source via ``ast``.
+
+    The script is never imported or executed. A missing, unparseable,
+    non-literal or duplicated declaration yields the EMPTY set (fail-safe to no
+    exemptions) so a malformed base gate can never widen the sonar ratchet.
+    """
+    try:
+        tree = ast.parse(text, filename=source)
+    except SyntaxError:
+        return frozenset()
+    found: list[ast.expr | None] = [value_node for node in tree.body for targets, value_node in [_assignment_targets(node)] for target in targets if isinstance(target, ast.Name) and target.id == "_EXCLUDE_PATTERNS"]
+    if len(found) != 1 or found[0] is None:
+        return frozenset()
+    try:
+        literal = ast.literal_eval(found[0])
+    except (ValueError, TypeError, SyntaxError):
+        return frozenset()
+    if not isinstance(literal, (list, tuple, set, frozenset)):
+        return frozenset()
+    if not all(isinstance(entry, str) for entry in literal):
+        return frozenset()
+    return frozenset(literal)
+
+
+def _is_safe_relative_glob(pattern: str) -> bool:
+    """True for a repo-relative path/glob with no traversal or malformed segments."""
+    if not pattern or pattern.startswith("/") or "\\" in pattern:
+        return False
+    if any(char.isspace() for char in pattern):
+        return False
+    segments = pattern.split("/")
+    return all(segment and segment not in {".", ".."} for segment in segments)
+
+
+def _gate_pattern_subsuming(pattern: str, gate_patterns: frozenset[str]) -> str | None:
+    """Return the base gate pattern that subsumes *pattern*, else ``None``.
+
+    Conservative by design: exact membership counts, or a gate directory glob
+    ending in ``/**`` with a non-empty prefix subsumes ``<prefix>``, the glob
+    itself, or any safe repo-relative path under ``<prefix>/``. No sample-path
+    fnmatch is used, so an unrelated or traversal pattern is never allowed.
+    """
+    if pattern in gate_patterns:
+        return pattern
+    if not _is_safe_relative_glob(pattern):
+        return None
+    for gate_pattern in sorted(gate_patterns):
+        if not gate_pattern.endswith("/**"):
+            continue
+        prefix = gate_pattern[:-3]
+        if not prefix or not _is_safe_relative_glob(prefix):
+            continue
+        if pattern in {prefix, f"{prefix}/**"} or pattern.startswith(f"{prefix}/"):
+            return gate_pattern
+    return None
+
+
+def _sonar_coverage_exclusions_with_gate_mirror(
+    repo_root: Path,
+    rev: str,
+    base: frozenset[str],
+    current: frozenset[str],
+) -> tuple[list[str], list[str]]:
+    """Allow a sonar coverage exclusion only when the BASE gate already excludes it.
+
+    An added ``sonar.coverage.exclusions`` pattern is a loosening unless it
+    mirrors a measurement boundary in the BASE revision's
+    ``scripts/run_coverage_gate.py`` ``_EXCLUDE_PATTERNS``. The gate file is read
+    from ``rev`` (never the working tree), so a change cannot grant itself an
+    exemption by widening the gate alongside the sonar file. Missing or
+    unparseable base gate content exempts nothing.
+    """
+    added = sorted(current - base)
+    if not added:
+        return [], []
+    gate_text = read_baseline_at_rev(repo_root, rev, _COVERAGE_GATE_SCRIPT)
+    gate_patterns = _parse_coverage_gate_exclude_patterns(gate_text, source=f"{_COVERAGE_GATE_SCRIPT}@{rev}") if gate_text is not None else frozenset()
+    findings: list[str] = []
+    evidence: list[str] = []
+    for pattern in added:
+        gate_pattern = _gate_pattern_subsuming(pattern, gate_patterns)
+        if gate_pattern is not None:
+            evidence.append(f"ALLOWED {pattern} via {_COVERAGE_GATE_SCRIPT} _EXCLUDE_PATTERNS {gate_pattern}")
+        else:
+            findings.append(f"ADDED {pattern} (not in the base sonar.coverage.exclusions at {rev}, and not covered by {_COVERAGE_GATE_SCRIPT} _EXCLUDE_PATTERNS at {rev})")
+    return findings, evidence
+
+
 _SONAR_ISSUE_KEYS = ("bug", "vulnerability", "code_smell")
 
 
@@ -971,10 +1137,55 @@ _READ_CREDENTIAL_COUNT_FIELDS = (
 
 @dataclass(frozen=True)
 class ReadCredentialAllowlist:
-    """Parsed read-credential allowlist: ``(method, path) -> kind`` and header counts."""
+    """Parsed read-credential allowlist: entries, reasons/owners and header counts.
+
+    ``entries`` maps ``(method, path) -> kind``; ``reasons`` and ``owners`` map
+    the same key to the entry's freeform reason and optional fifth-field owner
+    (``""`` for a legacy four-field entry). The counts are the frozen header.
+    """
 
     entries: dict[tuple[str, str], str]
     counts: dict[str, int]
+    reasons: dict[tuple[str, str], str] = dataclass_field(default_factory=dict)
+    owners: dict[tuple[str, str], str] = dataclass_field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ReadCredentialApproval:
+    """A human approval for justified ADDED ``jwt_only`` read-credential entries.
+
+    An approval is never a branch-wide yes/no: it is bound to the owning PR and,
+    on the merge-validation path, to the exact ``(method, path)`` entries it
+    authorises.
+
+    * ``pr_number`` is the owning PR for a single-PR event-payload approval
+      (``0`` when unapproved). The validated diff of that event IS the PR, so
+      the approval covers only the additions in that PR's own diff.
+    * ``route_pr`` maps each explicitly approved ``(method, path)`` key to its
+      owning PR number for the merge-validation marker (empty for the event
+      path).
+    * ``evidence`` names the approval provenance and is empty when unapproved.
+    """
+
+    pr_number: int = 0
+    route_pr: dict[tuple[str, str], int] = dataclass_field(default_factory=dict)
+    evidence: str = ""
+
+    @property
+    def approved(self) -> bool:
+        return self.pr_number > 0 or bool(self.route_pr)
+
+    def provenance(self, key: tuple[str, str]) -> str:
+        """The provenance string for *key*, or ``""`` when it is not approved."""
+        owner = self.route_pr.get(key)
+        if owner is not None:
+            return f"{self.evidence} for PR #{owner}"
+        if self.pr_number:
+            return f"{self.evidence} for PR #{self.pr_number}"
+        return ""
+
+
+_NO_READ_CREDENTIAL_APPROVAL = ReadCredentialApproval()
 
 
 # ---------------------------------------------------------------------------
@@ -1253,10 +1464,14 @@ def _apply_rename_mappings(
     _validate_rename_mapping_proofs(ratchet_key, base, current, mappings)
     if isinstance(base, ReadCredentialAllowlist):
         entries = dict(base.entries)
+        reasons = dict(base.reasons)
+        owners = dict(base.owners)
         for mapping in mappings:
             kind = entries.pop(mapping.old)
             entries[mapping.new] = kind
-        return ReadCredentialAllowlist(entries=entries, counts=dict(base.counts))
+            reasons[mapping.new] = reasons.pop(mapping.old)
+            owners[mapping.new] = owners.pop(mapping.old)
+        return ReadCredentialAllowlist(entries=entries, counts=dict(base.counts), reasons=reasons, owners=owners)
     if isinstance(base, dict):
         renamed = dict(base)
         for mapping in mappings:
@@ -1471,34 +1686,60 @@ def _assert_read_credential_counts(text: str, source: str, entries: dict[tuple[s
     return counts
 
 
-def _parse_read_credential_allowlist(text: str, source: str) -> ReadCredentialAllowlist:
-    """Parse ``kind<TAB>METHOD<TAB>path<TAB>reason`` lines plus the frozen counts.
+def _parse_read_credential_entry(raw: str, source: str, lineno: int) -> tuple[str, str, str, str, str]:
+    """Parse and validate one allowlist entry line.
 
-    One entry per route, keyed ``(method, path)``. The frozen header counts are
-    asserted against the entries here, so a number edited on its own (or to keep
-    pace with an added entry) cannot diverge from the file silently.
+    Returns ``(kind, method, path, reason, owner)``. The fifth ``owner`` field
+    is optional only for legacy four-field entries (parsed with ``owner=""``);
+    a five-field entry with an empty owner is malformed. Fewer than four or
+    more than five fields, an unknown kind and an empty reason fail closed.
+    """
+    fields = [part.strip() for part in raw.split("\t")]
+    if len(fields) not in (4, 5):
+        raise RatchetError(f"{source}:{lineno}: expected 4 tab-separated fields (<kind>\t<method>\t<path>\t<reason>) or 5 with a named owner, got {len(fields)}: {raw!r}")
+    kind, method, path, reason = fields[:4]
+    owner = fields[4] if len(fields) == 5 else ""
+    if len(fields) == 5 and not owner:
+        raise RatchetError(f"{source}:{lineno}: 5-field entry needs a non-empty owner: {raw!r}")
+    if kind not in _READ_CREDENTIAL_KINDS:
+        raise RatchetError(f"{source}:{lineno}: unknown credential kind {kind!r} (expected one of {sorted(_READ_CREDENTIAL_KINDS)}): {raw!r}")
+    if not method or not path:
+        raise RatchetError(f"{source}:{lineno}: entry needs a non-empty method and path: {raw!r}")
+    if not reason:
+        raise RatchetError(f"{source}:{lineno}: entry needs a reason: {raw!r}")
+    return kind, method, path, reason, owner
+
+
+def _parse_read_credential_allowlist(text: str, source: str) -> ReadCredentialAllowlist:
+    """Parse allowlist entries plus the frozen header counts.
+
+    One entry per route, tab-separated::
+
+        <kind>\t<method>\t<path>\t<reason>[\t<owner>]
+
+    The fifth ``owner`` field is optional only for legacy four-field entries
+    (parsed with ``owner=""``); a five-field entry with an empty owner is
+    malformed. Fewer than four or more than five fields, an unknown kind, an
+    empty reason or a duplicate route fail closed. The frozen header counts are
+    asserted against the entries here, so a number edited on its own (or kept
+    inconsistent with an added entry) cannot diverge from the file silently.
     """
     entries: dict[tuple[str, str], str] = {}
+    reasons: dict[tuple[str, str], str] = {}
+    owners: dict[tuple[str, str], str] = {}
     for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        fields = [field.strip() for field in raw.split("\t")]
-        if len(fields) != 4:
-            raise RatchetError(f"{source}:{lineno}: expected 4 tab-separated fields, got {len(fields)}: {raw!r}")
-        kind, method, path, reason = fields
-        if kind not in _READ_CREDENTIAL_KINDS:
-            raise RatchetError(f"{source}:{lineno}: unknown credential kind {kind!r} (expected one of {sorted(_READ_CREDENTIAL_KINDS)}): {raw!r}")
-        if not method or not path:
-            raise RatchetError(f"{source}:{lineno}: entry needs a non-empty method and path: {raw!r}")
-        if not reason:
-            raise RatchetError(f"{source}:{lineno}: entry needs a reason: {raw!r}")
+        kind, method, path, reason, owner = _parse_read_credential_entry(raw, source, lineno)
         key = (method, path)
         if key in entries:
             raise RatchetError(f"{source}:{lineno}: duplicate allowlist entry for {method} {path}")
         entries[key] = kind
+        reasons[key] = reason
+        owners[key] = owner
     counts = _assert_read_credential_counts(text, source, entries)
-    return ReadCredentialAllowlist(entries=entries, counts=counts)
+    return ReadCredentialAllowlist(entries=entries, counts=counts, reasons=reasons, owners=owners)
 
 
 # ---------------------------------------------------------------------------
@@ -1556,20 +1797,197 @@ def _complexity_budget_loosenings(base: dict[str, dict[str, int]], current: dict
     return findings
 
 
-def _read_credential_loosenings(base: ReadCredentialAllowlist, current: ReadCredentialAllowlist) -> list[str]:
-    """An added non-SCIM route, or a changed kind on an existing route, is a loosening.
+def _load_pr_event_payload(event_name: str, event_path: str) -> dict[str, Any]:
+    """Load the trusted PR event payload, failing closed on any problem."""
+    if not event_path:
+        raise RatchetError(f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} is a PR event but GITHUB_EVENT_PATH is not set")
+    try:
+        text = Path(event_path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RatchetError(f"read-credential approval: could not read GITHUB_EVENT_PATH {event_path!r}: {exc}") from exc
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RatchetError(f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} must contain a JSON object")
+    if "pull_request" not in payload:
+        raise RatchetError(f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} payload has no 'pull_request' object")
+    return payload
 
-    A new ``shared_secret`` route under the SCIM mount is the sanctioned
-    exception: SCIM is a machine-only channel whose only credential is the
-    shared secret, so a new SCIM read cannot accept an ``mk_`` key by design
-    and declaring it does not widen an existing route's credential surface.
-    Any other added route is still a loosening. The reason text is deliberately
-    not compared: it is documentation, not the allowance. A removed route is a
-    tightening and passes.
+
+def _read_pull_request_approval_payload(payload: dict[str, Any]) -> tuple[int, list[str]]:
+    """Validate the ``pull_request`` object and return its number and label names."""
+    pull_request = payload["pull_request"]
+    if not isinstance(pull_request, dict):
+        raise RatchetError(f"read-credential approval: event payload 'pull_request' must be an object, got {type(pull_request).__name__}")
+    number = pull_request.get("number")
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        raise RatchetError(f"read-credential approval: event payload 'pull_request.number' must be a positive integer, got {number!r}")
+    labels = pull_request.get("labels")
+    if not isinstance(labels, list):
+        raise RatchetError("read-credential approval: event payload 'pull_request.labels' must be a list")
+    names: list[str] = []
+    for label in labels:
+        if not isinstance(label, dict) or not isinstance(label.get("name"), str):
+            raise RatchetError("read-credential approval: every pull_request label must be an object with a string 'name'")
+        names.append(label["name"])
+    return number, names
+
+
+def _read_credential_event_approval(event_name: str, event_path: str) -> ReadCredentialApproval:
+    """Read the per-PR approval label from the trusted GitHub event payload.
+
+    Only a ``pull_request``/``pull_request_target`` event is approval-bearing; a
+    ``push`` or other event name never yields approval, whatever its payload.
+    For a PR event the payload is read strictly: a missing path, unreadable
+    file, invalid JSON, non-object payload, missing/malformed
+    ``pull_request.number``, ``labels`` or label entry fails closed. The
+    approval is bound to the event's PR number. Absent label means unapproved.
     """
-    findings = [f"ADDED {current.entries[key]} {key[0]} {key[1]}: route not in the base allowlist (a new non-mk_ read is a loosening)" for key in sorted(current.entries.keys() - base.entries.keys()) if not (current.entries[key] == "shared_secret" and key[1].startswith(_SCIM_ROUTE_PREFIX))]
-    findings.extend(f"CHANGED {key[0]} {key[1]}: kind {base.entries[key]} -> {current.entries[key]} (a credential-surface change needs a human decision)" for key in sorted(base.entries.keys() & current.entries.keys()) if current.entries[key] != base.entries[key])
+    if event_name not in _GITHUB_PR_EVENT_NAMES:
+        return _NO_READ_CREDENTIAL_APPROVAL
+    payload = _load_pr_event_payload(event_name, event_path)
+    number, names = _read_pull_request_approval_payload(payload)
+    if READ_CREDENTIAL_APPROVAL_LABEL in names:
+        return ReadCredentialApproval(pr_number=number, evidence=f"PR approval label {READ_CREDENTIAL_APPROVAL_LABEL}")
+    return _NO_READ_CREDENTIAL_APPROVAL
+
+
+def _merge_env_approval_entry(entry: Any, route_pr: dict[tuple[str, str], int], raw_value: str) -> None:
+    """Validate one ``{"pr", "routes"}`` marker entry and record its routes."""
+    if not isinstance(entry, dict) or set(entry) != _READ_CREDENTIAL_ENV_APPROVAL_KEYS:
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {raw_value!r}: each approval must be an object with exactly 'pr' and 'routes'")
+    pr_number = entry["pr"]
+    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {raw_value!r}: 'pr' must be a positive integer, got {pr_number!r}")
+    routes = entry["routes"]
+    if not isinstance(routes, list) or not routes:
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {raw_value!r}: 'routes' must be a non-empty list of 'METHOD /path' strings")
+    for route in routes:
+        key = _normalize_route_rename_key(route, source=f"read-credential approval: {READ_CREDENTIAL_APPROVAL_ENV_VAR} approval")
+        previous = route_pr.get(key)
+        if previous is not None and previous != pr_number:
+            raise RatchetError(f"read-credential approval: route {key[0]} {key[1]} is approved for more than one PR (#{previous} and #{pr_number})")
+        route_pr[key] = pr_number
+
+
+def _read_credential_env_approval(value: str) -> ReadCredentialApproval:
+    """Validate the explicit merge-validation caller approval marker.
+
+    Absent, empty or ``false`` is unapproved. Otherwise the value must be a
+    JSON array of ``{"pr": <positive int>, "routes": ["<METHOD> <path>", ...]}``
+    objects; the approval covers only those exact routes, each bound to its
+    owning PR. The former branch-wide ``true``/label form is malformed and
+    fails closed, as does any other shape.
+    """
+    normalized = value.strip()
+    if not normalized or normalized == "false":
+        return _NO_READ_CREDENTIAL_APPROVAL
+    try:
+        payload = json.loads(normalized)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {value!r} (expected a JSON array of {{'pr', 'routes'}} approvals, 'false' or absent): {exc}") from exc
+    if not isinstance(payload, list):
+        raise RatchetError(f"read-credential approval: malformed {READ_CREDENTIAL_APPROVAL_ENV_VAR} value {value!r} (expected a JSON array of {{'pr', 'routes'}} approvals)")
+    route_pr: dict[tuple[str, str], int] = {}
+    for entry in payload:
+        _merge_env_approval_entry(entry, route_pr, value)
+    if not route_pr:
+        return _NO_READ_CREDENTIAL_APPROVAL
+    return ReadCredentialApproval(route_pr=route_pr, evidence=f"{READ_CREDENTIAL_APPROVAL_ENV_VAR} approval marker")
+
+
+def _read_credential_addition_approval() -> ReadCredentialApproval:
+    """Resolve the per-PR approval marker from the event payload and env input.
+
+    Both sources are validated before either is trusted, so a malformed marker
+    fails closed even when the other source approves.
+    """
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    env_value = os.environ.get(READ_CREDENTIAL_APPROVAL_ENV_VAR, "")
+    event_approval = _read_credential_event_approval(event_name, event_path)
+    env_approval = _read_credential_env_approval(env_value)
+    if event_approval.approved:
+        return event_approval
+    return env_approval
+
+
+def _read_credential_loosenings_with_approval(
+    base: ReadCredentialAllowlist,
+    current: ReadCredentialAllowlist,
+    approval: ReadCredentialApproval,
+) -> tuple[list[str], list[str]]:
+    """Compare the read-credential allowlist, allowing an approved jwt_only addition.
+
+    * An added ``shared_secret`` route under the SCIM mount is sanctioned.
+    * Any other added route is a loosening unless approved, kind is
+      ``jwt_only``, and the entry has a non-empty reason and owner. An added
+      non-SCIM ``shared_secret`` route always fails, even with approval.
+    * A kind change on an existing route always fails, even with approval.
+    * Removed routes are tightenings and pass.
+
+    Returns ``(findings, evidence)`` where evidence lines describe each
+    approved addition for the run output. The reason text is not compared as
+    identity (documentation only).
+    """
+    findings: list[str] = []
+    evidence: list[str] = []
+    for key in sorted(current.entries.keys() - base.entries.keys()):
+        kind = current.entries[key]
+        if kind == "shared_secret" and key[1].startswith(_SCIM_ROUTE_PREFIX):
+            continue
+        method, path = key
+        if kind != "jwt_only":
+            findings.append(f"ADDED {kind} {method} {path}: route not in the base allowlist, and a new shared_secret route outside {_SCIM_ROUTE_PREFIX} cannot be approved even with the PR approval label {READ_CREDENTIAL_APPROVAL_LABEL}; widen the route instead")
+            continue
+        provenance = approval.provenance(key)
+        if not provenance:
+            findings.append(
+                f"ADDED jwt_only {method} {path}: route not in the base allowlist (a new non-mk_ read is a loosening). "
+                f"Widen the route to accept an mk_ key, or for a genuinely new human-only admin read add a 5-field "
+                f"entry with a reason and named owner and obtain the human-applied PR label "
+                f"{READ_CREDENTIAL_APPROVAL_LABEL}"
+            )
+            continue
+        reason = current.reasons.get(key, "")
+        owner = current.owners.get(key, "")
+        if not reason:
+            findings.append(f"ADDED jwt_only {method} {path}: approved addition is missing a reason; a justified addition needs a reason and a named owner")
+            continue
+        if not owner:
+            findings.append(f"ADDED jwt_only {method} {path}: approved addition is missing the named owner (5th tab-separated field); add the owner to the entry")
+            continue
+        evidence.append(f"ALLOWED ADDED jwt_only {method} {path} via {provenance}; owner {owner}")
+    findings.extend(
+        f"CHANGED {key[0]} {key[1]}: kind {base.entries[key]} -> {current.entries[key]} (a credential-surface change needs a human decision; the PR approval label {READ_CREDENTIAL_APPROVAL_LABEL} does not authorize a kind change)"
+        for key in sorted(base.entries.keys() & current.entries.keys())
+        if current.entries[key] != base.entries[key]
+    )
+    return findings, evidence
+
+
+def _read_credential_loosenings(base: ReadCredentialAllowlist, current: ReadCredentialAllowlist) -> list[str]:
+    """The shrink-only comparison (no approval context): additions and kind changes fail.
+
+    Kept as the ``Ratchet.loosenings`` default for direct callers; the live
+    guard uses ``_read_credential_context_check`` so an approved justified
+    ``jwt_only`` addition can pass and its evidence is printed.
+    """
+    findings, _evidence = _read_credential_loosenings_with_approval(base, current, _NO_READ_CREDENTIAL_APPROVAL)
     return findings
+
+
+def _read_credential_context_check(
+    _repo_root: Path,
+    _rev: str,
+    base: ReadCredentialAllowlist,
+    current: ReadCredentialAllowlist,
+) -> tuple[list[str], list[str]]:
+    """Read-credential ratchet comparison with the per-PR approval context."""
+    approval = _read_credential_addition_approval()
+    return _read_credential_loosenings_with_approval(base, current, approval)
 
 
 def _lowered_floor_loosenings(base: dict[str, float], current: dict[str, float]) -> list[str]:
@@ -1862,8 +2280,8 @@ def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
     """
     if not _rev_exists(repo_root, _HEAD_SECOND_PARENT):
         return None
-    first = _git(repo_root, "rev-parse", "HEAD^1")
-    second = _git(repo_root, "rev-parse", _HEAD_SECOND_PARENT)
+    first = _git(repo_root, _REV_PARSE, "HEAD^1")
+    second = _git(repo_root, _REV_PARSE, _HEAD_SECOND_PARENT)
     if first.returncode != 0 or second.returncode != 0:
         raise RatchetError("HEAD has a second parent but its parents could not be resolved")
     head_first = first.stdout.strip()
@@ -1994,7 +2412,7 @@ class Ratchet:
 
 RATCHETS: tuple[Ratchet, ...] = (
     Ratchet(
-        "brand-consistency",
+        _BRAND_RATCHET_KEY,
         DEFAULT_BASELINE,
         "per-file brand-copy occurrence counts (raise/add for an existing file = looser)",
         parse_baseline,
@@ -2116,9 +2534,10 @@ RATCHETS: tuple[Ratchet, ...] = (
     Ratchet(
         "sonar-coverage-exclusions",
         "sonar-project.properties",
-        "sonar coverage exclusions (add = looser)",
+        "sonar coverage exclusions (add = looser, unless the base revision's scripts/run_coverage_gate.py _EXCLUDE_PATTERNS already excludes the same measurement boundary)",
         _parse_sonar_coverage_exclusions,
         _added_set_loosenings,
+        context_check=_sonar_coverage_exclusions_with_gate_mirror,
     ),
     Ratchet(
         "sonar-issue-baseline",
@@ -2148,9 +2567,10 @@ RATCHETS: tuple[Ratchet, ...] = (
     Ratchet(
         "read-credential-allowlist",
         _READ_CREDENTIAL_ALLOWLIST,
-        "read routes exempt from mk_ capability (added route or changed kind = looser)",
+        "read routes exempt from mk_ capability (added route or changed kind = looser unless an approved justified jwt_only addition)",
         _parse_read_credential_allowlist,
         _read_credential_loosenings,
+        context_check=_read_credential_context_check,
     ),
     Ratchet(
         "transport-policy",
@@ -2242,7 +2662,7 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
         print(f"ratchet-baseline guard: FAILED CLOSED - {exc}", file=sys.stderr)
         return 1
 
-    brand_mappings = rename_mappings.get("brand-consistency", ()) if baseline_rel == DEFAULT_BASELINE else ()
+    brand_mappings = rename_mappings.get(_BRAND_RATCHET_KEY, ()) if baseline_rel == DEFAULT_BASELINE else ()
     try:
         base = parse_baseline(base_text, source=f"{baseline_rel}@{rev}")
     except RatchetError as exc:
@@ -2255,8 +2675,8 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
 
     try:
         if brand_mappings:
-            brand_mappings = _drop_inherited_retired_mappings("brand-consistency", base, current, brand_mappings, inherited_rename_keys)
-            base = _apply_rename_mappings("brand-consistency", base, current, brand_mappings)
+            brand_mappings = _drop_inherited_retired_mappings(_BRAND_RATCHET_KEY, base, current, brand_mappings, inherited_rename_keys)
+            base = _apply_rename_mappings(_BRAND_RATCHET_KEY, base, current, brand_mappings)
         comparison_current = _without_new_file_entries(repo_root, rev, base, current)
     except RatchetError as exc:
         print(f"ratchet-baseline guard: FAILED CLOSED - {baseline_rel}: {exc}", file=sys.stderr)

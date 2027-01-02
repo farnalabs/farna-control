@@ -1,10 +1,10 @@
 <template>
   <fieldset class="space-y-2" data-testid="workspace-folder-selector">
     <legend :id="legendId" class="mb-1 block text-sm font-medium">
-      {{ $t('components.WorkspaceFolderSelector.label') }}
+      {{ label || $t('components.WorkspaceFolderSelector.label') }}
     </legend>
     <p :id="helpId" class="text-xs text-muted-foreground">
-      {{ $t('components.WorkspaceFolderSelector.help') }}
+      {{ help || $t('components.WorkspaceFolderSelector.help') }}
     </p>
 
     <div
@@ -63,7 +63,7 @@
         v-if="folders.length === 0 && !staleSelection"
         variant="bare"
         :title="$t('components.WorkspaceFolderSelector.empty_title')"
-        :description="$t('components.WorkspaceFolderSelector.empty_description')"
+        :description="emptyDescription || $t('components.WorkspaceFolderSelector.empty_description')"
         data-testid="workspace-folder-empty"
       />
 
@@ -107,10 +107,9 @@
 
 <script setup lang="ts">
 /*
- * Reusable allowlisted-host-workspace-folder selector.
+ * Reusable allowlisted-host-run-directory selector.
  *
- * Reusable contract (shared with the future onboarding local-filesystem source
- * step; see docs/product-map/auth/onboarding.md):
+ * Contract:
  * - Drive it with `useWorkspaceCapability()` from
  *   `composables/workspaceFolderSelection.ts` and pass `capability`, `loading`,
  *   `loaded` and `error` here.
@@ -121,7 +120,7 @@
  *   be offered; `workspaceSelectionIssue()` mirrors the backend save-time
  *   validation for the caller's submit guard.
  *
- * The control is rendered only for providers that support host workspace
+ * The control is rendered only for providers that support host run directory
  * selection (local and runner_docker). It never displays host paths: the
  * capability endpoint returns path-free folder summaries only.
  */
@@ -145,10 +144,18 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   loaded?: boolean
   error?: string | null
+  label?: string | null
+  help?: string | null
+  emptyDescription?: string | null
+  allowNone?: boolean
 }>(), {
   loading: false,
   loaded: false,
   error: null,
+  label: null,
+  help: null,
+  emptyDescription: null,
+  allowNone: true,
 })
 
 const emit = defineEmits<{
@@ -183,12 +190,15 @@ const showReadOnlyNote = computed(() => (
 ))
 
 const options = computed<RadioOption<string>[]>(() => {
-  const list: RadioOption<string>[] = [{
-    value: '',
-    label: t('components.WorkspaceFolderSelector.none_label'),
-    description: t('components.WorkspaceFolderSelector.none_description'),
-    testid: 'workspace-folder-option-none',
-  }]
+  const list: RadioOption<string>[] = []
+  if (props.allowNone) {
+    list.push({
+      value: '',
+      label: t('components.WorkspaceFolderSelector.none_label'),
+      description: t('components.WorkspaceFolderSelector.none_description'),
+      testid: 'workspace-folder-option-none',
+    })
+  }
   if (staleSelection.value) {
     list.unshift({
       value: selectedId.value,

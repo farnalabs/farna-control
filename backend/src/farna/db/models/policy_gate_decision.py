@@ -65,6 +65,18 @@ from farna.db.models.base import OrgScoped
 
 # Valid resolved_action vocabulary — must match the CHECK constraint.
 RESOLVED_ACTION_VALUES = ("continue", "warn", "block", "escalate")
+#: Terminal resolutions — the outcome a run continues or stops on.
+#: ``escalate`` is deliberately NOT here: it is a ROUTING TRANSITION,
+#: FAR-1694 S5 / chunk 12 RQ1, never a terminal resolution. Consumers that fold
+#: resolved actions into a terminal outcome must ignore the routing value.
+TERMINAL_RESOLVED_ACTION_VALUES = ("continue", "warn", "block")
+#: Routing (non-terminal) resolutions.
+ROUTING_RESOLVED_ACTION_VALUES = ("escalate",)
+
+
+def is_routing_resolved_action(action: object) -> bool:
+    """True when *action* is a routing transition, never a terminal resolution."""
+    return action in ROUTING_RESOLVED_ACTION_VALUES
 
 
 class PolicyGateDecision(OrgScoped):

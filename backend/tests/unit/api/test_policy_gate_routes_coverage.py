@@ -216,7 +216,12 @@ def _capture_added_gates(session: AsyncMock) -> list:
     return added
 
 
-def _install_overrides(session: AsyncMock, *, org_role: str = "admin") -> None:
+def _install_overrides(
+    session: AsyncMock,
+    *,
+    org_role: str = "admin",
+    key_grants: frozenset[str] | None = None,
+) -> None:
     async def override_session() -> AsyncGenerator[AsyncMock, None]:
         yield session
 
@@ -227,12 +232,14 @@ def _install_overrides(session: AsyncMock, *, org_role: str = "admin") -> None:
         organisation_id=_ORG_ID,
         account_id=_USER_ID,
         org_role=org_role,
+        key_grants=key_grants,
     )
     app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
         username=f"{org_role}@test",
         organisation_id=_ORG_ID,
         account_id=_USER_ID,
         org_role=org_role,
+        key_grants=key_grants,
     )
     mock_plan = MagicMock()
     mock_plan.feature_enabled.return_value = True
@@ -372,6 +379,63 @@ def test_create_gate_success(client: tuple[TestClient, AsyncMock]) -> None:
     body = resp.json()
     assert body["action"] == "warn"
     assert body["version"] == 1
+
+
+def test_create_gate_warn_succeeds_with_create_grant_only() -> None:
+    """M5: a ``warn`` gate needs only ``gate.create`` (plus the check edit floor)."""
+    session = _make_session()
+    _install_overrides(
+        session,
+        org_role="operator",
+        key_grants=frozenset({"check.definition.update", "gate.create"}),
+    )
+    try:
+        _queue_execute(session, [_result(scalar_one_or_none=_check_row())])
+        with patch.object(checks_routes, "_create_gate", new=AsyncMock(return_value=_gate_row(action="warn"))):
+            resp = TestClient(app).post(_GATE_URL, json={"action": "warn"})
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["action"] == "warn"
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("action", ["block", "escalate"])
+def test_create_gate_block_or_escalate_requires_raise_grant(action: str) -> None:
+    """M5: creating a ``block`` or ``escalate`` gate requires ``gate.enforcement.raise``."""
+    session = _make_session()
+    _install_overrides(
+        session,
+        org_role="operator",
+        key_grants=frozenset({"check.definition.update", "gate.create"}),
+    )
+    try:
+        create = AsyncMock()
+        with patch.object(checks_routes, "_create_gate", new=create):
+            resp = TestClient(app).post(_GATE_URL, json={"action": action})
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == "Permission 'gate.enforcement.raise' is required for this policy-gate action."
+        create.assert_not_awaited()
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("action", ["block", "escalate"])
+def test_create_gate_block_or_escalate_with_raise_grant_succeeds(action: str) -> None:
+    """M5: ``gate.enforcement.raise`` unlocks creating a ``block``/``escalate`` gate."""
+    session = _make_session()
+    _install_overrides(
+        session,
+        org_role="operator",
+        key_grants=frozenset({"check.definition.update", "gate.create", "gate.enforcement.raise"}),
+    )
+    try:
+        _queue_execute(session, [_result(scalar_one_or_none=_check_row())])
+        with patch.object(checks_routes, "_create_gate", new=AsyncMock(return_value=_gate_row(action=action))):
+            resp = TestClient(app).post(_GATE_URL, json={"action": action})
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["action"] == action
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_create_gate_check_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:

@@ -66,6 +66,7 @@ from farna.db.crud.schema_folder import (
     update_folder as update_schema_folder,
 )
 from farna.db.crud.tier_catalog import get_feature_flag, list_feature_flags, list_tiers
+from farna.db.crud.workspace import ensure_default_workspace
 
 pytestmark = pytest.mark.integration
 
@@ -82,7 +83,8 @@ async def test_pipeline_folder_crud_and_tenant_safe_moves(rls_session: AsyncSess
     assert child.name == "Renamed"
     assert child.parent_id is None
 
-    pipeline = await create_pipeline(rls_session, org_id=test_org, name="Pipeline", account_id=test_user)
+    workspace = await ensure_default_workspace(rls_session, org_id=test_org)
+    pipeline = await create_pipeline(rls_session, org_id=test_org, workspace_id=workspace.id, name="Pipeline", account_id=test_user)
     moved = await move_pipeline_to_folder(rls_session, pipeline.id, parent.id)
     assert moved is pipeline
     assert pipeline.folder_id == parent.id
@@ -127,9 +129,11 @@ async def test_schema_folder_crud_and_org_ownership_guard(rls_session: AsyncSess
 
 
 async def test_parameter_schema_crud_lifecycle_and_references(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
+    workspace = await ensure_default_workspace(rls_session, org_id=test_org, created_by=test_user)
     schema = await create_parameter_schema(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace.id,
         name="Parameters",
         description="Initial",
         parameters=[{"name": "temperature", "type": "number", "default": 0.5}],

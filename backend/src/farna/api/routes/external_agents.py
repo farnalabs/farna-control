@@ -17,7 +17,7 @@ slice, not manual CRUD.
 import logging
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -45,6 +45,7 @@ from farna.db.crud.external_agent import (
     soft_delete_external_agent,
     update_external_agent,
 )
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.rls import set_rls_org, set_rls_user_context
 
 _CODE_EXTERNAL_AGENTS_LIST = "external_agents.list_external_agents_endpoint"
@@ -67,6 +68,7 @@ router = APIRouter(prefix="/api/v1/external-agents", tags=["external_agents"])
 
 class ExternalAgentCreate(TeamVisibilityMixin):
     name: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this external agent belongs to (required).")
     runtime_kind: str = Field(default="other", pattern=r"^(claude-code|cursor|opencode|other)$")
     host_descriptor: str | None = Field(default=None, max_length=500)
     status: Literal["active", "inactive", "unknown"] = "active"
@@ -95,6 +97,7 @@ class ExternalAgentResponse(BaseModel):
     last_seen: datetime | None = None
     visibility: str
     owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -113,6 +116,7 @@ class ExternalAgentListResponse(BaseModel):
 async def list_external_agents_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    workspace_id: Annotated[uuid.UUID | None, Query()] = None,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_PERM_LIST),
 ) -> ExternalAgentListResponse:
@@ -121,9 +125,18 @@ async def list_external_agents_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
             result = await list_external_agents(
                 session,
                 organisation_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 page=page,
                 page_size=page_size,
             )
@@ -164,14 +177,23 @@ async def create_external_agent_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_PERM_CREATE),
 ) -> ExternalAgentResponse:
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             agent = await create_external_agent(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 runtime_kind=req.runtime_kind,
                 host_descriptor=req.host_descriptor,

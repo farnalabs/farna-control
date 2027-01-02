@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
-from farna.binding_snapshot import mint_run_binding_snapshot_in_session
+from farna.binding_snapshot import RunSnapshotReference, mint_run_binding_snapshot_in_session
 from farna.capture.redaction import capture_tombstone_payload, scrub_capture_payload
 from farna.connectors.base import connector_binding_operation
 from farna.core.exceptions import (
@@ -32,10 +32,17 @@ from farna.core.exceptions import (
     OrgDeletedError,
     PipelineNotRunnableError,
     RateLimitConflictError,
+    SnapshotPipelineMismatchError,
 )
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
+from farna.db.crud.daily_run_count import (
+    coerce_decimal_or_none,
+    delete_run_budget_reservations_for_runs,
+    reserve_run_budget,
+    settle_run_budget,
+)
 from farna.db.crud.notifications import create_notification
 from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
 from farna.db.crud.organisation import get_organisation
@@ -57,6 +64,7 @@ from farna.db.lifecycle_refs import (
     WORK_ITEM_REFS_KEY,
     assigned_source_for_trigger,
     canonical_work_item_id,
+    normalise_ref_entry,
     notify_refs_event,
     notify_refs_shadow_strip_hit,
     sort_canonical_refs,
@@ -89,8 +97,12 @@ from farna.db.models.trigger import (
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
 from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
+from farna.endpoint_profiles import endpoint_profile_from_pipeline_config
+from farna.floor_components import require_floor_components
 from farna.lifecycle import allowed_from_for_target
 from farna.ports import BindingRefusedError
+from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, QueuePriorityError, validate_queue_priority
+from farna.settings import work_item_refs_cap
 from farna.vocab_compat import STORAGE_TERMINAL_STATUS_SQL, to_storage_status, to_storage_statuses
 
 _log = logging.getLogger(__name__)
@@ -143,6 +155,19 @@ class WorkItemRefsRequiredError(Exception):
     def __init__(self, pipeline_id: uuid.UUID) -> None:
         self.pipeline_id = pipeline_id
         super().__init__(f"pipeline {pipeline_id} requires work_item_refs but none were supplied")
+
+
+class WorkItemRefsCapExceededError(Exception):
+    """A caller supplied more work-item refs than the unified cap allows."""
+
+    def __init__(self, *, limit: int, submitted: int) -> None:
+        self.limit = limit
+        self.submitted = submitted
+        super().__init__(self.detail)
+
+    @property
+    def detail(self) -> str:
+        return f"Too many work_item_refs: supplied {self.submitted}, the cap is {self.limit}"
 
 
 # FAR-438 run-record idempotency-key persistence. The run record stores its STABLE
@@ -198,6 +223,7 @@ _is_unique_violation = is_unique_violation
 PAUSE_EXEMPT_TRIGGER_TYPES = frozenset({"manual", "correction"})
 
 # Stats-only failure groupings — NOT interchangeable with TERMINAL_STATUSES. The
+# nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
 # per-day "failed" bucket also counts the legacy ``expired`` spelling (a run
 # demoted before the status-set cleanup), while the failure-reason breakdown
 # only attributes genuinely failed executions (a cancelled run has no reason).
@@ -382,7 +408,7 @@ def _strip_reserved_keys(input_payload: dict[str, Any]) -> dict[str, Any]:
     """
     if WORK_ITEM_REFS_KEY in input_payload:
         notify_refs_shadow_strip_hit("input_payload")
-    return {k: v for k, v in input_payload.items() if k == WORK_ITEM_REFS_KEY or k not in _RESERVED_INPUT_PAYLOAD_KEYS}
+    return {k: v for k, v in input_payload.items() if k == WORK_ITEM_REFS_KEY or (k not in _RESERVED_INPUT_PAYLOAD_KEYS and k != ONBOARDING_IDEMPOTENCY_KEY_FIELD)}
 
 
 def _scrub_run_input_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -401,15 +427,16 @@ async def _load_registered_guardrail_capabilities(
 ) -> dict[str, bool | None]:
     """Build the registered-capability map for conformance enforcement (item 7 "Plus").
 
-    A block-action guardrail's ``required_capabilities`` is checked against
-    the org's registered surfaces at dispatch time — here the active
-    EnvironmentProfiles' ``capabilities_json``. Confirmed-present capabilities
-    map True; everything else resolves to None (unreadable) so the fail-closed
-    conformance derivation blocks (absent AND unknown both block). Only queried
-    when at least one block-action guardrail carries a conformance claim, so
-    the hot path stays free of the extra query.
+    A block- or escalate-action guardrail's ``required_capabilities`` is
+    checked against the org's registered surfaces at dispatch time — here the
+    active EnvironmentProfiles' ``capabilities_json``. Confirmed-present
+    capabilities map True; everything else resolves to None (unreadable) so
+    the fail-closed conformance derivation blocks (absent AND unknown both
+    block). Only queried when at least one block/escalate-action guardrail
+    carries a conformance claim, so the hot path stays free of the extra query.
     """
-    needs_conformance = any(d.config.get("action") == "block" and (d.config.get("required_capabilities") or []) for d in definitions)
+    # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
+    needs_conformance = any(d.config.get("action") in ("block", "escalate") and (d.config.get("required_capabilities") or []) for d in definitions)
     if not needs_conformance:
         return {}
     from farna.db.models.environment_profile import EnvironmentProfile
@@ -601,9 +628,10 @@ def _merge_rank_guarded_refs(
     the union is empty.
     """
     best: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
-    for entry in list(existing or []) + list(incoming or []):
-        if not isinstance(entry, dict) or not entry.get("kind") or not entry.get("ref"):
+    for raw_entry in list(existing or []) + list(incoming or []):
+        if not isinstance(raw_entry, dict) or not raw_entry.get("kind") or not raw_entry.get("ref"):
             continue
+        entry = normalise_ref_entry(raw_entry)
         key = (str(entry["kind"]), str(entry["ref"]))
         rank = _SOURCE_RANK.get(str(entry.get("source", "")), 0)
         current = best.get(key)
@@ -1065,6 +1093,13 @@ async def _enforce_pipeline_state_gate(session: AsyncSession, pipeline_id: uuid.
         raise PipelineNotRunnableError(pipeline_id=pipeline_id, state=state)
 
 
+async def _enforce_snapshot_ownership_gate(session: AsyncSession, *, snapshot_id: uuid.UUID, pipeline_id: uuid.UUID) -> None:
+    result = await session.execute(select(PipelineSnapshot.pipeline_id).where(PipelineSnapshot.id == snapshot_id))
+    owning_pipeline_id = result.scalar_one_or_none()
+    if owning_pipeline_id is not None and owning_pipeline_id != pipeline_id:
+        raise SnapshotPipelineMismatchError(pipeline_id=pipeline_id)
+
+
 async def _read_guardrails_kill_switch(session: AsyncSession, org_id: uuid.UUID) -> bool:
     """Guardrails kill-switch (FAR-223 item 9) — pinned at run start.
 
@@ -1150,7 +1185,7 @@ async def _enforce_pause_gate(
 
     Gate for trigger-initiated runs (webhook, replay, cron, polling,
     agent_signal). Manual runs (POST /runs, MCP trigger_pipeline), test_trigger
-    (trigger_type="manual"), feedback correction, and variant runs pass
+    (manual trigger), feedback correction, and variant runs pass
     (trigger_id None or an exempt type). A NEW trigger type defaults to PAUSED
     (fail-closed) unless explicitly added to PAUSE_EXEMPT_TRIGGER_TYPES AND it
     passes trigger_id.
@@ -1484,9 +1519,9 @@ def _select_guardrail_definitions(
     ``interception_point`` values are KEPT here (they still run this pass and
     its strict validation fails closed on them).
     """
-    from farna.core.guardrails.output_intercept import exclude_output_interception_definitions
+    from farna.core.guardrails.output_intercept import exclude_non_input_interception_definitions
 
-    return exclude_output_interception_definitions(_select_all_guardrail_definitions(guardrail_rows, pinned_defs, snap_pins, saved_fingerprint))
+    return exclude_non_input_interception_definitions(_select_all_guardrail_definitions(guardrail_rows, pinned_defs, snap_pins, saved_fingerprint))
 
 
 def _downgrade_guardrails_to_observe(guardrail_defs: list[Any]) -> list[Any]:
@@ -1588,9 +1623,10 @@ async def _enforce_guardrail_conformance(
 ) -> tuple[bool, str]:
     """Conformance enforcement (FAR-223 item 7 "Plus").
 
-    A block-action guardrail carrying ``required_capabilities`` that the org
-    cannot satisfy blocks (fail closed — absent AND unknown) and fires a paging
-    Notification via the alert path. Returns ``(blocked, block_message)``.
+    A block- or escalate-action guardrail carrying ``required_capabilities``
+    that the org cannot satisfy blocks (fail closed — absent AND unknown) and
+    fires a paging Notification via the alert path. Returns
+    ``(blocked, block_message)``.
     """
     from farna.core.guardrails import non_conformant_blocking_guardrails, notify_guardrail_event
 
@@ -1764,9 +1800,9 @@ async def _enforce_guardrail_definitions(
     (shadow-only — compute + log, never block, never redact). Never a
     full disable: observe mode still computes and logs.
 
-    Conformance enforcement (FAR-223 item 7 "Plus"): a block-action
-    guardrail carrying required_capabilities that the org cannot
-    satisfy blocks (fail closed — absent AND unknown) and fires a
+    Conformance enforcement (FAR-223 item 7 "Plus"): a block- or
+    escalate-action guardrail carrying required_capabilities that the org
+    cannot satisfy blocks (fail closed — absent AND unknown) and fires a
     paging Notification via the alert path. The derivation helper is
     shipped; this is its dispatch-time wiring. Only applied when a
     conformance block actually fires — a clean conformance result must
@@ -1812,7 +1848,7 @@ async def _enforce_guardrail_definitions(
                 payload=payload,
                 is_replay=request.is_replay,
                 skipped_guardrails=skipped_guardrails,
-                any_guarding=any(not d.is_muted and d.config.get("action") in (GuardrailAction.BLOCK, GuardrailAction.REDACT) for d in guardrail_defs),
+                any_guarding=any(not d.is_muted and d.config.get("action") in (GuardrailAction.BLOCK, GuardrailAction.REDACT, GuardrailAction.ESCALATE) for d in guardrail_defs),
                 detection_only=False,
             )
         )
@@ -1879,6 +1915,7 @@ async def _run_guardrail_gate(
     # rejects the authoring-time case; this is the defensive backstop.
     cap_violation = guardrail_cap_violation(guardrail_defs)
     if cap_violation:
+        # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
         _log.warning("guardrails.cap_violation", extra={"org_id": str(org_id), "detail": cap_violation})
         enforcement = _GuardrailEnforcement(
             guardrail_defs=guardrail_defs,
@@ -2591,13 +2628,26 @@ async def create_run(
         thread_id=opts.thread_id,
         owner_team_id=opts.owner_team_id,
     )
+    await reserve_run_budget(
+        session,
+        org_id=org_id,
+        team_id=identity.owner_team_id,
+        run_id=run_id,
+    )
     # FAR-1141 / ADR-042: the run executes its FROZEN snapshot, so the origin
     # classification reads THAT snapshot's graph.
-    execution_origin, capture_payload, graph_json, environment_profile_id, model_backend_pins_json = await _read_snapshot_capture_source(
+    execution_origin, capture_payload, graph_json, environment_profile_id, model_backend_pins_json, pipeline_config = await _read_snapshot_capture_source(
         session,
         snapshot_id=snapshot_id,
         pipeline_id=pipeline_id,
         trigger_type=trigger_type,
+    )
+    queue_priority = await _resolve_run_queue_priority(
+        session,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        parent_run_id=opts.parent_run_id,
+        run_id=run_id,
     )
 
     run = _build_created_run(
@@ -2607,6 +2657,7 @@ async def create_run(
         snapshot_id=snapshot_id,
         trigger_type=trigger_type,
         execution_origin=execution_origin,
+        queue_priority=queue_priority,
         stored_payload=stored_payload,
         identity=identity,
         options=opts,
@@ -2638,7 +2689,13 @@ async def create_run(
             model_backend_pins_json=model_backend_pins_json,
             environment_profile_id=environment_profile_id,
             variant_config_snapshot=opts.variant_config_snapshot,
+            snapshot_reference=RunSnapshotReference(
+                snapshot_id=snapshot_id,
+                snapshot_version=await _snapshot_version(session, snapshot_id),
+            ),
+            onboarding_source=session.info.get("_onboarding_source") if trigger_type == _MANUAL_TRIGGER_TYPE else None,
             connector_binding_resolver=opts.connector_binding_resolver,
+            endpoint_profile=endpoint_profile_from_pipeline_config(pipeline_config),
         )
     except BindingRefusedError as exc:
         from farna.composition_root.binding_validation import defer_capability_binding_refusal_audit
@@ -2660,6 +2717,8 @@ async def create_run(
         interception=interception,
         canonical_refs=identity.work_item_refs,
     )
+    if run.status in TERMINAL_STATUSES:
+        await _release_reservation_for_terminal_run(session, run)
     return run
 
 
@@ -2715,12 +2774,19 @@ async def _enforce_run_creation_gates(
     Org-wide pause kill-switch — the SINGLE authority gate for
     trigger-initiated runs (webhook, replay, cron, polling, agent_signal).
     Manual runs (POST /runs, MCP trigger_pipeline), test_trigger
-    (trigger_type="manual"), feedback correction, and variant runs pass
+    (manual trigger), feedback correction, and variant runs pass
     (trigger_id None or an exempt type).
 
     The ORDER is load-bearing (cheapest and most authoritative first) and the
     kill-switch read sits before the pause gate, exactly as it did inline.
+
+    Policy-floor component gate (FLOOR-04) — the policy decision point, the
+    policy enforcement point and the egress mediator are required floor
+    components. Absence of any one fails closed at mint with a named failure
+    code and one sentence before any run row or job exists; there is no silent
+    fallback to unguarded or unmediated execution.
     """
+    require_floor_components()
     await _ensure_org_not_deleted(session, org_id)
 
     from farna.db.capacity import enforce_capacity_gate
@@ -2728,6 +2794,7 @@ async def _enforce_run_creation_gates(
     await enforce_capacity_gate()
 
     await _enforce_pipeline_state_gate(session, pipeline_id, org_id)
+    await _enforce_snapshot_ownership_gate(session, snapshot_id=snapshot_id, pipeline_id=pipeline_id)
     admission_deferred = await _deployment_drain_defers(session, snapshot_id, trigger_type=trigger_type)
     guardrails_kill_switch = await _read_guardrails_kill_switch(session, org_id)
     await _enforce_pause_gate(
@@ -2871,8 +2938,22 @@ async def _resolve_run_creation_identity(
     ``work_item_refs_required`` refuses a delivery that supplied none. The
     flag is only queried when the canonical set is empty, so the hot path
     (refs present) pays no extra round-trip.
+
+    Caller admission cap (FAR-794 item 7): caller-provenanced refs over the
+    unified ``work_item_refs_cap`` raise ``WorkItemRefsCapExceededError``
+    before admission.
     """
     resolved_thread_id = thread_id if thread_id is not None else f"{org_id}:{run_id}"
+    assigned_source = assigned_source_for_trigger(trigger_type)
+    wire_refs = _harvest_wire_refs(stored_payload)
+    supplied_refs = work_item_refs if work_item_refs is not None else wire_refs
+    canonical_refs = _canonicalise_ref_entries(supplied_refs, force_source=assigned_source)
+    if canonical_refs is not None:
+        caller_supplied = sum(1 for entry in canonical_refs if entry.get("source") == "caller")
+        if caller_supplied:
+            cap = work_item_refs_cap()
+            if caller_supplied > cap:
+                raise WorkItemRefsCapExceededError(limit=cap, submitted=caller_supplied)
     run_number = await _allocate_run_number(session, org_id)
     idempotency_key = run_idempotency_key(run_idempotency_ref(pipeline_id, run_number))
     resolved_work_item_id = await _resolve_work_item_id(
@@ -2882,11 +2963,6 @@ async def _resolve_run_creation_identity(
         parent_run_id=parent_run_id,
         explicit=work_item_id,
     )
-
-    assigned_source = assigned_source_for_trigger(trigger_type)
-    wire_refs = _harvest_wire_refs(stored_payload)
-    supplied_refs = work_item_refs if work_item_refs is not None else wire_refs
-    canonical_refs = _canonicalise_ref_entries(supplied_refs, force_source=assigned_source)
 
     # Re-stamp the canonical refs into the stored payload so they fold into
     # ``input_hash`` and survive coalesce identity. The wire carrier is
@@ -2916,7 +2992,7 @@ async def _read_snapshot_capture_source(
     snapshot_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     trigger_type: str,
-) -> tuple[str | None, dict[str, Any], Any, Any, Any]:
+) -> tuple[str | None, dict[str, Any], Any, Any, Any, Any]:
     """Read the frozen snapshot's execution origin and allowlisted capture configuration.
 
     The run executes its FROZEN snapshot (``snapshot_id``), never the live
@@ -2924,7 +3000,8 @@ async def _read_snapshot_capture_source(
     source every other run-scoped graph read uses (see
     ``_run_declares_single_pr_per_run``). The same indexed PK SELECT supplies
     the configuration-snapshot capture fields, so create_run performs one read
-    for both.
+    for both; it also carries the snapshot's ``config_json`` so run-binding
+    mint pins the same endpoint-profile selection that was frozen with the run.
 
     An absent snapshot row or an unreadable graph degrades to NULL ("origin
     not recorded") — an unproven origin must never be claimed as
@@ -2941,6 +3018,7 @@ async def _read_snapshot_capture_source(
                 PipelineSnapshot.default_autonomy_level,
                 PipelineSnapshot.max_autonomy_level,
                 PipelineSnapshot.model_backend_pins_json,
+                PipelineSnapshot.config_json,
             ).where(PipelineSnapshot.id == snapshot_id)
         )
     ).one_or_none()
@@ -2951,6 +3029,7 @@ async def _read_snapshot_capture_source(
         default_autonomy_level = None
         max_autonomy_level = None
         model_backend_pins_json = None
+        pipeline_config = None
     else:
         graph_json = row.graph_json
         execution_origin = EXECUTION_ORIGIN_DISPATCHED if graph_contains_dispatch(graph_json) else None
@@ -2958,6 +3037,7 @@ async def _read_snapshot_capture_source(
         default_autonomy_level = row.default_autonomy_level
         max_autonomy_level = row.max_autonomy_level
         model_backend_pins_json = row.model_backend_pins_json
+        pipeline_config = row.config_json
     payload = configuration_snapshot_payload(
         snapshot_id=snapshot_id,
         pipeline_id=pipeline_id,
@@ -2968,7 +3048,31 @@ async def _read_snapshot_capture_source(
         max_autonomy_level=max_autonomy_level,
         graph_json=graph_json,
     )
-    return execution_origin, payload, graph_json, environment_profile_id, model_backend_pins_json
+    return execution_origin, payload, graph_json, environment_profile_id, model_backend_pins_json, pipeline_config
+
+
+async def _resolve_run_queue_priority(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    parent_run_id: uuid.UUID | None,
+    run_id: uuid.UUID,
+) -> int:
+    if parent_run_id is not None:
+        parent_row = (await session.execute(select(Run.id, Run.queue_priority).where(Run.id == parent_run_id, Run.organisation_id == org_id))).one_or_none()
+        if parent_row is None:
+            raise QueuePriorityError(f"queue_priority for run {run_id} could not inherit: parent run {parent_run_id} was not found in organisation {org_id}")
+        return validate_queue_priority(parent_row.queue_priority, field="queue_priority", run_id=parent_row.id)
+    pipeline_row = (await session.execute(select(Pipeline.id, Pipeline.queue_priority).where(Pipeline.id == pipeline_id, Pipeline.organisation_id == org_id))).one_or_none()
+    if pipeline_row is None:
+        _log.warning(
+            "create_run.queue_priority_pipeline_absent pipeline=%s run=%s",
+            pipeline_id,
+            run_id,
+        )
+        return QUEUE_PRIORITY_DEFAULT
+    return validate_queue_priority(pipeline_row.queue_priority, field="queue_priority", pipeline_id=pipeline_row.id)
 
 
 def _build_created_run(
@@ -2979,6 +3083,7 @@ def _build_created_run(
     snapshot_id: uuid.UUID,
     trigger_type: str,
     execution_origin: str | None,
+    queue_priority: int,
     stored_payload: dict[str, Any],
     identity: _CreateRunIdentity,
     options: _CreateRunOptionsView,
@@ -3002,6 +3107,7 @@ def _build_created_run(
         stored_trigger_type=stored_trigger_type,
         alert_provider=options.alert_provider,
         execution_origin=execution_origin,
+        queue_priority=validate_queue_priority(queue_priority, field="queue_priority", run_id=run_id),
         input_hash=_input_hash(stored_payload),
         input_payload=stored_payload,
         account_id=options.account_id,
@@ -3381,6 +3487,7 @@ def _runs_list_attribute_filters(
     status: str | None,
     trigger_type: str | None,
     search: str | None,
+    created_after: datetime | None = None,
     variant_group_id: uuid.UUID | None,
     batch_id: uuid.UUID | None,
 ) -> list[Any]:
@@ -3395,6 +3502,11 @@ def _runs_list_attribute_filters(
     if search is not None:
         escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         clauses.append(Pipeline.name.ilike(f"%{escaped}%", escape="\\"))
+    if created_after is not None:
+        # A naive datetime is interpreted as UTC so the comparison is a single
+        # deterministic instant regardless of the database session timezone.
+        cutoff = created_after if created_after.tzinfo is not None else created_after.replace(tzinfo=UTC)
+        clauses.append(Run.created_at >= cutoff)
     if variant_group_id is not None:
         clauses.append(Run.variant_group_id == variant_group_id)
     if batch_id is not None:
@@ -3410,6 +3522,7 @@ async def list_runs(
     status: str | None = None,
     trigger_type: str | None = None,
     search: str | None = None,
+    created_after: datetime | None = None,
     page: int = 1,
     page_size: int = 20,
     cursor: str | None = None,
@@ -3444,6 +3557,7 @@ async def list_runs(
         status=status,
         trigger_type=trigger_type,
         search=search,
+        created_after=created_after,
         variant_group_id=variant_group_id,
         batch_id=batch_id,
     )
@@ -3680,6 +3794,36 @@ async def _write_unclassified_classification(session: AsyncSession, run: Run) ->
         _log.exception("classification.marker_fallback_failed run=%s", run.id)
 
 
+def _reservation_actual_usd(value: object) -> Decimal | None:
+    return coerce_decimal_or_none(value, non_negative=True)
+
+
+async def _settle_reservation_best_effort(
+    session: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+    actual_usd: Decimal | None,
+) -> None:
+    try:
+        async with session.begin_nested():
+            await settle_run_budget(session, run_id=run_id, actual_usd=actual_usd)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("run_budget.release_failed run=%s", run_id, exc_info=True)
+
+
+async def _release_reservation_for_terminal_run(session: AsyncSession, run: Run) -> None:
+    run_id = getattr(run, "id", None)
+    if not isinstance(run_id, uuid.UUID):
+        return
+    await _settle_reservation_best_effort(
+        session,
+        run_id=run_id,
+        actual_usd=_reservation_actual_usd(getattr(run, "total_cost_usd", None)),
+    )
+
+
 async def _classify_terminal_run(session: AsyncSession, run: Run) -> None:
     """Terminal-write hooks: run-outcome classification (FAR-189) + the
     one-PR-per-run delivery-contract enforcement (FAR-1274).
@@ -3699,6 +3843,7 @@ async def _classify_terminal_run(session: AsyncSession, run: Run) -> None:
     gets the guarantee, and a caller that stubs out classification (tests)
     stubs the whole terminal-hook pair.
     """
+    await _release_reservation_for_terminal_run(session, run)
     try:
         from farna.core.pipeline_engine.classify import classify_and_persist_run
 
@@ -5240,6 +5385,7 @@ async def _read_org_int_limit(
     if not _is_valid_int_limit_value(raw):
         _log.warning(
             f"{log_prefix}.invalid_type",
+            # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
             extra={"org_id": str(org_id), "value": repr(raw)},
         )
         return None
@@ -5306,6 +5452,7 @@ def _resolve_sandbox_concurrency_limit(settings: Any, org_id: uuid.UUID) -> Sand
     if not _is_valid_int_limit_value(raw):
         _log.warning(
             "sandbox_concurrency.invalid_type",
+            # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
             extra={"org_id": str(org_id), "value": repr(raw)},
         )
         return SandboxConcurrencyLimit(cap=None)
@@ -5412,6 +5559,7 @@ def _percentile(sorted_data: list[float], p: float) -> float:
 def _empty_run_stats() -> dict[str, Any]:
     """Zero-shaped stats response for an empty window (same shape as a full one)."""
     return {
+        # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
         "total_runs": 0,
         "success_rate": 0.0,
         "avg_duration_ms": 0,
@@ -5806,6 +5954,7 @@ async def batch_delete_old_terminal_runs(
         )
         if not ids:
             break
+        await delete_run_budget_reservations_for_runs(session, run_ids=ids)
         await session.execute(delete(Run).where(Run.id.in_(ids)))
         deleted_total += len(ids)
         if len(ids) < batch_size:
@@ -5862,6 +6011,7 @@ async def purge_runs(
         )
         if not ids:
             break
+        await delete_run_budget_reservations_for_runs(session, run_ids=ids)
         await session.execute(delete(Run).where(Run.id.in_(ids)))
         deleted_total += len(ids)
         if len(ids) < batch_size:
@@ -5891,6 +6041,95 @@ async def cancel_run(
     )
     row = result.fetchone()
     if row:
+        cancelled_id = uuid.UUID(str(row[0]))
         _log.warning("CRUD cancelled run %s with error_code=%s", run_id, error_code)
-        return uuid.UUID(str(row[0]))
+        await _settle_reservation_best_effort(session, run_id=cancelled_id, actual_usd=None)
+        return cancelled_id
     return None
+
+
+ONBOARDING_IDEMPOTENCY_KEY_FIELD = "_onboarding_idempotency_key"
+ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD = "_onboarding_idempotency_fingerprint"
+_MANUAL_TRIGGER_TYPE = "manual"
+
+
+async def acquire_onboarding_idempotency_lock(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    idempotency_key: str,
+) -> None:
+    """Serialise concurrent manual run creation for one caller idempotency key."""
+    if await _get_dialect_name(session) != "postgresql":
+        return
+    lock_name = f"onboarding_run:{org_id}:{account_id}:{idempotency_key}"
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:lock_name))"), {"lock_name": lock_name})
+
+
+async def find_run_by_onboarding_idempotency_key(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    idempotency_key: str,
+) -> Run | None:
+    """Return the manual run already stamped with *idempotency_key* for this caller."""
+    from typing import cast as _typing_cast
+
+    if await _get_dialect_name(session) == "postgresql":
+        stmt = (
+            select(Run)
+            .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id)
+            .options(selectinload(Run.pipeline), selectinload(Run.snapshot))
+            .where(
+                Run.organisation_id == org_id,
+                Run.account_id == account_id,
+                Run.trigger_type == _MANUAL_TRIGGER_TYPE,
+                func.jsonb_extract_path_text(PipelineSnapshot.config_json, ONBOARDING_IDEMPOTENCY_KEY_FIELD) == idempotency_key,
+            )
+            .order_by(Run.created_at.asc())
+            .limit(1)
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+    rows = (
+        await session.execute(
+            select(Run, PipelineSnapshot.config_json)
+            .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id)
+            .options(selectinload(Run.pipeline), selectinload(Run.snapshot))
+            .where(
+                Run.organisation_id == org_id,
+                Run.account_id == account_id,
+                Run.trigger_type == _MANUAL_TRIGGER_TYPE,
+            )
+            .order_by(Run.created_at.desc())
+            .limit(500)
+        )
+    ).all()
+    for candidate, config_json in reversed(rows):
+        config = config_json if isinstance(config_json, Mapping) else {}
+        if config.get(ONBOARDING_IDEMPOTENCY_KEY_FIELD) == idempotency_key:
+            return _typing_cast("Run", candidate)
+    return None
+
+
+async def stamp_onboarding_idempotency_key(
+    session: AsyncSession,
+    run: Run,
+    idempotency_key: str,
+    fingerprint: str,
+) -> None:
+    """Stamp the engine-managed idempotency key and request fingerprint onto the frozen snapshot config."""
+    snapshot = (await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == run.snapshot_id))).scalar_one_or_none()
+    if snapshot is None:
+        raise RuntimeError(f"cannot stamp idempotency key: run snapshot {run.snapshot_id} was not found")
+    config = dict(snapshot.config_json) if isinstance(snapshot.config_json, Mapping) else {}
+    config[ONBOARDING_IDEMPOTENCY_KEY_FIELD] = idempotency_key
+    config[ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD] = fingerprint
+    snapshot.config_json = config
+    await session.flush()
+
+
+async def _snapshot_version(session: AsyncSession, snapshot_id: uuid.UUID) -> int | None:
+    value = (await session.execute(select(PipelineSnapshot.snapshot_version).where(PipelineSnapshot.id == snapshot_id))).scalar_one_or_none()
+    return value if isinstance(value, int) else None

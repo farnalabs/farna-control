@@ -1,0 +1,62 @@
+# PR base-branch guard (FAR-3809)
+#
+# A PR must target `main` or the head branch of an open PR (a stacked PR). A
+# synthetic integration base branch - for example `dist/far-3529-base`, merged
+# together from prerequisite branches but never itself a PR - strands an
+# approved PR: the prerequisite PRs merge to main, the synthetic base is never
+# deleted, and the merge queue excludes the PR because its base is not main
+# (PR #4724). A stale branch whose PR already merged is the same class (#5038).
+#
+# `scripts/run_check_pr_base.py` enforces the rule, and scripts/pr_ready.py
+# runs the same check before an agent opens or updates a PR. This workflow
+# covers PRs created with any tool, including a raw `gh pr create --base`.
+#
+# The guard is checked out from `main`, not from the PR head or its base, so a
+# PR cannot edit the guard that inspects it. `pull_request`, never
+# `pull_request_target`: the token is read-only and the job only reads the
+# repository's open pull requests.
+name: "PR base branch guard"
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-base-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-base-guard:
+    name: PR base branch guard
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    steps:
+      - name: Check out the guard from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Check the PR base branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/run_check_pr_base.py ]; then
+            echo "::warning::pr-base-guard is not on main yet - skipping this PR. This is expected only while the guard itself is an open PR."
+            exit 0
+          fi
+          python3 scripts/run_check_pr_base.py \
+            --repo "$REPO" \
+            --base "$PR_BASE" \
+            --head "$PR_HEAD" \
+            --number "$PR_NUMBER"

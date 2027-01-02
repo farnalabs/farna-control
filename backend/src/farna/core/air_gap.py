@@ -109,7 +109,8 @@ AIR_GAP_CAPABLE_CONNECTOR_TYPES: frozenset[str] = frozenset(
         "rest",
         # Forges with a first-class self-hosted target: Gitea is self-hosted
         # only (default codeberg.org is a public instance of the same API);
-        # GitLab takes a self-managed ``base_url``; GitLab CI targets that same
+        # Forgejo is the Gitea-API-compatible fork with the same self-hosted
+        # target (default codeberg.org); GitLab takes a self-managed ``base_url``; GitLab CI targets that same
         # self-managed GitLab. GitHub and GitHub Actions are EXCLUDED even
         # though they accept ``config_json.base_url`` for GitHub Enterprise
         # Server (FAR-1762): FAR-1784 states explicitly that ``base_url``
@@ -117,6 +118,7 @@ AIR_GAP_CAPABLE_CONNECTOR_TYPES: frozenset[str] = frozenset(
         # example — it supports ``base_url`` while remaining cloud-coupled for
         # licensing and Actions, so it cannot run fully in-perimeter.
         "gitea",
+        "forgejo",
         "gitlab",
         "gitlab_ci",
         # Self-hosted CI servers: each takes an instance ``base_url`` (defaults
@@ -226,7 +228,7 @@ AIR_GAP_CAPABLE_PROVIDER_TYPES: frozenset[str] = frozenset(
 #: ``models`` maps model-provider ids; every other category maps connector-type
 #: ids. A category is either non-empty or named in ``AIR_GAP_KNOWN_GAPS``.
 AIR_GAP_CATEGORIES: dict[str, frozenset[str]] = {
-    "forge": frozenset({"gitea", "gitlab"}),
+    "forge": frozenset({"gitea", "forgejo", "gitlab"}),
     "ci": frozenset({"woodpecker", "jenkins", "teamcity", "gitlab_ci"}),
     "issues": frozenset({"jira", "youtrack", "plane"}),
     "quality": frozenset({"sonarqube"}),

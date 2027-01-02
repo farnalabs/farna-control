@@ -75,7 +75,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 async def _seed_run(session: AsyncSession) -> uuid.UUID:
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     run_id = uuid.uuid4()
     session.add(
         Run(

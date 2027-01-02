@@ -22,7 +22,12 @@ live_parity:
     description: "Live parity check for the real second runtime binding against its live target."
   - port: model_endpoint
     seam: gateway
-    description: "Live parity check for the real second gateway endpoint binding against its live target."
+    binding: direct-provider-endpoint
+    description: "Live parity check for the real direct-provider endpoint profile binding against its live target."
+  - port: model_endpoint
+    seam: gateway
+    binding: external-gateway-endpoint
+    description: "Live parity check for the real external gateway endpoint profile binding against its live target."
 negative_controls:
   - id: negative-control-mutation
     kind: mutation_negative_controls

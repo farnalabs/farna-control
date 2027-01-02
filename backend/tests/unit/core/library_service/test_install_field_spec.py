@@ -17,11 +17,13 @@ from farna.core.library.branch_fixer import (
     FAILURE_CLASSIFICATION_SCHEMA,
 )
 from farna.core.library.risk_tiered_review import RISK_VERDICT_SCHEMA
+from farna.core.library_service import onboarding_find_fix
 from farna.core.library_service._seed_data import _BUILTIN_PRIMITIVES
 from farna.core.library_service.install import (
     _definition_from_field_spec,
     _schema_definition_from_content,
 )
+from farna.core.onboarding_jobs.deliver_ticket import DELIVER_RESULT_SCHEMA
 
 SCHEMA_SEEDS = [p for p in _BUILTIN_PRIMITIVES if p.primitive_type == "schema"]
 SCHEMA_SEEDS_BY_SLUG = {p.slug: p for p in SCHEMA_SEEDS}
@@ -79,6 +81,8 @@ EXPECTED_DEFINITIONS: dict[str, dict[str, Any]] = {
     # FAR-2934: the branch-fixer schemas ship ``definition_json`` verbatim too.
     "branch-fixer-failure-classification": FAILURE_CLASSIFICATION_SCHEMA,
     "branch-fixer-escalation-record": ESCALATION_RECORD_SCHEMA,
+    onboarding_find_fix.SCHEMA_SLUG: onboarding_find_fix.FIND_FIX_RESULT_SCHEMA,
+    "onboarding-deliver-ticket-result": DELIVER_RESULT_SCHEMA,
 }
 
 

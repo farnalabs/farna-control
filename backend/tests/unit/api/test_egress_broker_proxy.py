@@ -7,11 +7,15 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
 from farna.api.routes import egress_broker as egress_route
+from farna.capture.contract import validate_capture_payload
+from farna.core import model_call_capture
 from farna.core.egress_broker import (
     DENIAL_EXPIRED,
     DENIAL_INVALID_TOKEN,
@@ -42,6 +46,19 @@ def _isolated_broker() -> Any:
     reset_default_egress_broker()
     yield
     reset_default_egress_broker()
+
+
+@pytest.fixture(autouse=True)
+def model_call_captures(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str | None, str, dict[str, Any]]]:
+    """Isolate the recorder's persistence and capture the payloads it writes."""
+    captured: list[tuple[str | None, str, dict[str, Any]]] = []
+
+    async def _fake_persist(org_id: str | None, run_id: str, payload: Any) -> None:
+        captured.append((org_id, run_id, dict(payload)))
+
+    monkeypatch.setattr(model_call_capture, "_persist", _fake_persist)
+    monkeypatch.setattr(model_call_capture, "_pending", set())
+    return captured
 
 
 class _FakeResponse:
@@ -124,6 +141,127 @@ def test_minted_token_is_redeemed_and_host_credential_injected(monkeypatch: pyte
     assert pinned.await_args.kwargs["timeout"] == egress_route._UPSTREAM_TIMEOUT_SECONDS
 
 
+@pytest.mark.parametrize(
+    ("endpoint_profile", "expected_url", "expected_networks", "expected_timeout"),
+    [
+        (
+            {"profile": "gateway", "base_url": "https://gateway.example.test/"},
+            "https://gateway.example.test/v1/chat/completions",
+            None,
+            egress_route._UPSTREAM_TIMEOUT_SECONDS,
+        ),
+        (
+            {"profile": "direct_provider", "provider": "groq", "base_url": "https://direct.example.test/v1/", "timeout_seconds": 30},
+            "https://direct.example.test/v1/chat/completions",
+            None,
+            30.0,
+        ),
+        (
+            {"profile": "gateway", "base_url": "http://127.0.0.1:8080"},
+            "http://127.0.0.1:8080/v1/chat/completions",
+            ("127.0.0.1/32", "::1/128"),
+            egress_route._UPSTREAM_TIMEOUT_SECONDS,
+        ),
+    ],
+)
+def test_sealed_endpoint_profile_routes_upstream_and_records_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint_profile: dict[str, Any],
+    expected_url: str,
+    expected_networks: tuple[str, ...] | None,
+    expected_timeout: float,
+) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        endpoint_profile=endpoint_profile,
+        now=_NOW,
+    )
+    fake_client = _FakeClient()
+    pinned = AsyncMock(return_value=fake_client)
+    monkeypatch.setattr(egress_route, "pinned_async_client", pinned)
+
+    response = TestClient(app).post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
+
+    assert response.status_code == 200
+    assert fake_client.requests[0]["url"] == expected_url
+    assert fake_client.requests[0]["headers"]["Authorization"] == f"Bearer {_PROVIDER_SECRET}"
+    assert pinned.await_args.kwargs["allow_networks"] == expected_networks
+    assert pinned.await_args.kwargs["timeout"] == expected_timeout
+
+
+@pytest.mark.transport_allow_live_http
+def test_loopback_gateway_profile_reaches_the_loopback_target_through_the_ssrf_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The validator accepts a loopback gateway URL, so the broker proxy must
+    pass the same permitted networks to the pinned client; without that the
+    SSRF floor refuses the validated profile at connect time (502)."""
+    from farna.ci_cell_matrix.local_model_gateway import LocalModelEndpointTarget
+
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    with LocalModelEndpointTarget() as target:
+        issued = broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            org_id=_ORG_ID,
+            host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+            endpoint_profile={"profile": "gateway", "base_url": target.base_url},
+            now=_NOW,
+        )
+        response = TestClient(app).post(
+            _BROKER_URL,
+            headers={"Authorization": f"Bearer {issued.token}"},
+            content=b'{"model":"demo","messages":[{"role":"user","content":"hello"}]}',
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["choices"][0]["message"]["content"]
+
+
+async def test_route_records_the_sealed_endpoint_profile_name(
+    monkeypatch: pytest.MonkeyPatch,
+    model_call_captures: list[tuple[str | None, str, dict[str, Any]]],
+) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        node_id="node-4",
+        endpoint_profile={"profile": "gateway", "base_url": "https://gateway.example.test"},
+        now=_NOW,
+    )
+    fake_client = _FakeClient()
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+
+    async with _asgi_client() as client:
+        response = await client.post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
+
+    assert response.status_code == 200
+    assert fake_client.requests[0]["url"] == "https://gateway.example.test/v1/chat/completions"
+    await model_call_capture.drain_model_call_captures()
+    assert len(model_call_captures) == 1
+    payload = model_call_captures[0][2]
+    assert payload["endpoint_profile"] == "gateway"
+    assert validate_capture_payload("model_call_metadata", payload) == payload
+
+
+def test_upstream_url_for_rejects_an_invalid_sealed_endpoint_profile() -> None:
+    with pytest.raises(HTTPException, match=r"endpoint_profile\.invalid_endpoint") as exc_info:
+        egress_route._upstream_url_for(
+            "OPENCODE_API_KEY",
+            "v1/chat/completions",
+            endpoint_profile={"profile": "gateway", "base_url": "http://example.com"},
+        )
+    assert exc_info.value.status_code == 503
+
+
 def test_query_string_is_forwarded_to_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
     broker = _clone_broker()
     _use_broker(monkeypatch, broker)
@@ -192,7 +330,7 @@ def test_replayed_wrong_audience_and_expired_tokens_are_denied_and_recorded(
         audience=token_audience,
         org_id=_ORG_ID,
         ttl_seconds=ttl,
-        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        host_credentials=({"OPENCODE_API_KEY": _PROVIDER_SECRET} if token_audience == EGRESS_AUDIENCE_MODEL else None),
         now=_NOW,
     )
     clock[0] = _NOW + timedelta(seconds=now_offset)
@@ -480,3 +618,180 @@ def test_second_broker_process_can_redeem_a_token_minted_elsewhere(monkeypatch: 
 
     assert response.status_code == 200
     assert fake_client.requests[0]["headers"]["Authorization"] == f"Bearer {_PROVIDER_SECRET}"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3369 / EGRESS-02: the broker route records observed model-call metadata
+# ---------------------------------------------------------------------------
+
+
+def _issue_model_token(monkeypatch: pytest.MonkeyPatch) -> tuple[EgressTokenBroker, str]:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        node_id="node-4",
+        now=_NOW,
+    )
+    return broker, issued.token
+
+
+def _asgi_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+class _ChunkedResponse:
+    def __init__(
+        self,
+        chunks: list[bytes],
+        *,
+        status_code: int = 200,
+        content_type: str = "application/json",
+        error_after_chunks: Exception | None = None,
+    ) -> None:
+        self.status_code = status_code
+        self.headers = {"content-type": content_type}
+        self._chunks = chunks
+        self._error = error_after_chunks
+        self.closed = False
+
+    async def aiter_raw(self) -> Any:
+        for chunk in self._chunks:
+            yield chunk
+        if self._error is not None:
+            raise self._error
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_route_records_observed_model_call_metadata_for_json_response(
+    monkeypatch: pytest.MonkeyPatch,
+    model_call_captures: list[tuple[str | None, str, dict[str, Any]]],
+) -> None:
+    _broker, token = _issue_model_token(monkeypatch)
+    body = b'{"id":"chatcmpl-1","model":"served-model-x","usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}'
+    fake_client = _FakeClient(response=_FakeResponse(status_code=200, body=body, content_type="application/json"))
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+
+    async with _asgi_client() as client:
+        response = await client.post(
+            _BROKER_URL,
+            headers={"Authorization": f"Bearer {token}"},
+            content=b'{"model":"opencode-go/demo","messages":[{"role":"user","content":"PROMPT-MARKER"}]}',
+        )
+
+    assert response.status_code == 200
+    assert response.json()["model"] == "served-model-x"
+    await model_call_capture.drain_model_call_captures()
+    assert len(model_call_captures) == 1
+    org_id, run_id, payload = model_call_captures[0]
+    assert org_id == _ORG_ID
+    assert run_id == _RUN_ID
+    assert validate_capture_payload("model_call_metadata", payload) == payload
+    assert payload["provenance"] == "observed"
+    assert payload["model_identity_provenance"] == "observed"
+    assert payload["served_model_id"] == "served-model-x"
+    assert payload["input_tokens"] == 9
+    assert payload["output_tokens"] == 4
+    assert payload["total_tokens"] == 13
+    assert payload["status"] == "succeeded"
+    assert payload["node_id"] == "node-4"
+    assert "endpoint_profile" not in payload
+    assert payload["run_id"] == _RUN_ID
+    assert _PROVIDER_SECRET not in str(payload)
+    assert token not in str(payload)
+    assert "PROMPT-MARKER" not in str(payload)
+
+
+async def test_route_records_sse_served_model_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    model_call_captures: list[tuple[str | None, str, dict[str, Any]]],
+) -> None:
+    _broker, token = _issue_model_token(monkeypatch)
+    sse = b'data: {"model":"streamed-model-x","choices":[]}\n\ndata: {"model":"streamed-model-x","usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}\n\ndata: [DONE]\n\n'
+    fake_response = _FakeResponse(status_code=200, body=sse, content_type="text/event-stream")
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=_FakeClient(response=fake_response)))
+
+    async with _asgi_client() as client:
+        response = await client.post(_BROKER_URL, headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+    assert b'"streamed-model-x"' in response.content
+    await model_call_capture.drain_model_call_captures()
+    assert len(model_call_captures) == 1
+    payload = model_call_captures[0][2]
+    assert payload["served_model_id"] == "streamed-model-x"
+    assert payload["model_identity_provenance"] == "observed"
+    assert payload["input_tokens"] == 2
+    assert payload["output_tokens"] == 3
+    assert payload["total_tokens"] == 5
+    assert payload["status"] == "succeeded"
+
+
+async def test_route_records_failed_call_metadata_when_upstream_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    model_call_captures: list[tuple[str | None, str, dict[str, Any]]],
+) -> None:
+    _broker, token = _issue_model_token(monkeypatch)
+    monkeypatch.setattr(egress_route, "_send_upstream_request", AsyncMock(side_effect=RuntimeError("upstream unreachable")))
+
+    async with _asgi_client() as client:
+        response = await client.post(_BROKER_URL, headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 502
+    await model_call_capture.drain_model_call_captures()
+    assert len(model_call_captures) == 1
+    payload = model_call_captures[0][2]
+    assert payload["status"] == "failed"
+    assert payload["provenance"] == "observed"
+    assert "served_model_id" not in payload
+    assert payload["run_id"] == _RUN_ID
+
+
+async def test_route_records_failed_status_for_upstream_error_response(
+    monkeypatch: pytest.MonkeyPatch,
+    model_call_captures: list[tuple[str | None, str, dict[str, Any]]],
+) -> None:
+    _broker, token = _issue_model_token(monkeypatch)
+    fake_response = _FakeResponse(status_code=500, body=b'{"error":{"message":"boom"}}', content_type="application/json")
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=_FakeClient(response=fake_response)))
+
+    async with _asgi_client() as client:
+        response = await client.post(_BROKER_URL, headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 500
+    await model_call_capture.drain_model_call_captures()
+    assert len(model_call_captures) == 1
+    assert model_call_captures[0][2]["status"] == "failed"
+
+
+async def test_route_records_interrupted_call_when_upstream_stream_breaks(
+    monkeypatch: pytest.MonkeyPatch,
+    model_call_captures: list[tuple[str | None, str, dict[str, Any]]],
+) -> None:
+    _broker, token = _issue_model_token(monkeypatch)
+    fake_response = _ChunkedResponse(
+        [b'data: {"model":"partial-model","choices":[]}\n\n'],
+        content_type="text/event-stream",
+        error_after_chunks=RuntimeError("stream broke"),
+    )
+    fake_client = _FakeClient()
+    fake_client._response = fake_response  # type: ignore[assignment]
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+
+    async with _asgi_client() as client:
+        with pytest.raises(RuntimeError, match="stream broke"):
+            await client.post(_BROKER_URL, headers={"Authorization": f"Bearer {token}"})
+
+    await model_call_capture.drain_model_call_captures()
+    assert len(model_call_captures) == 1
+    payload = model_call_captures[0][2]
+    assert payload["status"] == "interrupted"
+    assert payload["provenance"] == "observed"
+    assert payload["served_model_id"] == "partial-model"
+    assert fake_response.closed is True
+    assert fake_client.closed is True

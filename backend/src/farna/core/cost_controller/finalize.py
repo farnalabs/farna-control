@@ -114,6 +114,7 @@ from farna.core.spend_ceiling import (
     cents_from_usd,
     evaluate_spend_ceilings,
 )
+from farna.core.trace_refs import record_run_trace_refs
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import background_session
 from farna.db.crud.daily_run_count import org_level_predicate
@@ -126,6 +127,7 @@ from farna.db.lifecycle_refs import (
     canonical_work_item_id,
     canonicalise_kind,
     canonicalise_ref,
+    normalise_ref_entry,
     notify_refs_event,
 )
 from farna.db.models.agent import Agent
@@ -2454,9 +2456,10 @@ def _merge_effective_refs(
     """
     union: list[dict[str, Any]] = []
     index_by_id: dict[str, int] = {}
-    for entry in (stamped or []) + confirmed:
-        if not (isinstance(entry, dict) and entry.get("kind") and entry.get("ref")):
+    for raw_entry in (stamped or []) + confirmed:
+        if not (isinstance(raw_entry, dict) and raw_entry.get("kind") and raw_entry.get("ref")):
             continue
+        entry = normalise_ref_entry(raw_entry)
         ckind = canonicalise_kind(entry["kind"])
         cref = str(entry["ref"])
         cid = str(canonical_work_item_id(org_id, ckind, cref))
@@ -2654,8 +2657,8 @@ async def _resolve_effective_refs(
     rank-ascending drop order). The engine then stamps ``source_node_id`` on
     the confirmed agent refs whose emitting node is identifiable. The
     effective list the run persists carries only ``caller``/``derived``/
-    ``agent`` sources — the legacy ``reported`` value was dropped in
-    FAR-795: a payload entry claiming it is rejected by the validator.
+    ``agent`` sources — the legacy ``reported`` value is normalised to
+    ``agent`` at this merge boundary.
     """
     raw = parse_self_report_refs(merged_outputs)
     reported, counters = validate_and_normalise_reported_refs(raw)
@@ -2974,8 +2977,9 @@ async def finalize_cost(
 
     Runs INSIDE the caller's existing ``session.begin()`` (the ACTIVE
     TRANSACTION CONTRACT): ``finalize_cost`` never opens its own nested
-    ``begin()`` on an ``autobegin=False`` session; the ONLY nesting is the
-    ledger block's ``begin_nested()`` savepoints. The CALLER must have applied
+    ``begin()`` on an ``autobegin=False`` session; the only nesting is the
+    ledger block's ``begin_nested()`` savepoints and the fail-open trace-ref
+    savepoints. The CALLER must have applied
     the background grant (``set_rls_org`` then ``set_rls_execution_context``)
     before calling: the reads and writes here all target the runs family, so
     org scope alone is team-blind once ADR 070 Phase 1B lands. The executor
@@ -3033,6 +3037,14 @@ async def finalize_cost(
         segment_completed_node_outputs,
         node_type_map,
         run_id=str(run.id),
+    )
+
+    await record_run_trace_refs(
+        session,
+        organisation_id=run.organisation_id,
+        run_id=run.id,
+        telemetry=merged_telemetry,
+        markers=stored_blobs.markers,
     )
 
     if _is_empty_finalize_segment(merged_usage, merged_outputs, merged_telemetry):
@@ -3570,6 +3582,13 @@ async def salvage_cancelled_run_cost(
     if _attributed_cost_present(run):
         return
     stored_blobs = await read_run_blobs(session, run_id=run_id, organisation_id=run.organisation_id)
+    await record_run_trace_refs(
+        session,
+        organisation_id=run.organisation_id,
+        run_id=run.id,
+        telemetry=stored_blobs.telemetry,
+        markers=stored_blobs.markers,
+    )
     salvage = _salvage_from_markers(stored_blobs.markers)
     if not salvage.has_evidence:
         return
@@ -4120,6 +4139,13 @@ async def _finalize_failed_run(
         # surviving spend record. Recover the agent's own per-step cost from it
         # and report it alongside the FAR-1993 derived sandbox cost, so a
         # productive-but-killed run stops reporting a bare zero.
+        await record_run_trace_refs(
+            session,
+            organisation_id=run.organisation_id,
+            run_id=run.id,
+            telemetry=stored_blobs.telemetry,
+            markers=stored_blobs.markers,
+        )
         salvage = _salvage_from_markers(stored_blobs.markers)
         # Round-2 B: the derived sandbox line is billable, so it rides only on
         # a retained SANDBOX attempt marker — not on the duration alone. A

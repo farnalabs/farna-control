@@ -63,7 +63,8 @@ RUNNER_WORKSPACE_FOLDERS_KEY = "runner_workspace_folders"
 #: response, dispatch-time resolution and mount fan-out; enforced atomically
 #: under the organisation row lock on add.
 MAX_RUNNER_WORKSPACE_FOLDERS = 20
-_DEFAULT_FOLDER_NAME = "Default workspace"
+_DEFAULT_FOLDER_NAME = "Default run directory"
+_LEGACY_DEFAULT_FOLDER_NAME = "Default workspace"
 
 
 class WorkspaceFolderAlreadyAllowedError(ValueError):
@@ -80,7 +81,7 @@ class WorkspaceFolderLimitError(ValueError):
 
     def __init__(self, limit: int = MAX_RUNNER_WORKSPACE_FOLDERS) -> None:
         self.limit = limit
-        super().__init__(f"workspace_folder_limit_reached: at most {limit} workspace folders may be allowlisted per organisation; remove one before adding another.")
+        super().__init__(f"workspace_folder_limit_reached: at most {limit} run directories may be allowlisted per organisation; remove one before adding another.")
 
 
 @dataclass(frozen=True)
@@ -127,12 +128,15 @@ def _entry_from_raw(folder_id: uuid.UUID, raw: Any) -> RunnerWorkspaceFolder | N
         return None
     name = raw.get("name")
     created_at = raw.get("created_at")
+    is_default = raw.get("is_default") is True
+    if is_default and name == _LEGACY_DEFAULT_FOLDER_NAME:
+        name = _DEFAULT_FOLDER_NAME
     return RunnerWorkspaceFolder(
         id=folder_id,
         name=name if isinstance(name, str) and name.strip() else path,
         path=path,
         read_only=raw.get("read_only") is True,
-        is_default=raw.get("is_default") is True,
+        is_default=is_default,
         created_at=created_at if isinstance(created_at, str) else None,
     )
 

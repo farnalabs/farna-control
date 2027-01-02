@@ -143,6 +143,8 @@ from farna.db.crud.scim import (
     scim_get_group_by_external_id,
     scim_get_user,
     scim_get_user_by_external_id,
+    scim_has_local_password,
+    scim_is_system_admin,
     scim_list_group_members,
     scim_list_groups,
     scim_list_users,
@@ -228,6 +230,8 @@ _SCIM_CLIENT_KIND = "scim"
 _SCIM_MACHINE_ACCOUNT_ID = uuid.UUID(int=0)
 #: FAR-3232: recorded on a refused event so the trail says WHY it was refused.
 _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
+_REASON_SYSTEM_ADMIN_PROTECTED: Final = "system_admin_protected"
+_REASON_LOCAL_ACCOUNT_PROTECTED: Final = "local_account_protected"
 #: Human-consumable SCIM help documentation advertised by ServiceProviderConfig.
 _SCIM_DOCUMENTATION_URI = "https://farna.dev/docs/scim-provisioning"
 
@@ -312,6 +316,53 @@ def _filter_expression(raw: str | None, parser: Callable[[str], ColumnElement[bo
         raise _scim_error(status.HTTP_400_BAD_REQUEST, str(exc), SCIM_TYPE_INVALID_FILTER) from None
 
 
+#: The advertised ``filter.maxResults`` and the server-enforced page bound.
+_SCIM_MAX_RESULTS: Final = 100
+
+
+def _reject_unsupported_sorting(sort_by: str | None, sort_order: str | None) -> None:
+    """Refuse sorting parameters the server advertises as unsupported (AC7).
+
+    ``ServiceProviderConfig`` declares ``sort.supported = false``; ignoring a
+    client's ``sortBy``/``sortOrder`` would still answer 200 and make the
+    discovery document untruthful, so the request gets a SCIM 400 instead.
+    """
+    if sort_by is not None or sort_order is not None:
+        raise _scim_error(
+            status.HTTP_400_BAD_REQUEST,
+            "Sorting is not supported (ServiceProviderConfig advertises sort.supported=false)",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+
+
+def _reject_conditional_request(request: Request) -> None:
+    """Refuse conditional headers the server advertises as unsupported (AC7).
+
+    ``ServiceProviderConfig`` declares ``etag.supported = false`` and resources
+    omit ``meta.version``, so no ``If-Match``/``If-None-Match`` value can ever
+    match. A request carrying one is refused with a SCIM 412 instead of being
+    silently applied.
+    """
+    if request.headers.get("if-match") is not None or request.headers.get("if-none-match") is not None:
+        raise _scim_error(
+            status.HTTP_412_PRECONDITION_FAILED,
+            "Conditional requests are not supported (ServiceProviderConfig advertises etag.supported=false)",
+        )
+
+
+def _normalize_pagination(start_index: int, count: int) -> tuple[int, int]:
+    """Apply RFC 7644 section 3.4.2.4 adjustment rules for bad pagination input.
+
+    ``startIndex`` below 1 is interpreted as 1; ``count`` above the advertised
+    maximum is adjusted to ``maxResults`` (100); a negative ``count`` is
+    interpreted as 0; ``count=0`` is accepted and returns no resources while
+    still reporting ``totalResults``.
+    """
+    normalized_start = max(start_index, 1)
+    normalized_count = min(max(count, 0), _SCIM_MAX_RESULTS)
+    return normalized_start, normalized_count
+
+
 def _user_create_collision_error(user_name: str) -> HTTPException:
     """The ONE 409 every SCIM user-create collision returns.
 
@@ -351,6 +402,25 @@ def _require_human_scim_user(account: Account | None, user_id: uuid.UUID, reques
                 bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
         raise _scim_error(status.HTTP_404_NOT_FOUND, _user_not_found(user_id))
     return account
+
+
+def _refuse_system_admin_mutation(request: Request, account: Account) -> None:
+    """Refuse (403, audited) a SCIM write to a system admin account.
+
+    The account stays readable; only its changes, deactivation and deletion are
+    refused.
+    """
+    if scim_is_system_admin(account):
+        bind_audit_resource(request, account.id)
+        bind_audit_reason(request, _REASON_SYSTEM_ADMIN_PROTECTED)
+        raise _scim_error(status.HTTP_403_FORBIDDEN, f"User {account.id} cannot be modified through SCIM")
+
+
+def _refuse_user_create(request: Request, account: Account, reason: str, user_name: str) -> HTTPException:
+    """Publish the audit reason and return the generic create-collision 409."""
+    bind_audit_resource(request, account.id)
+    bind_audit_reason(request, reason)
+    return _user_create_collision_error(user_name)
 
 
 def _invalid_group_member_error(value: str) -> HTTPException:
@@ -408,23 +478,26 @@ async def _assert_user_create_allowed(
 ) -> None:
     """Refuse a SCIM user create that collides with a protected existing account.
 
-    A break-glass collision must neither re-activate nor disclose the account:
-    it gets the same 409 an ordinary existing account gets, with no mutation.
-    A visible membership (live or deactivated ``active=false``, i.e. not
-    SCIM-deleted) in this org is also a 409. Both use the
-    identical message (:func:`_user_create_collision_error`), so the response
+    A break-glass or system admin collision must neither re-activate nor
+    disclose the account: it gets the same 409 an ordinary existing account
+    gets, with no mutation. So does a local-password account that is not a
+    member of this org, which SCIM never adopts. A visible membership (live or
+    deactivated ``active=false``, i.e. not SCIM-deleted) in this org is also a
+    409. All use the identical message (:func:`_user_create_collision_error`), so the response
     never reveals which kind of collision occurred. Read-only: no row is
     written here.
     """
     existing = await get_account_by_email(session, user_name)
     if existing is None:
         return
+    # Server-side audit only: the reason and target never reach the client.
     if _is_break_glass(existing):
-        # Server-side audit only: the reason and target never reach the client.
-        bind_audit_resource(request, existing.id)
-        bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-        raise _user_create_collision_error(user_name)
+        raise _refuse_user_create(request, existing, _REASON_BREAK_GLASS_PROTECTED, user_name)
+    if scim_is_system_admin(existing):
+        raise _refuse_user_create(request, existing, _REASON_SYSTEM_ADMIN_PROTECTED, user_name)
     membership = await get_membership_by_account_and_org(session, existing.id, org_id)
+    if membership is None and scim_has_local_password(existing):
+        raise _refuse_user_create(request, existing, _REASON_LOCAL_ACCOUNT_PROTECTED, user_name)
     if membership is not None and not scim_membership_is_deleted(membership):
         raise _user_create_collision_error(user_name)
 
@@ -1537,17 +1610,24 @@ async def search_resources(
 # ── Users ────────────────────────────────────────────────────────────
 
 
-@router.get("/Users", dependencies=[Depends(require_scim_feature)])
+@router.get(
+    "/Users",
+    dependencies=[Depends(require_scim_feature), Depends(_reject_conditional_request)],
+)
 async def list_users(
     filter: str | None = Query(None),
-    start_index: int = Query(1, ge=1, alias="startIndex"),
-    count: int = Query(20, ge=1, le=100),
+    sort_by: str | None = Query(None, alias="sortBy"),
+    sort_order: str | None = Query(None, alias="sortOrder"),
+    start_index: int = Query(1, alias="startIndex"),
+    count: int = Query(20),
     attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
     excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
+    _reject_unsupported_sorting(sort_by, sort_order)
+    start_index, count = _normalize_pagination(start_index, count)
     filter_expression = _filter_expression(filter, parse_user_filter)
     projection = _scim_projection(
         USER_SCHEMA,
@@ -1680,6 +1760,9 @@ async def _revive_tombstoned_external_id_user(
     updated from the re-push. A collision with a different protected or visible
     account still returns the generic 409.
     """
+    # The externalId owner may not be the account that holds ``user_name``.
+    if scim_is_system_admin(existing):
+        raise _refuse_user_create(request, existing, _REASON_SYSTEM_ADMIN_PROTECTED, user_name)
     await _assert_user_create_allowed(session, request, org_id, user_name)
     account = await scim_revive_user(
         session,
@@ -1807,6 +1890,7 @@ async def _create_or_resolve_user(
     status_code=status.HTTP_201_CREATED,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 "scim_user_created",
@@ -1876,7 +1960,10 @@ async def create_user(
     )
 
 
-@router.get(_LIT_USERS_USER_ID, dependencies=[Depends(require_scim_feature)])
+@router.get(
+    _LIT_USERS_USER_ID,
+    dependencies=[Depends(require_scim_feature), Depends(_reject_conditional_request)],
+)
 async def get_user(
     user_id: uuid.UUID,
     request: Request,
@@ -1961,6 +2048,7 @@ async def get_user(
     _LIT_USERS_USER_ID,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 _LIT_SCIM_USER_UPDATED,
@@ -1994,6 +2082,7 @@ async def replace_user(
             bind_audit_resource(request, user_id)
             account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
+            _refuse_system_admin_mutation(request, account)
 
             if not req.active:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
@@ -2096,6 +2185,7 @@ async def replace_user(
     _LIT_USERS_USER_ID,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 _LIT_SCIM_USER_UPDATED,
@@ -2128,6 +2218,7 @@ async def patch_user(
             bind_audit_resource(request, user_id)
             account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
+            _refuse_system_admin_mutation(request, account)
             external_id = _stored_external_id(account)
 
             outcome = apply_user_patch_operations(
@@ -2252,6 +2343,7 @@ async def patch_user(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 "scim_user_deleted",
@@ -2286,6 +2378,7 @@ async def delete_user(
             if _account_is_scim_deleted(account):
                 deleted = True
             else:
+                _refuse_system_admin_mutation(request, account)
                 await assert_not_last_admin(
                     session,
                     org_id=principal.organisation_id,
@@ -2360,17 +2453,24 @@ async def delete_user(
 # ── Groups ───────────────────────────────────────────────────────────
 
 
-@router.get("/Groups", dependencies=[Depends(require_scim_feature)])
+@router.get(
+    "/Groups",
+    dependencies=[Depends(require_scim_feature), Depends(_reject_conditional_request)],
+)
 async def list_groups(
     filter: str | None = Query(None),
-    start_index: int = Query(1, ge=1, alias="startIndex"),
-    count: int = Query(20, ge=1, le=100),
+    sort_by: str | None = Query(None, alias="sortBy"),
+    sort_order: str | None = Query(None, alias="sortOrder"),
+    start_index: int = Query(1, alias="startIndex"),
+    count: int = Query(20),
     attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
     excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
+    _reject_unsupported_sorting(sort_by, sort_order)
+    start_index, count = _normalize_pagination(start_index, count)
     filter_expression = _filter_expression(filter, parse_group_filter)
     projection = _scim_projection(
         GROUP_SCHEMA,
@@ -2540,6 +2640,7 @@ async def _create_or_resolve_group(
     status_code=status.HTTP_201_CREATED,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 "scim_group_created",
@@ -2605,7 +2706,10 @@ async def create_group(
     return _group_to_scim(outcome.team, members, base_url, external_id=req.externalId)
 
 
-@router.get(_LIT_GROUPS_GROUP_ID, dependencies=[Depends(require_scim_feature)])
+@router.get(
+    _LIT_GROUPS_GROUP_ID,
+    dependencies=[Depends(require_scim_feature), Depends(_reject_conditional_request)],
+)
 async def get_group(
     group_id: uuid.UUID,
     attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
@@ -2665,6 +2769,7 @@ async def get_group(
     _LIT_GROUPS_GROUP_ID,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 _LIT_SCIM_GROUP_UPDATED,
@@ -2720,6 +2825,9 @@ async def replace_group(
                     team_id=group.id,
                     user_id=member_id,
                 )
+            # Membership changes advance the group's updated_at directly, so
+            # refresh the identity map before rendering meta.lastModified.
+            await session.refresh(group)
             await append_machine_audit_event(
                 session,
                 request=request,
@@ -2773,6 +2881,7 @@ async def _build_group_member_refs(session: AsyncSession, group: Any, base_url: 
     _LIT_GROUPS_GROUP_ID,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 _LIT_SCIM_GROUP_UPDATED,
@@ -2844,6 +2953,10 @@ async def patch_group(
                 req.Operations,
                 resource_id=group_id,
             )
+            # A membership change advances the group's updated_at directly (the
+            # membership rows are a separate table), so refresh the identity map
+            # before rendering meta.lastModified.
+            await session.refresh(group)
             base_url = _get_base_url(settings)
             members = await _build_group_member_refs(session, group, base_url)
             await append_machine_audit_event(
@@ -2894,6 +3007,7 @@ async def patch_group(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 "scim_group_deleted",

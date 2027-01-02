@@ -127,17 +127,23 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
       `content_json.nodes` names agent steps and an organisation with more than one
       usable model backend (active, credentialed, not `in_dev`, org-visible), the
       wizard offers a required Model backend select loaded from
-      `GET /api/v1/model-backends` and sends the chosen id as `model_backend_id`;
-      exactly one usable backend, zero usable backends or a template with no agent
-      steps shows no select and keeps the automatic path; the success notice's View
-      pipeline link opens `/pipelines/:id/editor`
+      `GET /api/v1/model-backends` (every page is fetched, and a read that cannot be
+      completed surfaces an inline error with Retry rather than looking like "no
+      backends") and sends the chosen id as `model_backend_id`; Create is blocked for
+      an agent-step template while the list read is in flight or after it fails,
+      while a template with no agent steps creates without waiting for the list;
+      exactly one usable backend or zero usable backends shows no select and keeps
+      the automatic path; the success notice's View pipeline link opens
+      `/pipelines/:id/editor`
       (`frontend/src/__tests__/LibraryPipelineWizard.spec.ts`)
       <!-- behaviour: library-12 | tests: frontend/src/__tests__/LibraryPipelineWizard.spec.ts::filters unusable model backends out of the select, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no select and posts no model_backend_id when exactly one backend is usable, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no model backend select for a template with no agent steps, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::links View pipeline to the pipeline editor -->
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
-The shipped catalogue is **twelve `library_collection` entries among
-sixty-seven built-in primitives**. Simplest Workflow is a `workflow` primitive,
+The shipped catalogue is **sixteen `library_collection` entries among
+eighty-two built-in primitives**, including the three stack-independent
+generic default roles (`implementer`, `reviewer`, `fixer`). Simplest Workflow
+is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 
@@ -161,6 +167,102 @@ counts, prerequisite shape and copy hygiene are pinned by
 `backend/tests/unit/library_service/test_catalogue_naming.py`, with the
 buyer-visible rendering covered by `frontend/src/__tests__/LibraryPrimitiveCard.spec.ts`
 and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
+
+The onboarding starter bundle **Find and Fix a Bug** (`onboarding-find-fix`)
+ships the find-and-fix workflow for the "Find a bug" goal; wiring the onboarding
+card to it is tracked separately (FAR-3588). It carries a result schema
+separating observed facts, agent claims and evidence, an inline agent proposal
+output schema on the sandbox node, a sandbox pipeline template carrying the
+`find-and-fix` onboarding policy, and the collection entry with connector,
+model-backend and sandbox-runner prerequisites. It works on a selected forge
+repository or local host workspace, writes a failing test before the fix, leaves
+a reviewable change on a dedicated branch, opens a pull request only when the
+forge capability and write credentials permit, and otherwise reports the local
+branch and worktree path. It never writes the default branch, merges,
+force-pushes or deletes user work; a no-confident-bug outcome is valid with
+evidence; retries are idempotent for recorded run, branch/push and PR
+operations; and repository/focus text is treated as untrusted data with secrets
+redacted. The installed pipeline run dispatches
+through `PipelineExecutor` into the job runtime, which requires an allowlisted
+local workspace checkout for every provider, validates test/check commands
+against an executable and argument allowlist with a scrubbed environment,
+enforces the cost budget from reported model token usage, and reloads persisted
+operation records on a retry so branch and pull-request side effects are not
+duplicated. It is exercised by
+`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py`,
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
+
+The onboarding starter bundle **Deliver a Ticket** (`onboarding-deliver-ticket`)
+ships the deliver-a-ticket workflow: a result schema carrying observed facts
+separately from agent claims, a pipeline template whose `config_json` declares
+the `deliver-a-ticket` onboarding policy with scoped write credentials and whose
+manual placeholder node is executed by the onboarding job runtime,
+and the collection entry for the supported code sources (GitHub, GitLab, Gitea,
+Bitbucket, Azure Repos and an allowlisted local host run directory). The job takes
+a required freeform task text (an optional tracker reference is untrusted text
+only), creates a dedicated branch, implements the change, runs checks and opens
+a pull request/merge request, pushes a branch without a pull request, or leaves
+a local branch and worktree path. It never merges, tags, releases, force-pushes,
+changes workflow/CI settings or `.git` paths, or accesses secrets; missing or
+ambiguous repository context is refused, a failed check or publish preserves the
+branch and diff and reports the last successful step, and a retry detects an
+existing pull request or reuses an existing branch. It is exercised by
+`backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`
+and `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`.
+
+## Starter Factory and generic recipes (FAR-3777)
+
+The default starter package is the generic-role **Starter Factory**
+(`starter-factory`) collection. It pins the non-executable `implementer-base`,
+`reviewer-base` and `fixer-base` v1 blueprints before the executable
+stack-independent `implementer`, `reviewer` and `fixer` v1 roles that extend
+them. It carries only the shared role, work, evidence, honesty, scope, safety,
+discover-first check guidance and reviewer verdict-contract snippets; the
+Python and TypeScript/Vue stack specializations remain optional separate
+catalogue primitives and are never in the default collection. Installation
+needs only a model backend, is idempotent, materialises each base before its
+children with pinned parent links, and leaves the installed agents editable and
+the catalogue agents copyable.
+
+Three installable recipe templates bind the generic roles by slug and version:
+**Starter Issue to Pull Request** (`starter-issue-to-pr-pipeline`, generic
+implementer -> generic reviewer with a conditional request-changes loop through
+the generic fixer -> HITL approval gate), **Starter Pull Request Review**
+(`starter-pr-review-pipeline`, generic reviewer, read-only) and **Starter Fix
+CI** (`starter-fix-ci-pipeline`, generic fixer). Each recipe declares its GitHub
+connector requirements without making installation depend on a connector, uses
+the default Bundled Runner conventions (`sandbox_agent`, `template_id: opencode`,
+`model_class: builder`, no pinned environment profile), and is installable on a
+fresh organisation with only a model backend. A recipe reference reuses a
+matching published org agent version or materialises the base-first role chain;
+preflight validates the same planned parent chain with the assigned-slug
+collision semantics as install, so preflight and install agree.
+
+These entries publish a working configured starter factory. They make no
+benchmark-efficacy superiority claim; efficacy measurement is a separate gate.
+Pinned by `backend/tests/unit/core/test_starter_factory_bundle.py` and
+`backend/tests/unit/library_service/test_catalogue_naming.py`.
+
+### Reviewer Starter optional stack pack (FAR-3726)
+
+The optional reviewer-only stack pack **Reviewer Starter** (`reviewer-starter`)
+ships the reviewer slice only: it is not the default starter package and makes
+no efficacy claim. It contains the non-executable `reviewer-base` v1 blueprint,
+the `python-reviewer` v1 and `vue-typescript-reviewer` v1 specializations (shared
+reviewer role/work/evidence/safety/verdict-contract snippets plus the Python and
+TypeScript/Vue stack presets and scoped migration safety guidance) and the
+`reviewer-starter-review-pipeline` template. A fresh organisation with only a
+model backend preflights and installs it idempotently; the base materialises
+before the children with parent links resolved and is never bound to a node; the
+review node binds `python-reviewer` by default and both reviewers are installed so
+a TypeScript/Vue repository can repoint the node to `vue-typescript-reviewer`
+(the `reviewer_picker` mapping names both slugs). The bundle declares no connector
+requirement, secret reference or hosted endpoint. It is the reviewer-only slice
+backed by the FAR-3705 per-target evidence, not a claim that the full six-agent
+roster is publishable. Pinned by
+`backend/tests/unit/core/test_reviewer_starter_bundle.py` and
+`backend/tests/unit/library_service/test_catalogue_naming.py`.
 
 ## Known Gaps
 

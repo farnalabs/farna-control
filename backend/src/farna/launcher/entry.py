@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
     from farna.launcher.supervisor import ProbeOutcome
 
 from farna.launcher import env_safety
@@ -174,6 +175,30 @@ PG_VERSION_FILE = "PG_VERSION"
 # Bound on how long the --detach handshake waits for the grandchild's
 # readiness signal (first boot runs initdb, which can take minutes).
 _DETACH_HANDSHAKE_TIMEOUT_SECONDS = 300.0
+_DETACHED_READY_LINE = "ready"
+_DETACHED_FAILED_LINE_PREFIX = "failed: "
+_DETACHED_REFUSED_LINE_PREFIX = "refused: "
+
+
+class _DetachedSchemaPinRefusal(str):
+    pass
+
+
+def _parse_detached_handshake_line(line: str) -> str | None:
+    if line == _DETACHED_READY_LINE:
+        return None
+    if line.startswith(_DETACHED_REFUSED_LINE_PREFIX):
+        return _DetachedSchemaPinRefusal(f"detached boot failed: {line.removeprefix(_DETACHED_REFUSED_LINE_PREFIX)}")
+    return f"detached boot failed: {line.removeprefix(_DETACHED_FAILED_LINE_PREFIX)}"
+
+
+def _detached_outcome_exit_code(outcome: str) -> int:
+    if isinstance(outcome, _DetachedSchemaPinRefusal):
+        from farna.db import alignment
+
+        return alignment.EXIT_SCHEMA_PIN_REFUSED
+    return 1
+
 
 # The launcher-owned public surface (consumed by the CLI group; vulture's
 # dead-code gate special-cases __all__).
@@ -293,7 +318,9 @@ def run_start(
     ``upgrade_boot`` marks the upgrade flow's own health-gated boot of the
     target release, which the marker gate must let through. Raises
     :class:`SchemaPinRefusedError` when this release would migrate the database
-    schema above the post-restore schema pin.
+    schema above the post-restore schema pin; a refusal raised in the detached
+    grandchild is returned as :data:`farna.db.alignment.EXIT_SCHEMA_PIN_REFUSED`
+    (77) instead.
     """
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
@@ -335,7 +362,8 @@ def _start_detached(data_dir: Path, bin_dir: Path | None, *, clear_degraded: boo
         os.close(read_fd)
         os.close(write_fd)
         _, status = os.waitpid(first_pid, 0)
-        os._exit(0 if status == 0 else 1)
+        code = os.waitstatus_to_exitcode(status)
+        os._exit(code if code >= 0 else 1)
     os.setsid()
     second_pid = os.fork()
     if second_pid > 0:
@@ -348,17 +376,27 @@ def _start_detached(data_dir: Path, bin_dir: Path | None, *, clear_degraded: boo
             os._exit(0)
         sys.stderr.write(_detached_failure_hint(outcome, data_dir) + "\n")
         sys.stderr.flush()
-        os._exit(1)
+        os._exit(_detached_outcome_exit_code(outcome))
     os.close(read_fd)
     data_dir.mkdir(parents=True, exist_ok=True)
     _redirect_stdio(data_dir / LAUNCHER_LOG_FILENAME)
     try:
         code = _run_foreground(data_dir, bin_dir=bin_dir, clear_degraded=clear_degraded, serve=None, ready_fd=write_fd)
+    except SchemaPinRefusedError as exc:
+        message = f"{_DETACHED_REFUSED_LINE_PREFIX}{exc}\n".encode()
+        with contextlib.suppress(OSError):
+            os.write(write_fd, message)
+        sys.stderr.write(_detached_failure_hint(f"detached boot failed: {exc}", data_dir) + "\n")
+        sys.stderr.flush()
+        os.close(write_fd)
+        from farna.db import alignment
+
+        return alignment.EXIT_SCHEMA_PIN_REFUSED
     except Exception as exc:
         # Catching Exception (not BaseException) lets SystemExit/KeyboardInterrupt
         # propagate as the interpreter intends (S5754); the parent still sees the
         # closed handshake pipe and reports "died before signalling readiness".
-        message = f"failed: {exc}".encode()
+        message = f"{_DETACHED_FAILED_LINE_PREFIX}{exc}\n".encode()
         with contextlib.suppress(OSError):
             os.write(write_fd, message)
         # Also reach the (possibly redirected) stderr so the launcher log
@@ -371,7 +409,7 @@ def _start_detached(data_dir: Path, bin_dir: Path | None, *, clear_degraded: boo
         # SystemExit/KeyboardInterrupt must still propagate (S5754), but the
         # detached child should leave the operator a diagnostic first: write the
         # handshake line and the launcher-log line, then re-raise unchanged.
-        message = f"failed: {exc}".encode()
+        message = f"{_DETACHED_FAILED_LINE_PREFIX}{exc}\n".encode()
         with contextlib.suppress(OSError):
             os.write(write_fd, message)
         sys.stderr.write(_detached_failure_hint(f"detached boot failed: {exc}", data_dir) + "\n")
@@ -402,7 +440,7 @@ def _await_detached_handshake(read_fd: int) -> str | None:
         buffer.extend(chunk)
         if b"\n" in buffer:
             line = bytes(buffer).split(b"\n", 1)[0].decode(errors="replace")
-            return None if line == "ready" else f"detached boot failed: {line.removeprefix('failed: ')}"
+            return _parse_detached_handshake_line(line)
     return f"detached boot did not signal readiness within {_DETACH_HANDSHAKE_TIMEOUT_SECONDS:.0f}s — it may still be booting (initdb is slow on first boot) or stalled; check launcher.log in the data dir"
 
 
@@ -929,7 +967,7 @@ def _run_foreground(
             composed = _compose_and_pin_config(data_dir, launcher_state, secrets)
             supervisor.add(_postgres_child(launcher_state, pgdata, effective_bin_dir, knobs))
             supervisor.add(_redis_child(launcher_state, secrets, effective_bin_dir, data_dir))
-            supervisor.start(start_monitor=True)
+            supervisor.start(start_monitor=False)
 
             _await_health(
                 {
@@ -945,10 +983,9 @@ def _run_foreground(
             _report_database_alignment()
             settings = _build_settings()
             _add_saq_children(supervisor, settings, composed)
-            # FAR-3050: a native install owns its Docker engine, so it must own
-            # the runner workspace network too (compose declares it in the
-            # overlay). Best-effort and idempotent — see the helper.
-            _ensure_runner_workspace_network()
+            mediated_report = _ensure_runner_workspace_network()
+            _add_egress_mediator_child(supervisor, composed, launcher_state, mediated_report)
+            supervisor.start_monitor()
             # Foreground: announce the URL once the API lifespan reports ready.
             # Detached: the grandchild's stdout is the launcher log, so the
             # waiting parent prints instead (see ``_start_detached``).
@@ -1076,24 +1113,119 @@ def _establish_docker_endpoint() -> None:
         _log.debug("entry.docker_endpoint_announce_failed", exc_info=True)
 
 
-def _ensure_runner_workspace_network() -> None:
-    """Ensure the Bundled Runner workspace bridge network exists (FAR-3050).
-
-    Compose installs declare the runner workspace bridge in
-    ``deploy/compose/runner.yml``; a NATIVE launcher install owns the engine
-    directly and nothing created it, so the first ``sandbox_agent`` run against
-    the seeded Bundled Runner profile failed at container create with a
-    ``network not found`` error.
-
-    Idempotent and best-effort by design: the ensure is a no-op when the
-    network already exists (which is what a compose-adjacent install and every
-    later boot see) and it NEVER raises, so a missing or stopped Docker engine
-    cannot stop the launcher booting Postgres, Redis and the API. The outcome is
-    logged here and reported per-check by ``farna-control doctor``.
-    """
-    from farna.core.bundled_runner.workspace_network import ensure_workspace_network_at_boot
+def _ensure_runner_workspace_network() -> WorkspaceNetworkReport:
+    from farna.core.bundled_runner.workspace_network import (
+        ensure_mediated_network_at_boot,
+        ensure_workspace_network_at_boot,
+    )
 
     ensure_workspace_network_at_boot()
+    return ensure_mediated_network_at_boot()
+
+
+_MEDIATOR_ENV_SYSTEM_KEYS = frozenset(
+    {
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "PATHEXT",
+        "COMSPEC",
+        "HOME",
+        "USERPROFILE",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "PYTHONIOENCODING",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+)
+
+
+def _host_can_bind_mediator_gateway(gateway: str) -> bool:
+    import socket
+
+    try:
+        family = socket.AF_INET6 if ":" in gateway else socket.AF_INET
+        with socket.socket(family, socket.SOCK_STREAM) as listener:
+            listener.bind((gateway, 0))
+    except OSError:
+        return False
+    return True
+
+
+def _add_egress_mediator_child(
+    supervisor: Any,
+    composed: dict[str, str],
+    launcher_state: Any,
+    mediated_report: WorkspaceNetworkReport | None,
+) -> None:
+    from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV, EGRESS_BROKER_URL_ENV, EGRESS_TOKEN_KEY_ENV, EGRESS_TOKEN_KEY_OLD_ENV, derive_egress_token_key
+    from farna.core.egress_mediation import (
+        EGRESS_MEDIATOR_PROBE_URL_ENV,
+        EGRESS_MEDIATOR_URL_ENV,
+        EgressMediationMisconfiguredError,
+        EgressMediationMode,
+        egress_mediation_mode,
+    )
+    from farna.core.egress_mediator import (
+        EGRESS_BROKER_CONNECT_HOST_ENV,
+        EGRESS_MEDIATOR_LISTEN_HOST_ENV,
+        LISTEN_PORT,
+    )
+    from farna.launcher.supervisor import ChildSpec
+
+    if mediated_report is None:
+        return
+    try:
+        if egress_mediation_mode() is EgressMediationMode.UNMEDIATED:
+            return
+    except EgressMediationMisconfiguredError:
+        _log.exception("entry.egress_mediator_config_invalid")
+        return
+    gateway = str(getattr(mediated_report, "gateway", "") or "").strip()
+    api_port = getattr(launcher_state, "api_port", 0)
+    if not getattr(mediated_report, "available", False) or not gateway or not isinstance(api_port, int) or api_port <= 0:
+        _log.error(
+            "entry.egress_mediator_unavailable gateway=%s api_port=%s detail=%s",
+            gateway,
+            api_port,
+            getattr(mediated_report, "detail", ""),
+        )
+        return
+    if not _host_can_bind_mediator_gateway(gateway):
+        _log.error(
+            "entry.egress_mediator_gateway_not_local gateway=%s - the Docker bridge gateway is not bindable on this host; run the mediator as a container attached to the mediated network or use a Docker engine whose bridge gateway is host-local",
+            gateway,
+        )
+        return
+    broker_url = f"http://host.docker.internal:{api_port}"  # NOSONAR S5332 - loopback host gateway to the local broker inside the mediated egress path
+    gateway_host = f"[{gateway}]" if ":" in gateway else gateway
+    mediator_url = f"http://{gateway_host}:{LISTEN_PORT}"  # NOSONAR S5332 - plain HTTP mediator on the internal host-local Docker bridge gateway
+    os.environ[EGRESS_BROKER_URL_DOCKER_ENV] = broker_url
+    os.environ[EGRESS_MEDIATOR_URL_ENV] = mediator_url
+    os.environ[EGRESS_MEDIATOR_PROBE_URL_ENV] = mediator_url
+
+    def _env_builder(base: dict[str, str]) -> dict[str, str]:
+        env = {key: value for key, value in base.items() if key.upper() in _MEDIATOR_ENV_SYSTEM_KEYS}
+        for source, target in (("FERNET_KEY", EGRESS_TOKEN_KEY_ENV), ("FERNET_KEY_OLD", EGRESS_TOKEN_KEY_OLD_ENV)):
+            if composed.get(source):
+                env[target] = derive_egress_token_key(composed[source])
+        env[EGRESS_BROKER_URL_ENV] = broker_url
+        env[EGRESS_BROKER_CONNECT_HOST_ENV] = "127.0.0.1"
+        env[EGRESS_MEDIATOR_LISTEN_HOST_ENV] = gateway
+        return env
+
+    supervisor.add(
+        ChildSpec(
+            name="egress-mediator",
+            argv_builder=lambda: [sys.executable, "-B", "-m", "farna.core.egress_mediator"],
+            env_builder=_env_builder,
+            shutdown_priority=0,
+        )
+    )
 
 
 # ---------------------------------------------------------------------------

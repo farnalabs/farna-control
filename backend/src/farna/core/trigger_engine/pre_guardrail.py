@@ -166,7 +166,7 @@ async def run_pre_trigger_guardrail_pass(
     definitions = await _load_guardrail_definitions(session, org_id=org_id, pipeline_id=pipeline_id)
     if not definitions:
         return PreTriggerGuardrailOutcome(payload=dict(raw_payload))
-    any_guarding = any(not d.is_muted and d.config.get("action") in (GuardrailAction.BLOCK, GuardrailAction.REDACT) for d in definitions)
+    any_guarding = any(not d.is_muted and d.config.get("action") in (GuardrailAction.BLOCK, GuardrailAction.REDACT, GuardrailAction.ESCALATE) for d in definitions)
     from farna.core.check_engine import CheckEngine
 
     try:

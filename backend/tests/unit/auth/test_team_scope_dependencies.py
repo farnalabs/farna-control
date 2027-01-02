@@ -191,6 +191,13 @@ class TestRunsSpecialCase:
             # FAR-2236: system_maps carries the visibility pair; registered for
             # completeness, enforced by DB RLS alone (never route-wired).
             "system_maps",
+            # Workspaces carry the visibility pair; registered for team-scope
+            # parity with DB RLS.
+            "workspaces",
+            # FAR-3679: parameter schemas and composite templates carry the
+            # visibility pair; registered for team-scope parity with DB RLS.
+            "parameter_schemas",
+            "composite_templates",
         }
 
     def test_run_model_has_no_visibility_column(self) -> None:

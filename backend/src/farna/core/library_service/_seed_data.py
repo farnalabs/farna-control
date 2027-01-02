@@ -11,14 +11,16 @@ retired (migration 0356 soft-deletes its rows), so no built-in is built from it.
 
 from __future__ import annotations
 
+import copy
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+import farna.core.library_service.onboarding_find_fix as onboarding_find_fix
 from farna.core.continuous_improvement import content as continuous_improvement
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
-from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
+from farna.core.library_service.primitive_types import BUILTIN_TRUST_SOURCE, ENTRY_PRIMITIVE_TYPES
 from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -33,12 +35,14 @@ _SEED_CODE_REVIEW = "code-review"
 _SEED_COMMENT_GENERATOR = "comment-generator"
 _SEED_COUNCIL_MEDIATOR = "council-mediator"
 _SEED_DECISION_AGENT = "decision-agent"
+_SEED_FIXER = "fixer"
 _SEED_FIXER_BASE = "fixer-base"
 _SEED_HARNESS_GUIDANCE = "harness-guidance"
 _SEED_HARNESS_LAUNCH_COMMAND = "opencode run --model {{ model }}"
 _SEED_HARNESS_OPENCODEV1 = "harness:opencodev1"
 _SEED_HARNESS_ROLE = "harness-role"
 _SEED_HITL_GATE = "hitl-gate"
+_SEED_IMPLEMENTER = "implementer"
 _SEED_IMPLEMENTER_BASE = "implementer-base"
 _SEED_ISSUE_TRIAGE_AGENT = "issue-triage-agent"
 _SEED_LICENSE_CHECKER_AGENT = "license-checker-agent"
@@ -53,6 +57,7 @@ _SEED_RELEASE_NOTES = "release-notes"
 _SEED_RELEASE_NOTES_AGENT = "release-notes-agent"
 _SEED_RELEASE_NOTES_WRITER = "release-notes-writer"
 _SEED_REMEDIATION_AGENT = "remediation-agent"
+_SEED_REVIEWER = "reviewer"
 _SEED_REVIEWER_BASE = "reviewer-base"
 _SEED_RUNBOOK_MATCHER = "runbook-matcher"
 _SEED_SEVERITY_CLASSIFIER = "severity-classifier"
@@ -65,13 +70,6 @@ BUILTIN_ORG_ID: uuid.UUID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 _EPOCH = datetime(2024, 1, 1, tzinfo=UTC)
-
-# Provenance the built-in collection bundles carry in ``content_json``'s nested
-# ``trust_header.source``. This value is deliberately FROZEN: it is an
-# operator-editable provenance marker inside a content blob, no product reader
-# consumes it (the authoritative identity is the ``source`` column, which says
-# ``farna_control``), and rewriting stored customer content buys nothing.
-# See the persisted-value migration plan (decision 1: keep).
 
 
 # Repeated seed/label values (S1192). Pure aliases — the strings are part of
@@ -246,16 +244,26 @@ def _make_native(
 
 
 _BLUEPRINT_WORK_CONTRACT = (
-    "You are a delivery agent working under a shared contract.\n"
-    "- Explore the available context before changing anything; read the files and outputs that define the task.\n"
-    "- Keep changes inside the requested scope; do not add unrelated work.\n"
-    "- Report only what you observed. Never claim a check, command, or test passed unless you ran it in this environment.\n"
-    "- If a requirement is unclear or blocked, stop and report the blocker with the evidence you have.\n"
+    "Shared delivery contract:\n"
+    "- Read the task context and the files it points to before acting.\n"
+    "- Complete the requested work, then verify it with the checks the task or repository provides.\n"
+    "- Report what changed and what you observed when verifying it.\n"
+    "- When a requirement is unclear or a step is blocked, stop and report the blocker with the evidence you have.\n"
 )
-_BLUEPRINT_EVIDENCE_HONESTY = "Base every statement on observed evidence from the workspace or tool output. Distinguish what you ran or read from what you assumed. Report failures, skipped checks, and uncertainty plainly. Never fabricate file names, command output, test results, or citations.\n"
-_BLUEPRINT_SCOPE_DISCIPLINE = "Make the smallest complete change that satisfies the task. Do not edit unrelated files, remove existing tests, or widen the requested behaviour. When a surrounding issue is out of scope, report it instead of fixing it.\n"
+_BLUEPRINT_EVIDENCE_HONESTY = (
+    "Evidence and honesty:\n- Base every statement on observed workspace or tool output; distinguish what you ran or read from what you assumed.\n- Report failures, skipped checks and uncertainty plainly.\n- Never fabricate file names, command output, test results or citations.\n"
+)
+_BLUEPRINT_SCOPE_DISCIPLINE = (
+    "Scope discipline:\n"
+    "- Make the smallest complete change that satisfies the task.\n"
+    "- Do not edit unrelated files, widen the requested behaviour, or delete or disable existing tests; fix a failing test in place or report it.\n"
+    "- Report a surrounding issue you find instead of fixing it outside scope.\n"
+)
 _BLUEPRINT_STOP_SAFETY = (
-    "Stop before an action that could destroy data, expose credentials, weaken a security control, or exceed the requested scope. Treat credentials and tokens as confidential: never print or write them. Escalate with a clear explanation when the safe next step is not permitted.\n"
+    "Stop and safety:\n"
+    "- Stop before an action that could destroy data, expose credentials, weaken a security control or exceed the requested scope.\n"
+    "- Treat credentials and tokens as confidential; never print or write them.\n"
+    "- Escalate with a clear explanation when the safe next step is not permitted.\n"
 )
 _BLUEPRINT_COMMON_GUIDANCE = (
     {
@@ -282,6 +290,23 @@ _BLUEPRINT_COMMON_GUIDANCE = (
         "body": _BLUEPRINT_STOP_SAFETY,
         "config_json": {},
     },
+)
+_REVIEWER_VERDICT_CONTRACT = (
+    "Reviewer verdict contract:\n"
+    "- decision: APPROVE or REQUEST_CHANGES.\n"
+    "- summary: one short paragraph explaining the decision.\n"
+    "- findings: list of critical, major, or minor findings with file, line and comment when applicable.\n"
+    "Severity definitions:\n"
+    "- critical: data loss or corruption, a security vulnerability or credential exposure, a crash or wrong result on a real path, or a broken external contract. Must block.\n"
+    "- major: a correctness bug, missing required behaviour, a broken interface or migration, a test that cannot fail, or a required check with no evidence. Must block.\n"
+    "- minor: a style preference, optional refactor, hardening idea or nit with no correctness consequence. Must not block.\n"
+    "Blocking standard:\n"
+    "- Request changes when at least one finding is critical or major; list every blocking finding and the evidence needed to clear it.\n"
+    "- Approve when no critical or major finding remains, even when minor notes are listed; say in the summary that the approval carries minor notes.\n"
+    "- Do not block on style preferences, naming taste, optional refactors or non-blocking suggestions.\n"
+    "Evidence sufficiency:\n"
+    "- Base every finding on the observed diff, code or command output, with file and line where applicable.\n"
+    "- A behavioural claim needs proof: a test that fails without the change, or a traced code path. If you cannot check a suspicion, ask a question or record a minor note; never block on speculation.\n"
 )
 
 
@@ -344,99 +369,87 @@ def _blueprint_content(
     }
 
 
-_SECURITY_REVIEW_LENS_BODY = (
-    "Security review lens:\n"
-    "- Validate untrusted input at the trust boundary before it reaches a query, command, template or file path.\n"
-    "- Never log, return or commit credentials, tokens or secret values.\n"
-    "- Enforce authentication, authorization and tenant isolation on every data path and fail closed when a check is uncertain.\n"
+_PYTHON_STACK_PRESET_BODY = (
+    "Python stack preset (opinionated defaults - override for this repository):\n"
+    "- Assumption, override if wrong: this repository defines its Python checks in project config (pyproject.toml, tox.ini, Makefile) or CI. Inspect those files and CI workflows for the actual test, lint, format and type-check commands and conventions before running or recommending one.\n"
+    "- If the repository defines no check commands, fall back to pytest for tests, ruff for lint and format, and mypy for types.\n"
+    "- Run tools through the project's configured environment and pinned versions (the runner and versions CI uses); a different interpreter or tool version measures a different result.\n"
+    "- A lint, format or type-check config can cover only part of a repository; a clean run over another scope is not evidence for the changed files.\n"
 )
-_SQL_MIGRATION_SAFETY_LENS_BODY = (
-    "SQL and migration safety lens:\n"
-    "- Check queries for injection, missing organisation or tenant filters, and unbounded table scans.\n"
-    "- Check migrations for destructive steps, locking rewrites on large tables, and backfills that assume an empty table.\n"
-    "- Check that a schema change keeps existing readers and writers working through a rolling deploy.\n"
+_VUE_TYPESCRIPT_STACK_PRESET_BODY = (
+    "TypeScript and Vue stack preset (opinionated defaults - override for this repository):\n"
+    "- Assumption, override if wrong: this repository defines its TypeScript and Vue checks as package scripts run with its own "
+    "package manager. Inspect package.json, the lockfile or packageManager field, tsconfig files and CI workflows for the actual "
+    "test, lint, type-check and build commands and conventions before running or recommending one.\n"
+    "- If the repository defines no check scripts, fall back to vitest for tests, eslint for lint and vue-tsc for types.\n"
+    "- Use the package manager declared by the lockfile and packageManager field; a different manager can change dependency resolution and script behaviour.\n"
+    "- A successful build or dev server does not prove type-checking or tests pass; run the project's own type-check and test commands.\n"
+    "- Follow the component, styling and text conventions found in the existing code and configuration rather than assuming a framework version or file layout.\n"
 )
-_ACCESSIBILITY_REVIEW_LENS_BODY = (
-    "Accessibility review lens:\n"
-    "- Check semantic elements, accessible names, label associations and ARIA only where native semantics fall short.\n"
-    "- Check keyboard reachability, focus order, visible focus and escape from overlays.\n"
-    "- Check colour contrast, live-region announcements and reduced-motion handling for every interactive state.\n"
+_GENERIC_DISCOVERY_GUIDANCE_SLUG = "generic-check-discovery-guidance"
+_GENERIC_DISCOVERY_GUIDANCE_BODY = (
+    "Repository discovery guidance:\n"
+    "- Before running or recommending a check, inspect the repository's own configuration, package scripts, CI workflows and documentation for its test, lint, type-check and format commands and conventions, and use the commands it defines.\n"
+    "- Use the repository's configured toolchain, package manager and pinned versions; a different interpreter or tool version measures a different result.\n"
+    "- When the repository defines no check commands, choose the commands its language and tooling imply instead of assuming a framework.\n"
 )
-
-_PYTHON_IMPLEMENTATION_GUIDANCE_BODY = (
-    "Python implementation guidance:\n"
-    "- Use pytest as the primary test runner and add or update tests beside the behaviour you change.\n"
-    "- Run python -m pytest, ruff check ., ruff format --check . and uv run mypy . on the changed modules before reporting.\n"
-    "- Annotate public functions and use explicit container types so static checking stays clean.\n"
-    "- Follow FastAPI dependency injection and Pydantic request and response models, validating input at the boundary.\n"
-    "- Use parameterised SQL with the async PostgreSQL driver and keep tenant scoping inside the transaction.\n"
-)
-_PYTHON_REVIEW_CORRECTNESS_LENS_BODY = (
-    "Python correctness lens:\n"
-    "- Check the change against the task, the surrounding code and the error paths, not only the happy path.\n"
-    "- Check that the tests cover the changed behaviour and would fail without the change.\n"
-    "- Check edge cases such as empty collections, missing rows and concurrent updates.\n"
-)
-_PYTHON_REVIEW_TYPING_LENS_BODY = (
-    "Python typing lens:\n- Check annotations on public functions, explicit container types and mypy cleanliness.\n- Check that request and response data is validated through typed models at the boundary.\n- Check that suppressions are absent or justified instead of hiding a real type mismatch.\n"
-)
-_PYTHON_FIX_GUIDANCE_BODY = (
-    "Python fix guidance:\n"
-    "- Reproduce the failing check first and map the reported failure to the smallest root-cause change.\n"
-    "- Keep the fix inside the reported scope and never edit, skip or delete tests to pass.\n"
-    "- Re-run the failing test or check and report the exact result.\n"
-    "- Run python -m pytest, ruff check ., ruff format --check . and uv run mypy . on the changed modules and fix the findings rather than suppressing them.\n"
-)
-_VUE_TYPESCRIPT_IMPLEMENTATION_GUIDANCE_BODY = (
-    "TypeScript and Vue implementation guidance:\n"
-    "- Use vitest as the primary test runner and keep tests beside the changed component or module.\n"
-    "- Run pnpm exec vitest run, pnpm exec eslint . and pnpm exec vue-tsc --noEmit on the changed workspace before reporting.\n"
-    "- Prefer Vue 3 script setup with typed props and emits, and keep component state minimal.\n"
-    "- Avoid any and type component boundaries and shared helpers explicitly.\n"
-    "- Keep user-facing strings in locale files and give every interactive element an accessible name.\n"
-)
-_VUE_TYPESCRIPT_REVIEW_CORRECTNESS_LENS_BODY = (
-    "TypeScript and Vue correctness lens:\n"
-    "- Check component and composable behaviour against the task, including loading, empty and error states.\n"
-    "- Check that typed props, emits and models match their callers and that the tests would fail without the change.\n"
-    "- Check reactive state, computed values and watchers for stale assumptions and edge cases.\n"
-)
-_VUE_TYPESCRIPT_REVIEW_PERFORMANCE_LENS_BODY = (
-    "Frontend performance lens:\n"
-    "- Check for unnecessary re-renders, watcher loops and heavy work on the render path.\n"
-    "- Check the bundle impact of new dependencies and prefer lazy or dynamic imports for large modules.\n"
-    "- Check list rendering keys, memoisation and debouncing for user-triggered requests.\n"
-)
-_VUE_TYPESCRIPT_FIX_GUIDANCE_BODY = (
-    "TypeScript and Vue fix guidance:\n"
-    "- Reproduce the failing test, lint or type check first and map the reported failure to the smallest root-cause change.\n"
-    "- Keep the fix inside the reported scope and never edit, skip or delete tests to pass.\n"
-    "- Re-run the failing check and report the exact result.\n"
-    "- Run pnpm exec vitest run, pnpm exec eslint . and pnpm exec vue-tsc --noEmit on the changed workspace and fix findings rather than suppressing them.\n"
+_MIGRATION_SAFETY_GUIDANCE_BODY = (
+    "Migration safety guidance (read when touching migrations):\n"
+    "- Keep a schema change compatible with the code running before and after it, because a rolling deploy runs both versions during the transition.\n"
+    "- On a large or busy table, avoid a rewrite or long lock in one statement; add columns first, batch backfills and switch readers before removing old fields.\n"
+    "- A destructive migration (drop, rename or truncate) needs a reversible plan or a confirmed backup before it runs.\n"
 )
 
 
-def _guidance_snippet(slug: str, name: str, body: str) -> dict[str, Any]:
+def _guidance_snippet(
+    slug: str,
+    name: str,
+    body: str,
+    *,
+    config_json: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     return {
         "slug": slug,
         "kind": "guidance",
         "version": 1,
         "name": name,
         "body": body,
-        "config_json": {},
+        "config_json": dict(config_json or {}),
     }
 
 
-def _security_review_lens() -> dict[str, Any]:
-    return _guidance_snippet("security-review-lens", "Security Review Lens", _SECURITY_REVIEW_LENS_BODY)
+def _python_stack_preset() -> dict[str, Any]:
+    return _guidance_snippet("python-stack-preset", "Python Stack Preset", _PYTHON_STACK_PRESET_BODY)
 
 
-def _sql_migration_safety_lens() -> dict[str, Any]:
-    return _guidance_snippet("sql-migration-safety-lens", "SQL and Migration Safety Lens", _SQL_MIGRATION_SAFETY_LENS_BODY)
+def _vue_typescript_stack_preset() -> dict[str, Any]:
+    return _guidance_snippet(
+        "vue-typescript-stack-preset",
+        "TypeScript and Vue Stack Preset",
+        _VUE_TYPESCRIPT_STACK_PRESET_BODY,
+    )
 
 
-def _accessibility_review_lens() -> dict[str, Any]:
-    return _guidance_snippet("accessibility-review-lens", "Accessibility Review Lens", _ACCESSIBILITY_REVIEW_LENS_BODY)
+def _generic_discovery_guidance() -> dict[str, Any]:
+    return _guidance_snippet(
+        _GENERIC_DISCOVERY_GUIDANCE_SLUG,
+        "Generic Check Discovery Guidance",
+        _GENERIC_DISCOVERY_GUIDANCE_BODY,
+    )
+
+
+def _migration_safety_guidance() -> dict[str, Any]:
+    return _guidance_snippet(
+        "migration-safety-guidance",
+        "Migration Safety Guidance",
+        _MIGRATION_SAFETY_GUIDANCE_BODY,
+        config_json={
+            "load": "scoped",
+            "emit": "router",
+            "scope": ["**/migrations/**", "**/alembic/**"],
+            "safety": False,
+        },
+    )
 
 
 def _specialization_content(
@@ -447,8 +460,6 @@ def _specialization_content(
     agent_commands: list[str],
     permissions_json: dict[str, str],
     snippets: list[dict[str, Any]],
-    skill_path: str,
-    skill_content: str,
 ) -> dict[str, Any]:
     snippet_defs = [dict(item) for item in snippets]
     snippet_refs = [
@@ -477,7 +488,6 @@ def _specialization_content(
         "required_environment_capabilities": [_SEED_HARNESS_OPENCODEV1],
         "snippets": snippet_defs,
         "snippet_refs": snippet_refs,
-        "files": [{"path": skill_path, "mode": "include", "content": skill_content}],
         "mcp_servers": [],
         "secret_refs": [],
     }
@@ -622,7 +632,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         primitive_type="agent",
         name="Harness Agent Starter",
         slug="harness-agent-starter",
-        description=("A minimal harness-agent definition showing versioned role and guidance snippets plus a skill file. Imports as draft version 1 so an operator can review and publish it after configuring a model-class registry."),
+        description=("A minimal harness-agent definition showing versioned role and guidance snippets. Imports as draft version 1 so an operator can review and publish it after configuring a model-class registry."),
         content_json={
             "kind": "harness",
             "agent_version": 1,
@@ -630,7 +640,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             "agent_version_status": "draft",
             "harness": "opencodev1",
             "model_class": "builder",
-            "prompt_template": "Use the role and guidance snippets to review the change, then report findings.",
+            "prompt_template": "Follow the loaded role and guidance for this agent.",
             "agent_commands": [_SEED_HARNESS_LAUNCH_COMMAND],
             "permissions_json": {"read": "allow", "edit": "ask"},
             "required_environment_capabilities": [_SEED_HARNESS_OPENCODEV1],
@@ -659,13 +669,6 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 {"slug": _SEED_HARNESS_ROLE, "version": 1, "mode": "include", "target_key": _SEED_HARNESS_ROLE, "ordinal": 0},
                 {"slug": _SEED_HARNESS_GUIDANCE, "version": 1, "mode": "include", "target_key": _SEED_HARNESS_GUIDANCE, "ordinal": 1},
             ],
-            "files": [
-                {
-                    "path": "skill/harness-starter/SKILL.md",
-                    "mode": "include",
-                    "content": "---\nkind: skill\nid: harness-starter\ndescription: Review the requested change.\n---\n\nCheck the diff and report findings.\n",
-                }
-            ],
             "mcp_servers": [],
             "secret_refs": [],
         },
@@ -678,21 +681,15 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         slug=_SEED_IMPLEMENTER_BASE,
         description=(
             "Abstract non-executable Implementer blueprint. Carries the shared delivery work contract, evidence and honesty rules, "
-            "scope discipline, stop and safety rules, least-privilege permission defaults, and the Implementer output expectations. "
-            "Specialize it by extending this published version and adding stack-specific snippets, skills, commands and permissions."
+            "scope discipline, stop and safety rules, least-privilege permission defaults and the short Implementer role contract. "
+            "Specialize it by extending this published version and adding a small stack preset where one helps."
         ),
         content_json=_blueprint_content(
             slug=_SEED_IMPLEMENTER_BASE,
-            prompt_template=("You are an Implementer. Follow the shared work contract and role guidance, implement the requested change completely, verify it with the checks the task provides, and report the evidence of what changed and what was verified."),
+            prompt_template="You are an Implementer.",
             role_slug="implementer-role",
             role_name="Implementer Role",
-            role_body=(
-                "You are an Implementer.\n"
-                "- Turn the requested change into a complete, working implementation.\n"
-                "- Inspect the surrounding code and conventions first, then make the change in the smallest coherent set of edits.\n"
-                "- Run the checks the task provides and report exact results.\n"
-                "- Leave the workspace in a reviewable state and summarise what changed, why, and what was verified.\n"
-            ),
+            role_body=("Implementer:\n- Turn the requested change into a complete, working implementation.\n- Leave the workspace in a reviewable state with no unfinished scaffolding.\n"),
             permissions_json={
                 "read": "allow",
                 "write": "allow",
@@ -712,21 +709,16 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         slug=_SEED_REVIEWER_BASE,
         description=(
             "Abstract non-executable Reviewer blueprint. Carries the shared delivery work contract, evidence and honesty rules, "
-            "scope discipline, stop and safety rules, least-privilege read-only permission defaults, and the structured verdict "
-            "output contract. Specialize it by extending this published version and adding stack-specific review guidance and skills."
+            "scope discipline, stop and safety rules, least-privilege read-only permission defaults, the short Reviewer role contract "
+            "and the structured verdict contract with its blocking and severity standard. Specialize it by extending this published "
+            "version and adding a small stack preset where one helps."
         ),
         content_json=_blueprint_content(
             slug=_SEED_REVIEWER_BASE,
-            prompt_template=("You are a Reviewer. Follow the shared work contract and role guidance, inspect the change against the task and conventions, do not edit the code, and return the structured verdict with evidence behind each finding."),
+            prompt_template="You are a Reviewer.",
             role_slug="reviewer-role",
             role_name="Reviewer Role",
-            role_body=(
-                "You are a Reviewer.\n"
-                "- Inspect the change against the task, the surrounding code, and the project conventions.\n"
-                "- Report findings with enough location and reasoning for the author to act.\n"
-                "- Do not edit the code under review.\n"
-                "- Return a structured verdict: decision APPROVE or REQUEST_CHANGES, a short summary, and findings with severity, file, line, and comment when applicable.\n"
-            ),
+            role_body=("Reviewer:\n- Inspect the change against the task, the surrounding code and the project conventions.\n- Do not edit the code under review; report findings instead.\n- Return the structured verdict defined by the reviewer verdict contract.\n"),
             permissions_json={
                 "read": "allow",
                 "write": "deny",
@@ -742,13 +734,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "kind": "guidance",
                     "version": 1,
                     "name": "Reviewer Verdict Contract",
-                    "body": (
-                        "Reviewer verdict contract:\n"
-                        "- decision: APPROVE or REQUEST_CHANGES\n"
-                        "- summary: one short paragraph explaining the decision\n"
-                        "- findings: a list of severity (critical, major, or minor), file, line, and comment when applicable\n"
-                        "- Choose APPROVE only when no blocking finding remains; list every blocking finding when requesting changes.\n"
-                    ),
+                    "body": _REVIEWER_VERDICT_CONTRACT,
                     "config_json": {},
                 }
             ],
@@ -762,19 +748,19 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         slug=_SEED_FIXER_BASE,
         description=(
             "Abstract non-executable Fixer blueprint. Carries the shared delivery work contract, evidence and honesty rules, "
-            "scope discipline, stop and safety rules, least-privilege permission defaults, and the narrow-fix output expectations. "
-            "Specialize it by extending this published version and adding stack-specific diagnostics, commands and permissions."
+            "scope discipline, stop and safety rules, least-privilege permission defaults and the short narrow-fix role contract. "
+            "Specialize it by extending this published version and adding a small stack preset where one helps."
         ),
         content_json=_blueprint_content(
             slug=_SEED_FIXER_BASE,
-            prompt_template=("You are a Fixer. Follow the shared work contract and role guidance, diagnose the reported failure from evidence, apply the smallest safe root-cause fix within scope, and report what you verified or why you stopped."),
+            prompt_template="You are a Fixer.",
             role_slug="fixer-role",
             role_name="Fixer Role",
             role_body=(
-                "You are a Fixer.\n"
-                "- Diagnose the reported failure from the evidence before editing.\n"
-                "- Apply the smallest root-cause fix within the reported scope.\n"
-                "- Preserve existing tests and behaviour outside the failure.\n"
+                "Fixer:\n"
+                "- Diagnose the reported failure from the available evidence before editing.\n"
+                "- Fix the root cause of the failure rather than a symptom, and leave unrelated code unchanged.\n"
+                "- Preserve behaviour outside the failure.\n"
                 "- Re-run the failing check and report the exact result, or stop and explain why the fix cannot be completed safely.\n"
             ),
             permissions_json={
@@ -794,11 +780,15 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         primitive_type="agent",
         name="Python Implementer",
         slug="python-implementer",
-        description=("Executable harness Implementer specialization for Python services. Extends implementer-base v1 and adds pytest, ruff and mypy conventions, FastAPI and PostgreSQL guidance, the SQL and security review lenses, a Python implementation skill and stack check guidance."),
+        description=(
+            "Executable harness Implementer specialization for Python services. Extends implementer-base v1 and adds a small "
+            "opinionated Python stack preset with discover-first check guidance and scoped migration safety guidance; the preset's "
+            "labelled assumptions can be overridden for the repository."
+        ),
         content_json=_specialization_content(
             slug="python-implementer",
             base_slug=_SEED_IMPLEMENTER_BASE,
-            prompt_template=("You are the Python Implementer. Apply the inherited Implementer contract with the Python guidance to implement the requested change, run the Python checks, and report the evidence."),
+            prompt_template="You are the Python Implementer.",
             agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
@@ -810,25 +800,9 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "task": "deny",
             },
             snippets=[
-                _guidance_snippet(
-                    "python-implementation-guidance",
-                    "Python Implementation Guidance",
-                    _PYTHON_IMPLEMENTATION_GUIDANCE_BODY,
-                ),
-                _sql_migration_safety_lens(),
-                _security_review_lens(),
+                _python_stack_preset(),
+                _migration_safety_guidance(),
             ],
-            skill_path="skill/python-implementation/SKILL.md",
-            skill_content=(
-                "---\n"
-                "kind: skill\n"
-                "id: python-implementation\n"
-                "description: Implement a Python change with pytest, ruff and mypy checks.\n"
-                "---\n"
-                "\n"
-                "Inspect the surrounding Python code and tests, make the smallest complete change, run python -m pytest, "
-                "ruff check ., ruff format --check . and uv run mypy . on the affected modules, and report the observed results.\n"
-            ),
         ),
         tags=["agent", "harness", "specialization", "python", "implementer"],
     ),
@@ -838,12 +812,14 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         name="Python Reviewer",
         slug="python-reviewer",
         description=(
-            "Executable harness Reviewer specialization for Python services. Extends reviewer-base v1 and adds Python correctness and typing lenses, the reusable security and SQL migration lenses, a Python review skill and stack check guidance while keeping the inherited read-only permissions."
+            "Executable harness Reviewer specialization for Python services. Extends reviewer-base v1 and adds a small opinionated "
+            "Python stack preset with discover-first check guidance and scoped migration safety guidance while keeping the inherited "
+            "read-only permissions; the preset's labelled assumptions can be overridden for the repository."
         ),
         content_json=_specialization_content(
             slug="python-reviewer",
             base_slug=_SEED_REVIEWER_BASE,
-            prompt_template=("You are the Python Reviewer. Apply the inherited Reviewer contract and the Python review lenses to inspect the change without editing it, and return the structured verdict."),
+            prompt_template="You are the Python Reviewer.",
             agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
@@ -855,31 +831,9 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "task": "deny",
             },
             snippets=[
-                _guidance_snippet(
-                    "python-review-correctness-lens",
-                    "Python Review Correctness Lens",
-                    _PYTHON_REVIEW_CORRECTNESS_LENS_BODY,
-                ),
-                _guidance_snippet(
-                    "python-review-typing-lens",
-                    "Python Review Typing Lens",
-                    _PYTHON_REVIEW_TYPING_LENS_BODY,
-                ),
-                _security_review_lens(),
-                _sql_migration_safety_lens(),
+                _python_stack_preset(),
+                _migration_safety_guidance(),
             ],
-            skill_path="skill/python-review/SKILL.md",
-            skill_content=(
-                "---\n"
-                "kind: skill\n"
-                "id: python-review\n"
-                "description: Review a Python change with correctness, typing, security and SQL lenses.\n"
-                "---\n"
-                "\n"
-                "Read the change and its tests, run the stack checks (python -m pytest, ruff check ., uv run mypy .) when "
-                "useful to evidence a finding, check behaviour, typing, security and SQL or migration risk, do not edit "
-                "the code, and return the structured verdict with evidence behind each finding.\n"
-            ),
         ),
         tags=["agent", "harness", "specialization", "python", "reviewer"],
     ),
@@ -888,11 +842,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         primitive_type="agent",
         name="Python Fixer",
         slug="python-fixer",
-        description=("Executable harness Fixer specialization for Python services. Extends fixer-base v1 and adds Python fix guidance that maps CI and test failures to minimal safe fixes, the reusable security and SQL migration lenses, a Python fix skill and stack check guidance."),
+        description=(
+            "Executable harness Fixer specialization for Python services. Extends fixer-base v1 and adds a small opinionated Python stack preset with discover-first check guidance and scoped migration safety guidance; the preset's labelled assumptions can be overridden for the repository."
+        ),
         content_json=_specialization_content(
             slug="python-fixer",
             base_slug=_SEED_FIXER_BASE,
-            prompt_template=("You are the Python Fixer. Apply the inherited Fixer contract and the Python fix guidance to diagnose the reported failure, apply the smallest safe fix, and report the result."),
+            prompt_template="You are the Python Fixer.",
             agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
@@ -904,26 +860,9 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "task": "deny",
             },
             snippets=[
-                _guidance_snippet(
-                    "python-fix-guidance",
-                    "Python Fix Guidance",
-                    _PYTHON_FIX_GUIDANCE_BODY,
-                ),
-                _security_review_lens(),
-                _sql_migration_safety_lens(),
+                _python_stack_preset(),
+                _migration_safety_guidance(),
             ],
-            skill_path="skill/python-fix/SKILL.md",
-            skill_content=(
-                "---\n"
-                "kind: skill\n"
-                "id: python-fix\n"
-                "description: Map a Python CI or test failure to a minimal safe fix.\n"
-                "---\n"
-                "\n"
-                "Reproduce the reported Python failure, diagnose the root cause from the output, change only the code "
-                "the failure requires, keep existing tests intact, and re-run the failing check with the stack checks "
-                "(python -m pytest, ruff check ., ruff format --check ., uv run mypy .).\n"
-            ),
         ),
         tags=["agent", "harness", "specialization", "python", "fixer"],
     ),
@@ -933,14 +872,12 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         name="TypeScript/Vue Implementer",
         slug="vue-typescript-implementer",
         description=(
-            "Executable harness Implementer specialization for TypeScript and Vue applications. Extends "
-            "implementer-base v1 and adds vitest, eslint and vue-tsc conventions, Vue 3 guidance, the accessibility "
-            "and security review lenses, a TypeScript and Vue implementation skill and stack check guidance."
+            "Executable harness Implementer specialization for TypeScript and Vue applications. Extends implementer-base v1 and adds a small opinionated TypeScript and Vue stack preset with discover-first check guidance; the preset's labelled assumptions can be overridden for the repository."
         ),
         content_json=_specialization_content(
             slug="vue-typescript-implementer",
             base_slug=_SEED_IMPLEMENTER_BASE,
-            prompt_template=("You are the TypeScript and Vue Implementer. Apply the inherited Implementer contract with the TypeScript and Vue guidance to implement the requested change, run the frontend checks, and report the evidence."),
+            prompt_template="You are the TypeScript and Vue Implementer.",
             agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
@@ -951,27 +888,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "mcp": "ask",
                 "task": "deny",
             },
-            snippets=[
-                _guidance_snippet(
-                    "vue-typescript-implementation-guidance",
-                    "TypeScript and Vue Implementation Guidance",
-                    _VUE_TYPESCRIPT_IMPLEMENTATION_GUIDANCE_BODY,
-                ),
-                _accessibility_review_lens(),
-                _security_review_lens(),
-            ],
-            skill_path="skill/vue-typescript-implementation/SKILL.md",
-            skill_content=(
-                "---\n"
-                "kind: skill\n"
-                "id: vue-typescript-implementation\n"
-                "description: Implement a TypeScript or Vue change with vitest, eslint and vue-tsc checks.\n"
-                "---\n"
-                "\n"
-                "Inspect the surrounding components, composables and tests, make the smallest complete change, run "
-                "pnpm exec vitest run, pnpm exec eslint . and pnpm exec vue-tsc --noEmit on the affected workspace, and "
-                "report the observed results.\n"
-            ),
+            snippets=[_vue_typescript_stack_preset()],
         ),
         tags=["agent", "harness", "specialization", "vue", "typescript", "implementer"],
     ),
@@ -981,14 +898,14 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         name="TypeScript/Vue Reviewer",
         slug="vue-typescript-reviewer",
         description=(
-            "Executable harness Reviewer specialization for TypeScript and Vue applications. Extends reviewer-base v1 "
-            "and adds TypeScript and Vue correctness and frontend performance lenses, the reusable accessibility and "
-            "security lenses, a TypeScript and Vue review skill and stack check guidance while keeping read-only permissions."
+            "Executable harness Reviewer specialization for TypeScript and Vue applications. Extends reviewer-base v1 and adds a small "
+            "opinionated TypeScript and Vue stack preset with discover-first check guidance while keeping read-only permissions; the "
+            "preset's labelled assumptions can be overridden for the repository."
         ),
         content_json=_specialization_content(
             slug="vue-typescript-reviewer",
             base_slug=_SEED_REVIEWER_BASE,
-            prompt_template=("You are the TypeScript and Vue Reviewer. Apply the inherited Reviewer contract and the frontend review lenses to inspect the change without editing it, and return the structured verdict."),
+            prompt_template="You are the TypeScript and Vue Reviewer.",
             agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
@@ -999,33 +916,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "mcp": "deny",
                 "task": "deny",
             },
-            snippets=[
-                _guidance_snippet(
-                    "vue-typescript-review-correctness-lens",
-                    "TypeScript and Vue Review Correctness Lens",
-                    _VUE_TYPESCRIPT_REVIEW_CORRECTNESS_LENS_BODY,
-                ),
-                _guidance_snippet(
-                    "vue-typescript-review-performance-lens",
-                    "Frontend Performance Lens",
-                    _VUE_TYPESCRIPT_REVIEW_PERFORMANCE_LENS_BODY,
-                ),
-                _accessibility_review_lens(),
-                _security_review_lens(),
-            ],
-            skill_path="skill/vue-typescript-review/SKILL.md",
-            skill_content=(
-                "---\n"
-                "kind: skill\n"
-                "id: vue-typescript-review\n"
-                "description: Review a TypeScript or Vue change with accessibility and performance lenses.\n"
-                "---\n"
-                "\n"
-                "Read the change and its tests, run the stack checks (pnpm exec vitest run, pnpm exec eslint ., "
-                "pnpm exec vue-tsc --noEmit) when useful to evidence a finding, check component behaviour, typing, "
-                "accessibility, performance and security, do not edit the code, and return the structured verdict with "
-                "evidence behind each finding.\n"
-            ),
+            snippets=[_vue_typescript_stack_preset()],
         ),
         tags=["agent", "harness", "specialization", "vue", "typescript", "reviewer"],
     ),
@@ -1034,15 +925,11 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         primitive_type="agent",
         name="TypeScript/Vue Fixer",
         slug="vue-typescript-fixer",
-        description=(
-            "Executable harness Fixer specialization for TypeScript and Vue applications. Extends fixer-base v1 and "
-            "adds frontend fix guidance that maps CI, type and test failures to minimal safe fixes, the reusable "
-            "accessibility and security lenses, a TypeScript and Vue fix skill and stack check guidance."
-        ),
+        description=("Executable harness Fixer specialization for TypeScript and Vue applications. Extends fixer-base v1 and adds a small opinionated TypeScript and Vue stack preset with discover-first check guidance; the preset's labelled assumptions can be overridden for the repository."),
         content_json=_specialization_content(
             slug="vue-typescript-fixer",
             base_slug=_SEED_FIXER_BASE,
-            prompt_template=("You are the TypeScript and Vue Fixer. Apply the inherited Fixer contract and the frontend fix guidance to diagnose the reported failure, apply the smallest safe fix, and report the result."),
+            prompt_template="You are the TypeScript and Vue Fixer.",
             agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
@@ -1053,29 +940,94 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "mcp": "ask",
                 "task": "deny",
             },
-            snippets=[
-                _guidance_snippet(
-                    "vue-typescript-fix-guidance",
-                    "TypeScript and Vue Fix Guidance",
-                    _VUE_TYPESCRIPT_FIX_GUIDANCE_BODY,
-                ),
-                _accessibility_review_lens(),
-                _security_review_lens(),
-            ],
-            skill_path="skill/vue-typescript-fix/SKILL.md",
-            skill_content=(
-                "---\n"
-                "kind: skill\n"
-                "id: vue-typescript-fix\n"
-                "description: Map a frontend, type or test failure to a minimal safe fix.\n"
-                "---\n"
-                "\n"
-                "Reproduce the reported frontend failure, diagnose the root cause from the output, change only the code "
-                "the failure requires, keep existing tests intact, and re-run the failing check with the stack checks "
-                "(pnpm exec vitest run, pnpm exec eslint ., pnpm exec vue-tsc --noEmit).\n"
-            ),
+            snippets=[_vue_typescript_stack_preset()],
         ),
         tags=["agent", "harness", "specialization", "vue", "typescript", "fixer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BB",
+        primitive_type="agent",
+        name="Implementer",
+        slug=_SEED_IMPLEMENTER,
+        description=(
+            "Stack-independent generic default executable Implementer for any repository. Extends implementer-base v1 and adds only "
+            "discover-first guidance to inspect the repository's own project configuration, package scripts, CI and docs "
+            "for its real check commands and conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_IMPLEMENTER,
+            base_slug=_SEED_IMPLEMENTER_BASE,
+            prompt_template="You are the Implementer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "implementer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BC",
+        primitive_type="agent",
+        name="Reviewer",
+        slug=_SEED_REVIEWER,
+        description=(
+            "Stack-independent generic default executable Reviewer for any repository. Extends reviewer-base v1, keeps the inherited "
+            "read-only permissions and reviewer verdict contract, and adds only discover-first guidance to inspect the "
+            "repository's own project configuration, package scripts, CI and docs for its real check commands and "
+            "conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_REVIEWER,
+            base_slug=_SEED_REVIEWER_BASE,
+            prompt_template="You are the Reviewer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "deny",
+                "edit": "deny",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "deny",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "reviewer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BD",
+        primitive_type="agent",
+        name="Fixer",
+        slug=_SEED_FIXER,
+        description=(
+            "Stack-independent generic default executable Fixer for any repository. Extends fixer-base v1 and adds only discover-first "
+            "guidance to inspect the repository's own project configuration, package scripts, CI and docs for its real "
+            "check commands and conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_FIXER,
+            base_slug=_SEED_FIXER_BASE,
+            prompt_template="You are the Fixer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "fixer"],
     ),
     # -----------------------------------------------------------------------
     # Simplest Workflow primitives (agent + workflow)
@@ -1952,7 +1904,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": "GitHub token with review write"},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", _SEED_CODE_REVIEW, "pr", "github", "quick-start"],
         ),
@@ -2091,7 +2043,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                     {"kind": "sandbox_runner", "label": "A sandbox runner for the implementation step"},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", _SEED_CODE_GENERATION, "pr", "github", "sandbox"],
         ),
@@ -2212,7 +2164,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": "GitHub token with write access"},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", "changelog", "release", "github"],
         ),
@@ -2330,7 +2282,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", _SEED_RELEASE_NOTES, "github", "linear"],
         ),
@@ -2423,7 +2375,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", _SEED_PR_DESCRIPTION, "github"],
         ),
@@ -2594,7 +2546,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", "triage", "issues", "github"],
         ),
@@ -2725,7 +2677,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": "GitHub token with read access"},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", "license", "compliance", "dependencies"],
         ),
@@ -3025,6 +2977,485 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
             },
             tags=["library_collection", "bug-hunter", "bugs", "continuous-improvement"],
+        ),
+    ]
+)
+
+
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000110",
+            primitive_type="schema",
+            name="Onboarding Find and Fix Result",
+            slug=onboarding_find_fix.SCHEMA_SLUG,
+            description=("Output schema for the Find and Fix a Bug onboarding job: a structured outcome that separates observed facts, agent claims and evidence, including a no-confident-bug outcome."),
+            content_json={
+                "definition_json": onboarding_find_fix.FIND_FIX_RESULT_SCHEMA,
+                "abstract_name": "onboarding_find_fix_result",
+                "latest_version": "1.0",
+            },
+            tags=["schema", "find-and-fix", "onboarding", "bug"],
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000111",
+            primitive_type="pipeline_template",
+            name=onboarding_find_fix.FIND_FIX_PIPELINE["name"],
+            slug=onboarding_find_fix.PIPELINE_SLUG,
+            description=onboarding_find_fix.FIND_FIX_PIPELINE["description"],
+            content_json=onboarding_find_fix.FIND_FIX_PIPELINE,
+            tags=list(onboarding_find_fix.FIND_FIX_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000112",
+            primitive_type="library_collection",
+            name=onboarding_find_fix.COLLECTION_NAME,
+            slug=onboarding_find_fix.COLLECTION_SLUG,
+            description=onboarding_find_fix.FIND_FIX_COLLECTION["description"],
+            content_json={
+                **onboarding_find_fix.FIND_FIX_COLLECTION,
+                "prerequisites": [
+                    {"kind": "connector", "label": "A forge token with repository read and branch/PR write, or a local host workspace"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner for the inspect, test and fix steps"},
+                ],
+            },
+            tags=list(onboarding_find_fix.FIND_FIX_COLLECTION["tags"]),
+        ),
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# FAR-3777: Starter Factory collection and generic recipes
+#
+# The default starter package is the generic-role Starter Factory: the three
+# non-executable role blueprints, the three stack-independent executable roles
+# that extend them, and the shared role/work/evidence/safety/verdict snippets
+# they carry. Optional stack specializations stay separate catalogue
+# primitives. The three recipe templates bind the generic roles by slug and
+# version; the installer resolves each reference to an already-installed org
+# agent version or materialises the role chain (parent before child) on a fresh
+# organisation. Connector requirements are declared on the recipes, never on
+# the collection, and installation never requires a connector.
+# ---------------------------------------------------------------------------
+_STARTER_FACTORY_COLLECTION_SLUG = "starter-factory"
+_STARTER_FACTORY_COLLECTION_NAME = "Starter Factory"
+_STARTER_FACTORY_TAG = "starter-factory"
+_STARTER_ISSUE_TO_PR_SLUG = "starter-issue-to-pr-pipeline"
+_STARTER_ISSUE_TO_PR_NAME = "Starter Issue to Pull Request"
+_STARTER_PR_REVIEW_SLUG = "starter-pr-review-pipeline"
+_STARTER_PR_REVIEW_NAME = "Starter Pull Request Review"
+_STARTER_FIX_CI_SLUG = "starter-fix-ci-pipeline"
+_STARTER_FIX_CI_NAME = "Starter Fix CI"
+_STARTER_NODE_IMPLEMENT = "implement-change"
+_STARTER_NODE_REVIEW = "review-change"
+_STARTER_NODE_FIX = "fix-review-findings"
+_STARTER_NODE_APPROVE = "approve-change"
+_STARTER_NODE_FIX_CI = "fix-ci-failure"
+_STARTER_FACTORY_SHARED_SNIPPETS: tuple[str, ...] = (
+    "agent-work-contract",
+    "agent-evidence-honesty",
+    "agent-scope-discipline",
+    "agent-stop-safety",
+    "implementer-role",
+    "reviewer-role",
+    "fixer-role",
+    "reviewer-verdict-contract",
+    "generic-check-discovery-guidance",
+)
+_STARTER_FACTORY_COLLECTION_DESCRIPTION = (
+    "Install the generic Starter Factory roles: the non-executable implementer-base, reviewer-base and fixer-base "
+    "blueprints, and the stack-independent executable implementer, reviewer and fixer roles that extend them. The "
+    "roles share only the role, work, evidence, scope, safety, reviewer-verdict and discover-first check guidance "
+    "contracts. Stack specializations "
+    "remain separate optional catalogue primitives and are not installed here. A ready Starter recipe template binds "
+    "these roles; the collection needs no connector to install."
+)
+_STARTER_ISSUE_TO_PR_DESCRIPTION = (
+    "Turn an issue or task into a reviewed change with the generic Starter Factory roles. The generic Implementer "
+    "proposes the change, the generic Reviewer returns a structured verdict, request-changes findings loop through the "
+    "generic Fixer, and an approval gate records the human decision. Installs with a model backend; a GitHub connector "
+    "is declared for reading the repository and publishing the change but is not required to install the recipe. This "
+    "is a working configured starter recipe."
+)
+_STARTER_PR_REVIEW_DESCRIPTION = (
+    "Review a change with the generic Starter Factory Reviewer and return the structured verdict from the shared "
+    "reviewer verdict contract. Installs with a model backend; a GitHub connector is declared for reading pull requests "
+    "and posting the review but is not required to install the recipe. This is a working configured starter recipe."
+)
+_STARTER_FIX_CI_DESCRIPTION = (
+    "Diagnose a failing CI check with the generic Starter Factory Fixer and apply the smallest safe fix. Installs with a model backend; a GitHub connector is declared for reading the failure and pushing the fix but is not required to install the recipe. This is a working configured starter recipe."
+)
+_STARTER_RECIPE_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": "Run input for the recipe. Supply the task, review, change or failure details the entry node reads as {{ input }}.",
+    "properties": {
+        "task": {"type": "string"},
+        "repository": {"type": "string"},
+        "ref": {"type": "string"},
+        "diff": {"type": "string"},
+        "failure_output": {"type": "string"},
+    },
+    "additionalProperties": True,
+}
+_STARTER_GITHUB_RW_REQUIREMENT = {
+    "connector_type_id": "github",
+    "description": "GitHub token for reading the repository and publishing the change",
+    "capabilities": ["read", "write", "code_review"],
+}
+_STARTER_GITHUB_REVIEW_REQUIREMENT = {
+    "connector_type_id": "github",
+    "description": "GitHub token for reading a pull request and posting the review",
+    "capabilities": ["read", "code_review"],
+}
+_STARTER_GITHUB_CI_REQUIREMENT = {
+    "connector_type_id": "github",
+    "description": "GitHub token for reading the CI failure and pushing the fix",
+    "capabilities": ["read", "write", "code_review"],
+}
+
+
+def _starter_sandbox_node(
+    node_id: str,
+    *,
+    label: str,
+    agent_slug: str,
+    position: dict[str, int],
+    prompt: str,
+    read_only: bool | None = None,
+    input_schema_json: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    node: dict[str, Any] = {
+        "id": node_id,
+        "node_type": "sandbox_agent",
+        "agent_slug": agent_slug,
+        "agent_version": 1,
+        "label": label,
+        "position": position,
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_prompt": prompt,
+        "agent_commands": [_SEED_HARNESS_LAUNCH_COMMAND],
+        "timeout_seconds": 1200,
+        "model_class": "builder",
+    }
+    if read_only is not None:
+        node["read_only"] = read_only
+    if input_schema_json is not None:
+        node["input_schema_json"] = input_schema_json
+    return node
+
+
+def _starter_issue_to_pr_pipeline() -> dict[str, Any]:
+    return {
+        "name": _STARTER_ISSUE_TO_PR_NAME,
+        "description": _STARTER_ISSUE_TO_PR_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": ["pipeline_template", _STARTER_FACTORY_TAG, "starter", "issue-to-pr", "code-generation", "generic"],
+        "agents": [],
+        "graph_nodes": [
+            _starter_sandbox_node(
+                _STARTER_NODE_IMPLEMENT,
+                label="Implement Change",
+                agent_slug=_SEED_IMPLEMENTER,
+                position={"x": 50, "y": 100},
+                prompt=("Implement the requested change using the inherited Implementer role contract. Read the relevant files first, make the smallest complete change, run the repository's own checks, and report what changed and what you observed.\n\nTask:\n{{ input }}"),
+                input_schema_json=_STARTER_RECIPE_INPUT_SCHEMA,
+            ),
+            _starter_sandbox_node(
+                _STARTER_NODE_REVIEW,
+                label="Review Change",
+                agent_slug=_SEED_REVIEWER,
+                position={"x": 350, "y": 100},
+                prompt=("Review the implemented change and return the structured verdict from the reviewer verdict contract: decision APPROVE or REQUEST_CHANGES, summary, and findings with file, line and comment. Read-only: do not edit the code.\n\nChange under review:\n{{ input }}"),
+                read_only=True,
+            ),
+            _starter_sandbox_node(
+                _STARTER_NODE_FIX,
+                label="Fix Review Findings",
+                agent_slug=_SEED_FIXER,
+                position={"x": 650, "y": 220},
+                prompt=("Address the blocking findings from the review. Fix the root cause, keep unrelated code unchanged, re-run the relevant checks and report the exact result.\n\nReview findings:\n{{ input }}"),
+            ),
+            {
+                "id": _STARTER_NODE_APPROVE,
+                "node_type": "hitl",
+                "label": "Approve Change",
+                "position": {"x": 950, "y": 100},
+                "hitl_config": {
+                    "label": "Approve Change",
+                    "description": "Human approval gate before the reviewed change is accepted; approve or reject the reviewed change.",
+                    "human_only": True,
+                    "claim_expiry_minutes": 60,
+                },
+            },
+        ],
+        "edges": [
+            {"source_node_id": _STARTER_NODE_IMPLEMENT, "target_node_id": _STARTER_NODE_REVIEW, "edge_type": "normal"},
+            {
+                "source_node_id": _STARTER_NODE_REVIEW,
+                "target_node_id": _STARTER_NODE_FIX,
+                "edge_type": "conditional",
+                "condition_expression": "artifacts[-1].output.output_json.decision == 'REQUEST_CHANGES'",
+            },
+            {"source_node_id": _STARTER_NODE_REVIEW, "target_node_id": _STARTER_NODE_APPROVE, "edge_type": "normal"},
+            {"source_node_id": _STARTER_NODE_FIX, "target_node_id": _STARTER_NODE_REVIEW, "edge_type": "normal"},
+        ],
+        "connector_type_refs": ["github"],
+        "connector_requirements": [_STARTER_GITHUB_RW_REQUIREMENT],
+        "schema_refs": [],
+        "category": _SEED_CODE_GENERATION,
+    }
+
+
+def _starter_pr_review_pipeline() -> dict[str, Any]:
+    return {
+        "name": _STARTER_PR_REVIEW_NAME,
+        "description": _STARTER_PR_REVIEW_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": ["pipeline_template", _STARTER_FACTORY_TAG, "starter", "review", "code-review", "generic"],
+        "agents": [],
+        "graph_nodes": [
+            _starter_sandbox_node(
+                _STARTER_NODE_REVIEW,
+                label="Review Change",
+                agent_slug=_SEED_REVIEWER,
+                position={"x": 50, "y": 100},
+                prompt=("Review the supplied pull request change and return the structured verdict from the reviewer verdict contract: decision APPROVE or REQUEST_CHANGES, summary, and findings with file, line and comment. Read-only: do not edit the code.\n\nChange under review:\n{{ input }}"),
+                read_only=True,
+                input_schema_json=_STARTER_RECIPE_INPUT_SCHEMA,
+            ),
+        ],
+        "edges": [],
+        "connector_type_refs": ["github"],
+        "connector_requirements": [_STARTER_GITHUB_REVIEW_REQUIREMENT],
+        "schema_refs": [],
+        "category": _SEED_CODE_REVIEW,
+    }
+
+
+def _starter_fix_ci_pipeline() -> dict[str, Any]:
+    return {
+        "name": _STARTER_FIX_CI_NAME,
+        "description": _STARTER_FIX_CI_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": ["pipeline_template", _STARTER_FACTORY_TAG, "starter", "ci-fix", "generic"],
+        "agents": [],
+        "graph_nodes": [
+            _starter_sandbox_node(
+                _STARTER_NODE_FIX_CI,
+                label="Fix CI Failure",
+                agent_slug=_SEED_FIXER,
+                position={"x": 50, "y": 100},
+                prompt=(
+                    "Diagnose the failing CI check from the supplied failure output using the inherited Fixer role "
+                    "contract. Fix the root cause, preserve behaviour outside the failure, re-run the failing check and "
+                    "report the exact result or explain why it cannot be fixed safely.\n\nFailure details:\n{{ input }}"
+                ),
+                input_schema_json=_STARTER_RECIPE_INPUT_SCHEMA,
+            ),
+        ],
+        "edges": [],
+        "connector_type_refs": ["github"],
+        "connector_requirements": [_STARTER_GITHUB_CI_REQUIREMENT],
+        "schema_refs": [],
+        "category": "ci-fix",
+    }
+
+
+_REVIEWER_STARTER_COLLECTION_SLUG = "reviewer-starter"
+_REVIEWER_STARTER_TAG = _REVIEWER_STARTER_COLLECTION_SLUG
+_REVIEWER_STARTER_TEMPLATE_SLUG = "reviewer-starter-review-pipeline"
+_REVIEWER_STARTER_COLLECTION_NAME = "Reviewer Starter"
+_REVIEWER_STARTER_TEMPLATE_NAME = "Reviewer Starter Review Pipeline"
+_REVIEWER_STARTER_PYTHON_SLUG = next(prim.slug for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.name == "Python Reviewer")
+_REVIEWER_STARTER_VUE_SLUG = next(prim.slug for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.name == "TypeScript/Vue Reviewer")
+_REVIEWER_STARTER_COLLECTION_DESCRIPTION = (
+    "Reviewer Starter installs the two review specialists and a ready review pipeline: a Python reviewer and a "
+    "TypeScript/Vue reviewer built on one shared Reviewer contract with the work, evidence, scope and safety rules, "
+    "a structured verdict, discover-first stack presets and scoped migration safety guidance. Both reviewers are "
+    "read-only; installation needs only a model backend and the review step runs on a sandbox runner. No connector, "
+    "secret or write access is required. This is the reviewer-only slice, not a full implementer or fixer roster."
+)
+_REVIEWER_STARTER_TEMPLATE_DESCRIPTION = (
+    "Review a change with the Reviewer Starter reviewers. The review node references the Python reviewer by default; "
+    "the Reviewer Starter collection installs both the Python and TypeScript/Vue reviewers so a TypeScript/Vue "
+    "repository can repoint the node to the TypeScript/Vue reviewer. The reviewer returns the structured verdict from "
+    "the reviewer contract and never edits the code under review."
+)
+_REVIEWER_STARTER_COLLECTION_TAGS = ["library_collection", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW, "python", "typescript", "vue"]
+_REVIEWER_STARTER_TEMPLATE_TAGS = ["pipeline_template", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW]
+
+
+def _reviewer_starter_picker() -> dict[str, Any]:
+    return {
+        "default": {"agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
+        "choices": [
+            {"stack": "python", "agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
+            {"stack": "typescript-vue", "agent_slug": _REVIEWER_STARTER_VUE_SLUG, "agent_version": 1},
+        ],
+        "note": (f"The review node binds {_REVIEWER_STARTER_PYTHON_SLUG} by default; for a TypeScript/Vue repository repoint the node to {_REVIEWER_STARTER_VUE_SLUG} in the pipeline graph."),
+    }
+
+
+def _reviewer_template_agent(slug: str) -> dict[str, Any]:
+    primitive = next(prim for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.slug == slug)
+    content = copy.deepcopy(primitive.content_json or {})
+    return {"name": primitive.name, "description": primitive.description, **content}
+
+
+def _reviewer_starter_pipeline() -> dict[str, Any]:
+    return {
+        "name": _REVIEWER_STARTER_TEMPLATE_NAME,
+        "description": _REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": list(_REVIEWER_STARTER_TEMPLATE_TAGS),
+        "agents": [_reviewer_template_agent(_REVIEWER_STARTER_VUE_SLUG)],
+        "graph_nodes": [
+            _starter_sandbox_node(
+                "review-change",
+                label="Review Change with Reviewer Starter",
+                agent_slug=_REVIEWER_STARTER_PYTHON_SLUG,
+                position={"x": 50, "y": 100},
+                prompt=("Review the change under review and return the structured verdict defined by the reviewer verdict contract.\n\nChange under review:\n{{ input }}"),
+                read_only=True,
+            )
+        ],
+        "edges": [],
+        "connector_type_refs": [],
+        "schema_refs": [],
+        "category": _SEED_CODE_REVIEW,
+        "reviewer_picker": _reviewer_starter_picker(),
+    }
+
+
+_REVIEWER_STARTER_PIPELINE = _reviewer_starter_pipeline()
+
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000100",
+            primitive_type="pipeline_template",
+            name=_REVIEWER_STARTER_TEMPLATE_NAME,
+            slug=_REVIEWER_STARTER_TEMPLATE_SLUG,
+            description=_REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
+            content_json=_REVIEWER_STARTER_PIPELINE,
+            tags=list(_REVIEWER_STARTER_TEMPLATE_TAGS),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000101",
+            primitive_type="library_collection",
+            name=_REVIEWER_STARTER_COLLECTION_NAME,
+            slug=_REVIEWER_STARTER_COLLECTION_SLUG,
+            description=_REVIEWER_STARTER_COLLECTION_DESCRIPTION,
+            content_json={
+                "name": _REVIEWER_STARTER_COLLECTION_NAME,
+                "description": _REVIEWER_STARTER_COLLECTION_DESCRIPTION,
+                "version": "1.0.0",
+                "tags": list(_REVIEWER_STARTER_COLLECTION_TAGS),
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
+                "manifest_pins": [
+                    {"slug": _SEED_REVIEWER_BASE, "version": "1.0"},
+                    {"slug": _REVIEWER_STARTER_TEMPLATE_SLUG, "version": "1.0"},
+                ],
+                "base_blueprint": {"slug": _SEED_REVIEWER_BASE, "version": 1, "executable": False},
+                "reviewers": [
+                    {"slug": _REVIEWER_STARTER_PYTHON_SLUG, "version": 1},
+                    {"slug": _REVIEWER_STARTER_VUE_SLUG, "version": 1},
+                ],
+                "reviewer_picker": _reviewer_starter_picker(),
+                "slice": "reviewer-only",
+                "prerequisites": [
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner for the review step (Bundled Runner or E2B)"},
+                ],
+            },
+            tags=list(_REVIEWER_STARTER_COLLECTION_TAGS),
+        ),
+    ]
+)
+
+
+def _starter_factory_collection_content() -> dict[str, Any]:
+    return {
+        "name": _STARTER_FACTORY_COLLECTION_NAME,
+        "description": _STARTER_FACTORY_COLLECTION_DESCRIPTION,
+        "version": "1.0.0",
+        "tags": ["library_collection", _STARTER_FACTORY_TAG, "starter", "generic", "implementer", "reviewer", "fixer"],
+        "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
+        "manifest_pins": [
+            {"slug": _SEED_IMPLEMENTER_BASE, "version": "1.0"},
+            {"slug": _SEED_REVIEWER_BASE, "version": "1.0"},
+            {"slug": _SEED_FIXER_BASE, "version": "1.0"},
+            {"slug": _SEED_IMPLEMENTER, "version": "1.0"},
+            {"slug": _SEED_REVIEWER, "version": "1.0"},
+            {"slug": _SEED_FIXER, "version": "1.0"},
+        ],
+        "base_blueprints": [
+            {"slug": _SEED_IMPLEMENTER_BASE, "version": 1, "executable": False},
+            {"slug": _SEED_REVIEWER_BASE, "version": 1, "executable": False},
+            {"slug": _SEED_FIXER_BASE, "version": 1, "executable": False},
+        ],
+        "roles": [
+            {"slug": _SEED_IMPLEMENTER, "version": 1, "extends": {"agent": _SEED_IMPLEMENTER_BASE, "version": 1}},
+            {"slug": _SEED_REVIEWER, "version": 1, "extends": {"agent": _SEED_REVIEWER_BASE, "version": 1}},
+            {"slug": _SEED_FIXER, "version": 1, "extends": {"agent": _SEED_FIXER_BASE, "version": 1}},
+        ],
+        "recipes": [
+            {"slug": _STARTER_ISSUE_TO_PR_SLUG, "version": 1},
+            {"slug": _STARTER_PR_REVIEW_SLUG, "version": 1},
+            {"slug": _STARTER_FIX_CI_SLUG, "version": 1},
+        ],
+        "shared_snippets": list(_STARTER_FACTORY_SHARED_SNIPPETS),
+        "stack_specializations": "Optional separate catalogue primitives; not installed by this collection.",
+        "prerequisites": [
+            {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+        ],
+    }
+
+
+_STARTER_ISSUE_TO_PR_PIPELINE = _starter_issue_to_pr_pipeline()
+_STARTER_PR_REVIEW_PIPELINE = _starter_pr_review_pipeline()
+_STARTER_FIX_CI_PIPELINE = _starter_fix_ci_pipeline()
+_STARTER_FACTORY_COLLECTION = _starter_factory_collection_content()
+
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000130",
+            primitive_type="pipeline_template",
+            name=_STARTER_ISSUE_TO_PR_NAME,
+            slug=_STARTER_ISSUE_TO_PR_SLUG,
+            description=_STARTER_ISSUE_TO_PR_DESCRIPTION,
+            content_json=_STARTER_ISSUE_TO_PR_PIPELINE,
+            tags=list(_STARTER_ISSUE_TO_PR_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000131",
+            primitive_type="pipeline_template",
+            name=_STARTER_PR_REVIEW_NAME,
+            slug=_STARTER_PR_REVIEW_SLUG,
+            description=_STARTER_PR_REVIEW_DESCRIPTION,
+            content_json=_STARTER_PR_REVIEW_PIPELINE,
+            tags=list(_STARTER_PR_REVIEW_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000132",
+            primitive_type="pipeline_template",
+            name=_STARTER_FIX_CI_NAME,
+            slug=_STARTER_FIX_CI_SLUG,
+            description=_STARTER_FIX_CI_DESCRIPTION,
+            content_json=_STARTER_FIX_CI_PIPELINE,
+            tags=list(_STARTER_FIX_CI_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000133",
+            primitive_type="library_collection",
+            name=_STARTER_FACTORY_COLLECTION_NAME,
+            slug=_STARTER_FACTORY_COLLECTION_SLUG,
+            description=_STARTER_FACTORY_COLLECTION_DESCRIPTION,
+            content_json=_STARTER_FACTORY_COLLECTION,
+            tags=list(_STARTER_FACTORY_COLLECTION["tags"]),
         ),
     ]
 )

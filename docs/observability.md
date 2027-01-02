@@ -5,6 +5,11 @@ Scope: **Farnalabs-operated deployments only** - `staging-control.farna.dev` and
 customer instance phones home, and no telemetry path in this document is active
 unless the operator explicitly configures it. Every default is "off".
 
+The optional agent trace reference (a run's typed link to the trace its harness
+wrote to the customer's own Langfuse) is a self-hosted product feature rather
+than Farnalabs-operated telemetry; see
+[operations/agent-trace-reference.md](operations/agent-trace-reference.md).
+
 ---
 
 ## 1. Telemetry defaults (air-gap safe)

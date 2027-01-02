@@ -55,6 +55,7 @@ ARG BOOTSTRAPPER_TARBALL=https://github.com/farnalabs/farna-bootstrapper/archive
 ARG BOOTSTRAPPER_TARBALL_SHA256=817f68b386844b2c1de6d9d3c89d0e69a15aae47d820bb81cfbcaaad1ca1a324
 ARG NODE_TARBALL_SHA256_X64=9aa8e9d2298ab68c600bd6fb86a6c13bce11a4eca1ba9b39d79fa021755d7c37
 ARG NODE_TARBALL_SHA256_ARM64=1bf1eb9ee63ffc4e5d324c0b9b62cf4a289f44332dfef9607cea1a0d9596ba6f
+ARG LANGFUSE_OPENCODE_PLUGIN_VERSION=0.7.0
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8 \
@@ -117,6 +118,14 @@ RUN set -eu; \
     npm ci --ignore-scripts; \
     npm run build; \
     npm prune --omit=dev --ignore-scripts; \
+    mkdir -p /opt/farna-opencode-plugins; \
+    npm install --prefix /opt/farna-opencode-plugins --ignore-scripts --no-audit --no-fund --no-save \
+      "@langfuse/opencode-observability-plugin@${LANGFUSE_OPENCODE_PLUGIN_VERSION}"; \
+    chmod -R a+rX /opt/farna-opencode-plugins; \
+    PLUGIN_DIR=/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin; \
+    test -f "${PLUGIN_DIR}/dist/index.js"; \
+    test "$(node -p "require('${PLUGIN_DIR}/package.json').version")" \
+      = "${LANGFUSE_OPENCODE_PLUGIN_VERSION}"; \
     npm cache clean --force; \
     test "$(node -p 'require("/opt/farna-bootstrapper/package.json").version')" = "${BOOTSTRAPPER_VERSION}"; \
     chmod 0755 /opt/farna-bootstrapper/dist/cli/main.js; \

@@ -149,7 +149,7 @@ class TestCatalogueMetadata:
                 assert reason is None
 
     def test_initial_optional_and_core_classification_is_exact(self) -> None:
-        assert frozenset({"api_key_grants", "autonomy_gating", "library_collection", "system_maps"}) == OPTIONAL_FEATURE_FLAGS
+        assert frozenset({"api_key_grants", "autonomy_gating", "library_collection", "system_maps", "typed_judge"}) == OPTIONAL_FEATURE_FLAGS
         assert frozenset({"dashboard_charts", "analytics_page", "user_scoped_mcp_keys", "webhook_notification_log", "farna_agents"}) == CORE_FEATURE_FLAGS
         assert (OPTIONAL_FEATURE_FLAGS | CORE_FEATURE_FLAGS) == ORG_ADMIN_SETTABLE_FLAGS
 

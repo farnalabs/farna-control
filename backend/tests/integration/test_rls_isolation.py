@@ -142,6 +142,9 @@ async def test_rls_policies_exist_on_all_org_scoped_tables(
         # org-only (the org-only policy applies to the other seven System Maps
         # tables).
         "system_maps",
+        # ADR 077 / FAR-3678 (0412): workspaces carries visibility/owner_team_id
+        # and is registered with rls_team_isolation (same predicate as pipelines).
+        "workspaces",
     }
 
     async with db_engine.connect() as conn:
@@ -434,7 +437,7 @@ async def test_strict_rls_tables_fail_closed_with_empty_org_context(
             )
             await conn.execute(
                 text(
-                    "INSERT INTO parameter_schemas (id, organisation_id, name, account_id, parameters) VALUES (:id, :oid, 'schema1', :aid, '[]'::json)",
+                    "INSERT INTO parameter_schemas (id, organisation_id, workspace_id, name, account_id, parameters) VALUES (:id, :oid, test_default_workspace(:oid), 'schema1', :aid, '[]'::json)",
                 ),
                 {"id": str(schema_id), "oid": str(org_id), "aid": str(account_id)},
             )
@@ -536,7 +539,11 @@ async def _seed_outputs_tenant(
             },
         )
         await conn.execute(
-            text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json)"),
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, workspace_id) VALUES (:id, :oid, :name, :aid, 10"
+                ", 30, 300, '{}'::json, '[]'::json, test_default_workspace(:oid))"
+            ),
             {
                 "id": str(pipeline_id),
                 "oid": str(org_id),
@@ -812,6 +819,8 @@ async def test_team_scoped_tables_have_no_org_only_policy(db_engine: AsyncEngine
         "mcp_servers",
         # FAR-2236 (0341): visibility/owner_team_id pair.
         "system_maps",
+        # ADR 077 / FAR-3678 (0412): visibility/owner_team_id pair.
+        "workspaces",
     }
     # Org-only by design: these tables carry ONLY rls_org_isolation and must
     # NOT gain a team/account policy. ``lifecycle_map_stages`` is a derived

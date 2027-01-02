@@ -14,6 +14,7 @@ from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.token_family import TokenFamily
+from farna.db.rls import bootstrap_read
 
 
 async def get_membership_by_account_and_org(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> OrgMembership | None:
@@ -38,6 +39,24 @@ async def list_memberships_for_account(session: AsyncSession, account_id: uuid.U
         stmt = stmt.where(OrgMembership.deactivated_at.is_(None))
     result = await session.execute(stmt.order_by(OrgMembership.joined_at))
     return list(result.scalars().all())
+
+
+async def list_account_org_ids(session: AsyncSession, account_id: uuid.UUID) -> set[uuid.UUID]:
+    """Every org the account has a membership in, removed (tombstoned) ones too.
+
+    A cross-org read pinned to one account, so it takes the scoped bootstrap
+    grant. The test-only generic backend's tenant filter ignores that grant and
+    narrows the result to the bound org, so call it before ``set_rls_org`` where
+    possible.
+    """
+    async with bootstrap_read(session):
+        memberships = await list_memberships_for_account(session, account_id)
+    return {membership.organisation_id for membership in memberships}
+
+
+async def has_membership_outside_org(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> bool:
+    """True when the account has any membership (tombstoned too) in another org."""
+    return bool(await list_account_org_ids(session, account_id) - {org_id})
 
 
 async def list_memberships_for_org(session: AsyncSession, org_id: uuid.UUID) -> list[OrgMembership]:

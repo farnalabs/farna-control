@@ -41,6 +41,19 @@ _T = TypeVar("_T")
 _LOG_COMPONENT = "core.library_service"
 
 
+def _register_onboarding_deliver_ticket_primitives() -> None:
+    from farna.core.library_service import onboarding_deliver_ticket
+    from farna.core.library_service._seed_data import _make_native
+
+    for primitive in onboarding_deliver_ticket.make_seed_primitives(_make_native):
+        _BUILTIN_PRIMITIVES.append(primitive)
+        _BUILTIN_BY_ID[primitive.id] = primitive
+        _BUILTIN_BY_SLUG[(primitive.primitive_type, primitive.slug)] = primitive
+
+
+_register_onboarding_deliver_ticket_primitives()
+
+
 __all__ = [
     "BUILTIN_ORG_ID",
     "CONTRIBUTION_DRAFT",
@@ -365,7 +378,7 @@ async def copy_to_adapt(
     org_role: str = "admin",
     via_mcp: bool = False,
 ) -> LibraryPrimitive:
-    """Clone a primitive into the org workspace.
+    """Clone a primitive into the organisation library.
 
     Raises BuiltinPrimitiveReadOnlyError if via_mcp=True and the source is a built-in primitive.
     Raises LookupError if the primitive does not exist.

@@ -373,6 +373,7 @@ def _make_snapshot() -> MagicMock:
     router_config = {"rules": [{"guard": "state.x == `1`", "target": "A"}]}
     snap.graph_json = {"nodes": [{"id": "R", "node_type": "router", "router_config": router_config}], "edges": []}
     snap.run_context_defaults = {}
+    snap.config_json = {}
     return snap
 
 

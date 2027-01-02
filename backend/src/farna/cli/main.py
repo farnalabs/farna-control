@@ -53,6 +53,9 @@ def _init_once_scrub_os_environment() -> None:
 _init_once_scrub_os_environment()
 
 
+_PACKAGE_NAME = "farna-control"
+
+
 def _normalise_argv0() -> None:
     """Present the program as ``farna-control`` when running through ``python3 -c``.
 
@@ -62,7 +65,7 @@ def _normalise_argv0() -> None:
     every help/usage line without touching the launcher or its shim (FAR-3042).
     """
     if sys.argv and sys.argv[0] == "-c":
-        sys.argv[0] = "farna-control"
+        sys.argv[0] = _PACKAGE_NAME
 
 
 def _init_once_normalise_argv0() -> None:
@@ -76,7 +79,6 @@ from farna.cli.backup import cli as _legacy_backup_cli  # noqa: E402 — must fo
 from farna.core.secret_patterns import WHOLESALE_REDACT_FIELDS, is_sensitive_field_name  # noqa: E402
 
 _DEFAULT_COMMAND = "backup"
-_PACKAGE_NAME = "farna-control"
 
 # Canonical sensitive-field vocabulary (single source of truth: FAR-2305), defined
 # in ``farna.credential_redaction`` and re-exported by ``farna.core.secret_patterns``.
@@ -910,18 +912,19 @@ def _follow_log(path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Service management (FAR-674 — systemd user unit, Linux only)
+# Service management (FAR-674 systemd user unit / launchd LaunchAgent;
+# FAR-2347 per-user Windows Task Scheduler task)
 # ---------------------------------------------------------------------------
 
 
 @cli.group("service")
 def service() -> None:
-    """Manage the OS service (a systemd USER unit; Linux + systemd only)."""
+    """Manage the per-user OS service: systemd USER unit (Linux), launchd LaunchAgent (macOS) or Task Scheduler task (Windows; no machine service)."""
     _scrub_for_launcher_command()
 
 
 def _service_install_callback() -> None:
-    """Install, enable + start the farna-control.service user unit (and linger)."""
+    """Install, enable + start the per-user service (systemd user unit + linger; launchd LaunchAgent; Windows Task Scheduler task)."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 
@@ -931,13 +934,16 @@ def _service_install_callback() -> None:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"installed {result.unit_path} (exec: {result.executable})")
     click.echo(f"unit enabled: {str(result.enabled).lower()}; started: {str(result.started).lower()}")
-    click.echo(f"linger: {str(result.linger_enabled).lower()}")
+    if result.linger_enabled is None:
+        click.echo("linger: not_applicable")
+    else:
+        click.echo(f"linger: {str(result.linger_enabled).lower()}")
     for warning in result.warnings:
         click.echo(f"warning: {warning}")
 
 
 def _service_uninstall_callback() -> None:
-    """Stop, disable and remove the farna-control.service user unit (best-effort)."""
+    """Stop, disable and remove the per-user service (systemd user unit, launchd LaunchAgent or Windows Task Scheduler task; best-effort)."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 
@@ -945,7 +951,10 @@ def _service_uninstall_callback() -> None:
         result = service_module.uninstall()
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
-    click.echo(f"uninstalled farna-control.service (removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, disabled: {str(result.disabled).lower()}, linger disabled: {str(result.linger_disabled).lower()})")
+    if service_module.is_windows():
+        click.echo(f"uninstalled Windows Task Scheduler task '{service_module.WINDOWS_TASK_NAME}' (XML removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, deleted: {str(result.disabled).lower()})")
+    else:
+        click.echo(f"uninstalled farna-control.service (removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, disabled: {str(result.disabled).lower()}, linger disabled: {str(result.linger_disabled).lower()})")
     for warning in result.warnings:
         click.echo(f"warning: {warning}")
 
@@ -965,7 +974,7 @@ service_uninstall = service.command("uninstall")(_service_uninstall_callback)
     help="Data dir override for the launcher-health section.",
 )
 def service_status(data_dir: Path | None) -> None:
-    """Show unit state, linger state and launcher health."""
+    """Show service state (unit/task), linger state and launcher health."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 
@@ -979,6 +988,9 @@ def service_status(data_dir: Path | None) -> None:
         click.echo(f"legacy unit: {legacy_unit} (migrated by the next `farna-control service install`)")
     click.echo(f"enabled: {payload.get('enabled')}")
     click.echo(f"active: {payload.get('active')}")
+    state_error = payload.get("state_error")
+    if state_error:
+        click.echo(f"state error: {state_error}")
     click.echo(f"linger: {payload.get('linger')}")
     launcher = payload.get("launcher")
     if isinstance(launcher, dict):

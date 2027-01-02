@@ -49,6 +49,7 @@ from farna.core.graph_validator._types import (
     _GRAPH_TOP_LEVEL_FIELDS,
     ValidationIssue,
     ValidationResult,
+    is_non_negative_int,
     try_parse_uuid,
     try_parse_uuids,
 )
@@ -200,11 +201,6 @@ def _string_or_default(value: object, default: str = "?") -> str:
 def _is_valid_number(value: object) -> TypeGuard[int | float]:
     """True for int/float values that are not bool (bool is a subclass of int)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def _is_non_negative_int(value: object) -> bool:
-    """True for a genuine (non-bool) int that is >= 0."""
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _is_valid_retry_budget(value: object) -> bool:
@@ -1271,14 +1267,9 @@ def _check_sandbox_egress(node: dict[str, Any], nid: str, result: ValidationResu
             node_id=nid,
         )
     if egress_policy == "selected":
-        # FAR-296 Phase 3b-3 limitation: ``selected`` currently DENIES ALL egress
-        # (allow_internet_access=False); the allowlist is metadata-only until a
-        # template-side enforcement point exists. Warn (not error) so an operator
-        # expecting specific hosts to be reachable sees the limitation at
-        # save-time instead of discovering a deny_all-equivalent sandbox at run.
         result.warning(
             "SANDBOX_EGRESS_SELECTED_METADATA_ONLY",
-            f"Sandbox agent node '{nid}' egress_policy='selected' currently denies ALL egress — the egress_allowlist is carried as sandbox metadata and is NOT honored at runtime yet (it awaits a template-side enforcement point). Functionally equivalent to 'deny_all' until then.",
+            f"Sandbox agent node '{nid}' egress_policy='selected' applies the egress_allowlist through the egress mediator on the Docker runner and in-sandbox with the fail-closed policy script on E2B; the Kubernetes and local runners refuse it.",
             node_id=nid,
         )
 
@@ -1666,17 +1657,6 @@ def _check_sandbox_loop_intercept(node: dict[str, Any], nid: str, result: Valida
             f"Sandbox agent node '{nid}' loop_intercept: {err}",
             node_id=nid,
         )
-    # The empty-patterns warning is independent of other errors: an empty list is
-    # VALID shape (so it contributes no error), yet it means the bridge would
-    # intercept nothing. Warn whenever the list is empty so a declared-but-inert
-    # control never passes silently. (Previously gated on ``errors``, which is
-    # empty exactly when the list is empty — the warning was unreachable.)
-    if isinstance(raw.get("intercepted_tool_patterns"), list) and not raw["intercepted_tool_patterns"]:
-        result.warning(
-            "SANDBOX_LOOP_INTERCEPT_EMPTY_PATTERNS",
-            f"Sandbox agent node '{nid}' loop_intercept.intercepted_tool_patterns is empty — no tool calls will be intercepted",
-            node_id=nid,
-        )
 
 
 def _check_edge_references(
@@ -1722,7 +1702,7 @@ def _check_loop_default_target(
 def _check_loop_max_iterations(edge: dict[str, Any], source: str, result: ValidationResult) -> None:
     """Loop constraint 2: max_iterations must be a positive integer if set."""
     max_it = edge.get("max_iterations")
-    if max_it is not None and not _is_non_negative_int(max_it):
+    if max_it is not None and not is_non_negative_int(max_it):
         result.error(
             "LOOP_INVALID_MAX_ITERATIONS",
             f"Loop edge from '{source}' max_iterations must be a non-negative integer (got {max_it!r})",
@@ -1947,6 +1927,7 @@ class GraphValidator:
         result = ValidationResult()
 
         self._check_onboarding_job_policy(pipeline_config, result)
+        self._check_endpoint_profile_config(pipeline_config, result)
 
         # FAR-613: gate-description requirement (save-time only — see the
         # method docstring for the blast-radius scoping).
@@ -2159,7 +2140,9 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
-        self._check_onboarding_job_policy(read_pipeline_config(snapshot), result)
+        snapshot_pipeline_config = read_pipeline_config(snapshot)
+        self._check_onboarding_job_policy(snapshot_pipeline_config, result)
+        self._check_endpoint_profile_config(snapshot_pipeline_config, result)
 
         # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
         # after the earlier early-returns, each of which already rejects the
@@ -2181,6 +2164,15 @@ class GraphValidator:
             parse_onboarding_job_policy(pipeline_config)
         except OnboardingJobPolicyError as exc:
             result.error(ONBOARDING_JOB_POLICY_ERROR_CODE, str(exc))
+
+    @staticmethod
+    def _check_endpoint_profile_config(pipeline_config: Any, result: ValidationResult) -> None:
+        from farna.endpoint_profiles import EndpointProfileConfigurationError, endpoint_profile_from_pipeline_config
+
+        try:
+            endpoint_profile_from_pipeline_config(pipeline_config)
+        except EndpointProfileConfigurationError as exc:
+            result.error("ENDPOINT_PROFILE_CONFIG_INVALID", str(exc))
 
     def _strip_warnings(self, result: ValidationResult) -> ValidationResult:
         """Return a copy containing only error-severity issues."""
@@ -3843,7 +3835,7 @@ class GraphValidator:
                 seen_agent_ids.add(parsed_agent)
                 agent = agents_by_id.get(parsed_agent)
                 if agent is not None:
-                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=str(node.get("id")) if node_id is not None else None)
+                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=node_id)
 
     async def _check_legacy_single_environment_profile(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
         self,

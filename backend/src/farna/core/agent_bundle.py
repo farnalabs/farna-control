@@ -27,6 +27,8 @@ from typing import Any
 
 import yaml
 
+from farna.canonical_json import CanonicalJsonError, sort_canonical_value, utf16_canonical_json
+from farna.canonical_json import utf16_key as _utf16_key
 from farna.core.agent_composition import (
     GUIDANCE_ALWAYS_MAX_BYTES,
     HARNESS_TARGETS,
@@ -72,26 +74,19 @@ class RunnerBundle:
     bundle_digest: str
 
 
-def _utf16_key(value: str) -> bytes:
-    return value.encode("utf-16-be")
-
-
 def _sort_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        for key in value:
-            if not isinstance(key, str):
-                raise AgentBundleError("agent_canonical_json_invalid", "canonical JSON object keys must be strings")
-        return {key: _sort_value(value[key]) for key in sorted(value, key=_utf16_key)}
-    if isinstance(value, (list, tuple)):
-        return [_sort_value(item) for item in value]
-    if value is None or isinstance(value, (str, int, bool)):
-        return value
-    raise AgentBundleError("agent_canonical_json_invalid", "canonical JSON values must be JSON primitives")
+    try:
+        return sort_canonical_value(value)
+    except CanonicalJsonError as exc:
+        raise AgentBundleError("agent_canonical_json_invalid", str(exc)) from exc
 
 
 def canonical_json(value: Any) -> str:
     """Return compact canonical JSON matching farna-bootstrapper key ordering and escaping."""
-    return json.dumps(_sort_value(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    try:
+        return utf16_canonical_json(value)
+    except CanonicalJsonError as exc:
+        raise AgentBundleError("agent_canonical_json_invalid", str(exc)) from exc
 
 
 def canonical_json_file(value: Any) -> str:

@@ -81,6 +81,7 @@ def _make_mock_run(
     run = MagicMock()
     run.id = uuid.uuid4()
     run.pipeline_id = uuid.uuid4()
+    run.queue_priority = 5
     run.status = "complete"
     run.trigger_type = "manual"
     run.created_at = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -126,6 +127,11 @@ def _stub_governance_posture(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(mcp_runs, "_load_governance_posture", _stub)
+
+    async def _stub_trace_refs(session: Any, *, run_id: Any, organisation_id: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(mcp_runs, "_load_trace_ref_contracts", _stub_trace_refs)
 
 
 class TestGetRunOutputPureReturnContract(_AuthContext):

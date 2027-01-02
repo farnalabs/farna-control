@@ -359,6 +359,14 @@ class TestPreWriteTriggerValidation:
             await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[declaration], owner="Tpl")
 
 
+class TestSnapshotPinRefusedPreWrite:
+    async def test_declaration_pinning_a_snapshot_is_refused(self) -> None:
+        session = MagicMock()
+        declaration = _cron({"config_json": {"snapshot_id": str(uuid.uuid4())}})
+        with pytest.raises(CollectionInstallError, match="cannot pin a snapshot_id"):
+            await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[declaration], owner="Tpl")
+
+
 class TestConnectorTeamScopeGate:
     """FAR-2931 review fix: install applies the connector team-scope gate pre-write."""
 

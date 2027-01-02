@@ -639,3 +639,94 @@ async def test_is_guardrail_blocked_run_false_for_other_states(session: AsyncSes
     assert await is_guardrail_blocked_run(session, complete_id) is False
     assert await is_guardrail_blocked_run(session, plain_failed_id) is False
     assert await is_guardrail_blocked_run(session, missing_id) is False
+
+
+@pytest.mark.asyncio
+async def test_compensate_blocked_run_mints_credential_and_stamps_identity(audit_patch: Any):
+    from farna.connectors.credential_issuance import (
+        AgentIdentity,
+        IssuedConnectorCredential,
+        set_run_agent_identities,
+    )
+    from farna.core.guardrails.compensation import _compensate_one_node
+
+    identity = AgentIdentity(
+        organisation_id=str(_ORG),
+        pipeline_id="22222222-2222-4222-8222-222222222222",
+        node_id="node_pr",
+        agent_version="33333333-3333-4333-8333-333333333333",
+    )
+    credential = IssuedConnectorCredential(
+        issuer="github_app",
+        credential_class="short_lived",
+        secret="ghs_comp",
+        scopes={"repositories": ["a/b"], "permissions": {"pull_requests": "write"}},
+    )
+
+    class _CredentialedConnector:
+        credential_class = "short_lived"
+
+        def __init__(self) -> None:
+            self.identities: list[Any] = []
+            self.issued: Any = None
+            self.revoked: list[Any] = []
+            self.calls: list[CompensationOperation] = []
+
+        def with_agent_identity(self, agent_identity: Any) -> "_CredentialedConnector":
+            self.identities.append(agent_identity)
+            return self
+
+        async def issue_connector_credential(self, request: Any) -> IssuedConnectorCredential:
+            return credential
+
+        def with_issued_credential(self, issued: Any) -> "_CredentialedConnector":
+            self.issued = issued
+            return self
+
+        async def revoke_connector_credential(self, issued: Any) -> bool:
+            self.revoked.append(issued)
+            return True
+
+        async def compensate(
+            self,
+            operation: CompensationOperation,
+            *,
+            context: CompensationContext,
+            error: str,
+        ) -> CompensationResult:
+            self.calls.append(operation)
+            return CompensationResult(outcome=CompensationOutcome.COMPENSATED, detail="closed")
+
+    connector = _CredentialedConnector()
+    session = _FakeSession(graph={"nodes": []})
+    node_def = {
+        "id": "node_pr",
+        "capability_scope": {"allowed_connectors": ["github"]},
+        "connector_binding": {
+            "instance_id": str(_CONNECTOR),
+            "resource": "pr",
+            "filters": {"repo": "a/b"},
+            "data": {"repo": "a/b", "number": 7},
+        },
+    }
+    set_run_agent_identities({"node_pr": identity})
+    try:
+        summary = await _compensate_one_node(
+            session,
+            org_id=_ORG,
+            run_id=_RUN,
+            node_id="node_pr",
+            node_output={"output": {"number": 7}},
+            node_def=node_def,
+            connector_hub=_FakeHub(connector),
+            guardrail_block="blocked",
+            session_factory=None,
+        )
+    finally:
+        set_run_agent_identities(None)
+
+    assert summary["publish_status"] == "compensated"
+    assert connector.identities == [identity]
+    assert connector.issued is credential
+    assert connector.revoked == [credential]
+    assert connector.calls[0].resource == "pr"

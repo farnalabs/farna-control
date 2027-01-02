@@ -179,6 +179,7 @@ from farna.db.crud.rating import (
     submit_rating,
     update_primitive_ratings_aggregate,
 )
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.agent import _VALID_SCHEMA_PROFILES, AGENT_KINDS, Agent
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -3320,6 +3321,9 @@ def _convert_template_edges(
         failure_target = pipeline_edge.get("on_failure_target")
         if isinstance(failure_target, str) and failure_target in node_id_map:
             pipeline_edge["on_failure_target"] = node_id_map[failure_target]
+        default_target = pipeline_edge.get("default_target")
+        if isinstance(default_target, str) and default_target in node_id_map:
+            pipeline_edge["default_target"] = node_id_map[default_target]
         pipeline_edges.append(pipeline_edge)
     return pipeline_edges
 
@@ -3347,6 +3351,8 @@ def _add_pipeline_edges(
                 hitl_review_config=edge_data.get("hitl_review_config"),
                 retry=copy.deepcopy(edge_data.get("retry")),
                 on_failure_target=edge_data.get("on_failure_target"),
+                max_iterations=edge_data.get("max_iterations"),
+                default_target=edge_data.get("default_target"),
                 source_port=edge_data.get("source_port", "out"),
                 target_port=edge_data.get("target_port", "in"),
             )
@@ -3536,12 +3542,19 @@ async def create_pipeline_from_template_endpoint(
                 graph_nodes,
                 principal.organisation_id,
             )
+            workspace = await ensure_default_workspace(
+                session,
+                org_id=principal.organisation_id,
+                created_by=principal.account_id,
+            )
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
                 name=name,
                 account_id=principal.account_id,
                 description=description,
+                workspace_id=workspace.id,
+                org_role=principal.org_role,
                 run_context_defaults={"library_source_id": str(primitive_id), "library_template_name": primitive.name},
             )
             # FAR-889: reject manual nodes without output schemas at write time.

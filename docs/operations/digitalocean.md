@@ -8,12 +8,12 @@
 > **Validation status: live DigitalOcean validation NOT executed as of
 > 2026-12-27.** No DigitalOcean credentials are present in this workspace (vault
 > entry names, root `.env` key names and repository secret names were checked
-> without printing values). Live validation is tracked as the human-gated
-> follow-up FAR-3637. DOKS is now in the weekly managed Kubernetes conformance
-> rotation, but the `K8S_CONFORMANCE_DOKS_KUBECONFIG` repository secret is not
-> provisioned, so no DOKS conformance claim exists yet. Treat every command
-> below as expected-correct but unverified live. Record the validation date and
-> results here when the run happens.
+> without printing values). Live validation FAR-3637 was parked and moved to
+> Canceled because DigitalOcean would not accept payment details and the account
+> could not be activated. DOKS is NOT in the managed Kubernetes conformance
+> rotation, so no DOKS conformance claim exists. Treat every command below as
+> expected-correct but unverified live. Record the validation date and results
+> here when the run happens.
 
 ## 1. Assessment summary
 
@@ -238,9 +238,15 @@ DigitalOcean steps.
    addresses). Never expose port 2375 publicly.
 2. **Install Docker** on the Droplet and deploy the filtered socket proxy from
    `deploy/compose/runner.yml` in front of the engine, with the socket mounted
-   read-only and no host-published ports facing the public interface. Create the
-   dedicated workspace bridge network exactly as in Step 3 of
-   `docs/operations/bundled-runner-rented-compute.md`.
+   read-only and no host-published ports facing the public interface. Create
+   the internal `farna-runner-mediated` network (with `Internal: true`) and the
+   unmediated workspace bridge exactly as in Step 3 of
+   `docs/operations/bundled-runner-rented-compute.md`. That step also explains
+   how to run the egress mediator on the Droplet attached to the internal
+   network with the `egress-mediator` alias, reachable by the control plane at
+   the probe URL, and able to reach the configured job-facing broker origin.
+   Do not expose the raw Docker socket or publish the mediator publicly for
+   this shape.
 3. **Configure TLS or mutual TLS** per §8 of
    `docs/security/bundled-runner-operator-guide.md`: port 2376, `ca.pem`,
    `cert.pem` and `key.pem` in the certificate directory, and the daemon started
@@ -269,8 +275,9 @@ DigitalOcean steps.
 
    If the `DOCKER-ISOLATION` chains are absent, add the host-firewall
    mitigation from `docs/operations/bundled-runner-rented-compute.md` §3 (allow
-   the proxy port only from the Farna Control host; drop traffic from the
-   workspace bridge subnet toward the default bridge and host-published ports).
+   the proxy port and any mediator probe port only from the Farna Control host;
+   keep the internal mediated network internal and drop traffic from runner
+   subnets toward the default bridge and host-published ports).
 6. **Verify the endpoint.** After restart, the boot seed creates the "Bundled
    Runner (Docker)" environment profile when the endpoint passes the TLS gate.
    Run the profile test (`POST /api/v1/environment-profiles/<id>/test`) and a
@@ -279,8 +286,13 @@ DigitalOcean steps.
 
 ### Droplet limitations (T2b)
 
-- **No per-workspace egress allowlist.** Workspace egress is permitted by
-  design; the only profile opt-out is `network_policy: none`.
+- **Mediated egress requires the Droplet-side mediator.** The default
+  `required` mode needs the egress mediator on an engine the jobs can reach
+  (see step 2): jobs join only the internal `farna-runner-mediated` network
+  and the mediator applies the sealed `outbound` or `selected` policy. Without
+  that mediator, either deploy it or explicitly select
+  `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`; the `network_policy: none`
+  opt-out remains available, but unsupported/unmediated egress is not bounded.
 - **Persistence is ephemeral.** Non-ephemeral persistence is not available for
   `runner_docker`.
 - **Flat cost.** The Droplet bills its hourly or monthly rate whether idle or
@@ -315,8 +327,13 @@ DigitalOcean steps.
 
 ## 5. Human-gated follow-up
 
-**FAR-3637** tracks the live validation that cannot be run here: provision a
-DOKS cluster, store its raw kubeconfig under the
-`K8S_CONFORMANCE_DOKS_KUBECONFIG` repository secret so the managed conformance
-rotation covers DOKS, execute the Droplet walkthrough above, record outcomes
-and update the validation banner and the managed conformance notes.
+**FAR-3637** is parked and moved to Canceled because DigitalOcean would not
+accept payment details and the account could not be activated, so live
+DigitalOcean validation cannot run here. DOKS is not in the managed Kubernetes
+conformance rotation, so no `K8S_CONFORMANCE_DOKS_KUBECONFIG` repository secret
+is required or stored. The DOKS and Droplet runbooks above remain
+expected-correct but unverified live. If a working DigitalOcean account is
+restored, re-open validation (provision a DOKS cluster, store its raw kubeconfig
+under the `K8S_CONFORMANCE_DOKS_KUBECONFIG` repository secret, re-add the DOKS
+conformance arm to the managed rotation, execute the Droplet walkthrough) and
+record the outcomes in the validation banner and the managed conformance notes.

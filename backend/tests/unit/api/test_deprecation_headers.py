@@ -156,6 +156,25 @@ class TestDeprecationHeaderMiddleware:
         assert resp.headers.get("Deprecation") == "true"
         assert resp.headers.get("Sunset") == FUTURE_SUNSET
 
+    def test_would_return_gone_true_for_past_sunset(self):
+        """The auth-ordering predicate sees a past-sunset route as a 410."""
+        DeprecationHeaderMiddleware.deprecate("/api/v1/old-endpoint", sunset=PAST_SUNSET)
+        assert DeprecationHeaderMiddleware.would_return_gone("/api/v1/old-endpoint") is True
+
+    def test_would_return_gone_false_for_future_sunset(self):
+        """A still-live deprecated route does not answer 410."""
+        DeprecationHeaderMiddleware.deprecate("/api/v1/old-endpoint", sunset=FUTURE_SUNSET)
+        assert DeprecationHeaderMiddleware.would_return_gone("/api/v1/old-endpoint") is False
+
+    def test_would_return_gone_false_without_sunset(self):
+        """A deprecated route with no sunset date never answers 410."""
+        DeprecationHeaderMiddleware.deprecate("/api/v1/old-endpoint")
+        assert DeprecationHeaderMiddleware.would_return_gone("/api/v1/old-endpoint") is False
+
+    def test_would_return_gone_false_for_undeprecated_path(self):
+        """An unregistered path is never a deprecation 410."""
+        assert DeprecationHeaderMiddleware.would_return_gone("/api/v1/other") is False
+
     def test_410_includes_deprecation_header(self):
         """410 Gone response still includes Deprecation: true header."""
         DeprecationHeaderMiddleware.deprecate("/api/v1/old-endpoint", sunset="2020-06-15")

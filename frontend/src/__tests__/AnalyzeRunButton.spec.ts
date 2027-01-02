@@ -22,8 +22,8 @@ vi.mock('@/lib/api/client', () => ({
   getAccessToken: vi.fn(() => 'mock-token'),
   getAuthHeaders: vi.fn(() => ({ Authorization: 'Bearer mock-token' })),
   api: {
-    GET: vi.fn((url: string) => {
-      if (url === '/api/v1/model-backends') return apiMocks.modelBackends()
+    GET: vi.fn((url: string, init?: unknown) => {
+      if (url === '/api/v1/model-backends') return apiMocks.modelBackends(init)
       return Promise.resolve({ data: null, error: undefined })
     }),
     POST: vi.fn((url: string, options?: { body?: Record<string, unknown> }) => {
@@ -177,6 +177,24 @@ describe('AnalyzeRunButton configured / disabled states', () => {
     const button = wrapper.find('[data-testid="run-detail-analyze-button"]')
     expect(button.attributes('aria-disabled')).toBeUndefined()
     expect(wrapper.find('[data-testid="run-detail-analyze-tooltip"]').exists()).toBe(false)
+  })
+
+  it('enables the button when the only credentialed backend is on a later page', async () => {
+    enableAssistant()
+    const firstPage = Array.from({ length: 100 }, () => ({ has_credentials: false }))
+    const secondPage = [{ has_credentials: true }]
+    apiMocks.modelBackends.mockImplementation(
+      (init?: { params?: { query?: { page?: number } } }) =>
+        Promise.resolve({
+          data: { items: init?.params?.query?.page === 2 ? secondPage : firstPage, total: 101 },
+          error: undefined,
+        }),
+    )
+    const wrapper = mountButton()
+    await flushPromises()
+
+    const button = wrapper.find('[data-testid="run-detail-analyze-button"]')
+    expect(button.attributes('aria-disabled')).toBeUndefined()
   })
 
   it('fails closed when the model-backends check errors', async () => {

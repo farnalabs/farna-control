@@ -229,7 +229,8 @@ import { CANVAS_EDGE_STROKE } from '../../constants/canvas'
 import PortDefinitionPanel from '../../components/pipeline/composite/PortDefinitionPanel.vue'
 import PublishCompositeFlow from '../../components/pipeline/composite/PublishCompositeFlow.vue'
 import type { ParameterPort } from '../../types/pipeline'
-import { formatApiError } from '../../lib/api/formatError'
+import { formatApiError, throwOnError } from '../../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../../lib/api/workspaces'
 import { api } from '../../lib/api/client'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 import Field from '../../components/ui/Field.vue'
@@ -425,21 +426,23 @@ function convertBackendEdge(e: CompositeBackendEdge, i: number): FlowEdge {
   }
 }
 
+function unwrapCompositeResult<T>(response: { data?: T | null; error?: unknown }): T | null {
+  if (response.error) throw new Error(formatApiError(response.error))
+  return response.data ?? null
+}
+
 const { loading, error: pageError, load: retry } = useDataFetch(
   async () => {
     const [templateResp, editorResp] = await Promise.all([
       api.GET('/api/v1/composite-templates/{template_id}', {
         params: { path: { template_id: compositeId } },
-      }).catch(() => ({ data: null })),
+      }).catch(() => ({ data: null, error: undefined })),
       api.GET('/api/v1/composite-templates/{template_id}/editor', {
         params: { path: { template_id: compositeId } },
-      }).catch(() => ({ data: null })),
+      }).catch(() => ({ data: null, error: undefined })),
     ])
-    const templateData = templateResp?.data ?? null
-    const editorData = editorResp?.data ?? null
-
-    const template = templateData
-    const editor = editorData
+    const template = unwrapCompositeResult(templateResp)
+    const editor = unwrapCompositeResult(editorResp)
 
     compositeName.value = template?.name ?? ''
     ports.value = ((template?.parameter_ports_json ?? []) as CompositePortWire[]).map((p) => ({
@@ -625,11 +628,13 @@ async function handleSaveAs() {
   saving.value = true
   saveAsError.value = null
   try {
-    await api.POST('/api/v1/composite-templates', {
+    const workspaceId = await resolveDefaultWorkspaceId()
+    throwOnError(await api.POST('/api/v1/composite-templates', {
       body: {
         name: saveAsName.value,
         description: saveAsDescription.value || null,
         version: '1.0.0',
+        workspace_id: workspaceId,
         sub_pipeline_graph_json: {
           nodes: rawNodes.value,
           edges: rawEdges.value,
@@ -651,7 +656,7 @@ async function handleSaveAs() {
           },
         })),
       },
-    })
+    }))
     closeSaveAsDialog()
     router.push({ name: 'library' })
   } catch (e: unknown) {

@@ -11,6 +11,7 @@ documentationUri, and the Entra-style discovery walk.
 from __future__ import annotations
 
 from collections.abc import Callable, Generator
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -34,6 +35,8 @@ from farna.scim.schema import (
 )
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
+    PATCH_USER_BODY,
+    USER_ID,
     assert_scim_error,
     assert_scim_media_type,
     make_settings,
@@ -333,6 +336,53 @@ class TestDiscoveryWalk:
         resp = client.get(path)
         assert_scim_error(resp, 401)
         assert resp.headers["www-authenticate"] == "Bearer"
+
+
+# ── Advertised-unsupported capabilities are refused (AC7) ───────────
+
+
+class TestAdvertisedUnsupportedCapabilities:
+    @pytest.mark.parametrize(
+        "query",
+        [
+            pytest.param("sortBy=userName", id="sort-by"),
+            pytest.param("sortOrder=ascending", id="sort-order"),
+            pytest.param("sortBy=userName&sortOrder=ascending", id="both"),
+        ],
+    )
+    def test_sorting_parameters_on_users_are_scim_errors(
+        self,
+        scim_client: Callable[..., TestClient],
+        query: str,
+    ) -> None:
+        client = scim_client()
+        with patch("farna.api.routes.scim.scim_list_users", new=AsyncMock()) as list_users:
+            resp = client.get(f"/scim/v2/Users?{query}", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        list_users.assert_not_awaited()
+
+    def test_sorting_parameters_on_groups_are_scim_errors(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with patch("farna.api.routes.scim.scim_list_groups", new=AsyncMock()) as list_groups:
+            resp = client.get("/scim/v2/Groups?sortBy=displayName", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        list_groups.assert_not_awaited()
+
+    @pytest.mark.parametrize("header", ["If-Match", "If-None-Match"])
+    def test_conditional_headers_are_scim_412_errors(self, scim_client: Callable[..., TestClient], header: str) -> None:
+        client = scim_client()
+        headers = {**AUTH_HEADERS, header: 'W/"does-not-exist"'}
+        with patch("farna.api.routes.scim.scim_get_user", new=AsyncMock()) as get_user:
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=PATCH_USER_BODY, headers=headers)
+        assert_scim_error(resp, 412)
+        get_user.assert_not_awaited()
+
+    def test_conditional_header_on_a_list_is_also_refused(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with patch("farna.api.routes.scim.scim_list_users", new=AsyncMock()) as list_users:
+            resp = client.get("/scim/v2/Users", headers={**AUTH_HEADERS, "If-None-Match": '"anything"'})
+        assert_scim_error(resp, 412)
+        list_users.assert_not_awaited()
 
 
 # ── Registry metadata helpers ────────────────────────────────────────

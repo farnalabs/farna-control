@@ -226,7 +226,31 @@ describe('ParameterSchemasView — editor', () => {
     expect(url).toBe('/api/v1/parameter-schemas')
     expect(opts.body.name).toBe('Brand New')
     expect(opts.body.description).toBe('desc')
+    expect(opts.body.workspace_id).toBe('ws-default')
     expect((wrapper.vm as unknown as { saveSuccess: string }).saveSuccess).toBe('Schema created successfully.')
+  })
+
+  it('refuses to create a schema when the default workspace cannot be resolved', async () => {
+    mockGet((url) => {
+      if (url === '/api/v1/workspaces') return { data: undefined, error: { detail: 'workspace lookup failed' } }
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      return { data: undefined, error: { detail: 'not found' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      editingSchema: unknown
+      saveError: string | null
+      schemaForm: { name: string; description: string; parameters: unknown[] }
+      saveSchema: () => Promise<void>
+    }
+    vm.editingSchema = null
+    vm.schemaForm = { name: 'No Workspace', description: 'desc', parameters: [] }
+    await vm.saveSchema()
+    await flush()
+
+    expect(api.POST).not.toHaveBeenCalled()
+    expect(vm.saveError).toContain('Could not load workspaces to resolve the default workspace')
   })
 
   it('the New Schema button opens the editor with a blank form (FAR-608 fix)', async () => {
@@ -806,6 +830,57 @@ describe('ParameterSchemasView — picker preload', () => {
     expect(urls).toContain('/api/v1/model-backends')
     expect(urls).toContain('/api/v1/schemas')
   })
+
+  it('walks every model-backends page for the picker options', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, i) => ({ id: `mb-${i}`, name: `Backend ${i}` }))
+    mockGet((url, opts) => {
+      const page = (opts as { params?: { query?: { page?: number } } } | undefined)?.params?.query?.page ?? 1
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') {
+        return page === 1
+          ? { data: { items: firstPage, total: 101 }, error: undefined }
+          : { data: { items: [{ id: 'mb-100', name: 'Backend 100' }], total: 101 }, error: undefined }
+      }
+      if (url === '/api/v1/schemas') return listPayload()
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { modelBackends: unknown[] }
+    expect(vm.modelBackends).toHaveLength(101)
+  })
+
+  it('still loads the schemas picker when the model-backends read fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mockGet((url) => {
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') return { data: undefined, error: { detail: 'backends down' } }
+      if (url === '/api/v1/schemas') return listPayload()
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { modelBackends: unknown[]; allSchemas: unknown[] }
+    expect(vm.modelBackends).toHaveLength(0)
+    expect(vm.allSchemas).toHaveLength(1)
+    warn.mockRestore()
+  })
+
+  it('still loads the model-backends picker when the schemas read rejects', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mockGet((url) => {
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') return { data: { items: [{ id: 'mb-1', name: 'Stub Backend' }] }, error: undefined }
+      if (url === '/api/v1/schemas') return Promise.reject(new Error('schemas down'))
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { modelBackends: unknown[]; allSchemas: unknown[] }
+    expect(vm.modelBackends).toHaveLength(1)
+    expect(vm.allSchemas).toHaveLength(0)
+    warn.mockRestore()
+  })
 })
 
 describe('ParameterSchemasView — a11y accessible names (FAR-366)', () => {
@@ -943,5 +1018,26 @@ describe('ParameterSchemasView — defensive payload edges', () => {
     const vm = wrapper.vm as unknown as { modelBackends: unknown[]; allSchemas: unknown[] }
     expect(vm.modelBackends).toHaveLength(0)
     expect(vm.allSchemas).toHaveLength(0)
+  })
+
+  it('logs a warning and keeps the picker lists empty when the lookups resolve error envelopes', async () => {
+    mockGet((url) => {
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') return { data: undefined, error: { detail: 'backends rejected' } }
+      if (url === '/api/v1/schemas') return { data: undefined, error: { detail: 'schemas rejected' } }
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = mountView()
+      await flush()
+      const vm = wrapper.vm as unknown as { modelBackends: unknown[]; allSchemas: unknown[] }
+      expect(vm.modelBackends).toHaveLength(0)
+      expect(vm.allSchemas).toHaveLength(0)
+      expect(warn).toHaveBeenCalledWith('Failed to load model backend picker options', 'backends rejected')
+      expect(warn).toHaveBeenCalledWith('Failed to load schema picker options', 'schemas rejected')
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

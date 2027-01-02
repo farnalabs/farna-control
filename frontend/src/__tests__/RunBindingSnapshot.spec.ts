@@ -110,8 +110,15 @@ describe('RunBindingSnapshot', () => {
 
     const identity = wrapper.find('[data-testid="run-binding-snapshot-identity"]')
     expect(identity.exists()).toBe(true)
-    expect(identity.find('[data-testid="run-binding-snapshot-digest"]').text()).toContain('sha256:' + 'e'.repeat(64))
+    expect(identity.find('[data-testid="run-binding-snapshot-digest"]').text()).toContain('Snapshot identity: sha256:' + 'e'.repeat(64))
     expect(identity.find('[data-testid="run-binding-snapshot-minted-at"]').text()).toContain('2026-12-21T10:00:00+00:00')
+  })
+
+  it('renders a single space between the snapshot identity label and digest', () => {
+    const wrapper = mountSnapshot()
+
+    const digest = wrapper.find('[data-testid="run-binding-snapshot-digest"]')
+    expect(digest.text()).toContain('Snapshot identity: sha256:' + 'e'.repeat(64))
   })
 
   it('renders the snapshot identity and slot model identity provenance without collapsing classes', () => {

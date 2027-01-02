@@ -10,6 +10,7 @@ from farna.core.rate_limiter import (
     RateLimiterRegistry,
     RateLimitRule,
     RedisSlidingWindowRateLimiter,
+    TokenBucketRegistry,
 )
 
 
@@ -140,3 +141,16 @@ class TestRateLimiterRegistry:
     def test_requires_redis_client(self):
         with pytest.raises(ValueError, match="requires a Redis client"):
             RateLimiterRegistry(redis_client=None)
+
+
+class TestTokenBucketRegistryBounds:
+    async def test_drop_oldest_key_when_max_keys_reached(self) -> None:
+        limiter = TokenBucketRegistry(rate=1.0, burst=1, max_keys=2)
+        assert await limiter.consume("a") is True
+        assert await limiter.consume("b") is True
+        assert await limiter.consume("c") is True
+        assert sorted(limiter._buckets) == ["b", "c"]
+
+    def test_rejects_non_positive_max_keys(self) -> None:
+        with pytest.raises(ValueError, match="max_keys"):
+            TokenBucketRegistry(rate=1.0, burst=1, max_keys=0)

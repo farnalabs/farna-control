@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils'
 import { createRouter, createWebHistory } from 'vue-router'
 import { nextTick as vueNextTick } from 'vue'
 
@@ -32,6 +32,10 @@ vi.mock('../lib/api/client', () => ({
 
 import { api } from '../lib/api/client'
 import CollectionDetailView from '../views/CollectionDetailView.vue'
+
+// Every test mounts the view without unmounting; tear wrappers down so pending
+// install reads cannot settle into the next spec's shared API mocks.
+enableAutoUnmount(afterEach)
 
 const router = createRouter({
   history: createWebHistory(),
@@ -872,6 +876,52 @@ describe('CollectionDetailView connector checklist', () => {
     expect(wrapper.text()).toContain('missing')
   })
 
+  it('collapses alternative connector requirements into one grouped checklist row', async () => {
+    mockPublishedCollection([
+      {
+        ...makeInstall(),
+        connector_checklist: [
+          { connector_type_id: 'github', status: 'configured+bound', requirement_group: 'code_source' },
+          { connector_type_id: 'gitlab', status: 'missing', requirement_group: 'code_source' },
+          { connector_type_id: 'slack', status: 'missing' },
+        ],
+      },
+    ])
+    router.push('/library/collections/col-1')
+    await router.isReady()
+    const wrapper = mount(CollectionDetailView, { global: { plugins: [router] } })
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('code_source: github')
+    expect(wrapper.text()).toContain('configured+bound')
+    expect(wrapper.text()).toContain('slack')
+    expect(wrapper.text()).not.toContain('gitlab')
+  })
+
+  it('collapses alternative_group connector requirements into one grouped checklist row', async () => {
+    mockPublishedCollection([
+      {
+        ...makeInstall(),
+        connector_checklist: [
+          { connector_type_id: 'github', status: 'configured+bound', alternative_group: 'code_source' },
+          { connector_type_id: 'gitlab', status: 'missing', alternative_group: 'code_source' },
+          { connector_type_id: 'slack', status: 'missing' },
+        ],
+      },
+    ])
+    router.push('/library/collections/col-1')
+    await router.isReady()
+    const wrapper = mount(CollectionDetailView, { global: { plugins: [router] } })
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('code_source: github')
+    expect(wrapper.text()).toContain('configured+bound')
+    expect(wrapper.text()).toContain('slack')
+    expect(wrapper.text()).not.toContain('gitlab')
+  })
+
   it('shows Create Connector link for unconfigured connectors', async () => {
     mockPublishedCollection([
       {
@@ -1041,5 +1091,49 @@ describe('CollectionDetailView - review tier mapping (FAR-2973)', () => {
 
     expect(wrapper.text()).toContain('does not declare a review-tier backend mapping')
     expect(wrapper.find('[data-testid="collection-tier-mapping-saved"]').exists()).toBe(false)
+  })
+
+  it('loads every page of model backends for the tier picker', async () => {
+    mockPublishedCollection([unmappedInstall()])
+    const pages: number[] = []
+    getMock.mockImplementation(async (path: string, init?: { params?: { query?: { page?: number } } }) => {
+      if (String(path).includes('/installs')) return { items: [unmappedInstall()] }
+      if (String(path).includes('/model-backends')) {
+        const page = init?.params?.query?.page ?? 1
+        pages.push(page)
+        if (page === 1) {
+          return {
+            total: 101,
+            items: Array.from({ length: 100 }, (_, index) => ({
+              id: `b-${index}`,
+              name: `backend-${index}`,
+              display_name: null,
+            })),
+          }
+        }
+        return {
+          total: 101,
+          items: [{ id: 'b-100', name: 'backend-100', display_name: null }],
+        }
+      }
+      return makeCollection({ status: 'published' })
+    })
+    router.push('/library/collections/col-1')
+    await router.isReady()
+    const wrapper = mount(CollectionDetailView, {
+      global: { plugins: [router], stubs: { teleport: true } },
+    })
+    await nextTick()
+    await nextTick()
+
+    await wrapper.find('[data-testid="collection-complete-tier-mapping"]').trigger('click')
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+
+    expect(pages).toEqual([1, 2])
+    const vm = wrapper.vm as unknown as { tierMappingBackends: Array<{ id: string }> }
+    expect(vm.tierMappingBackends).toHaveLength(101)
+    expect(vm.tierMappingBackends.map((backend) => backend.id)).toContain('b-100')
   })
 })

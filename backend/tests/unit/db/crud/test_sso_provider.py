@@ -435,6 +435,7 @@ class TestDeleteAndToggle:
         provider = _make_provider()
         with (
             patch("farna.db.crud.sso_provider.get_provider", AsyncMock(return_value=provider)),
+            patch("farna.db.crud.sso_provider.revoke_privileged_sso_links", AsyncMock(return_value=[])) as revoke,
             _patch_audit() as audit,
         ):
             from farna.db.crud.sso_provider import delete_provider
@@ -442,6 +443,7 @@ class TestDeleteAndToggle:
             result = await delete_provider(mock_session, _PROVIDER_ID, org_id=_ORG_ID)
         assert result is True
         mock_session.delete.assert_awaited_once_with(provider)
+        revoke.assert_awaited_once_with(mock_session, provider_type="oidc", provider_row_id=_PROVIDER_ID)
         audit.assert_awaited_once()
 
     async def test_delete_provider_missing(self, mock_session: AsyncMock) -> None:

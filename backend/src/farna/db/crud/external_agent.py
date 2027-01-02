@@ -21,6 +21,7 @@ async def create_external_agent(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     runtime_kind: str = "other",
     host_descriptor: str | None = None,
@@ -33,6 +34,7 @@ async def create_external_agent(
 ) -> ExternalAgent:
     agent = ExternalAgent(
         organisation_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         runtime_kind=runtime_kind,
         host_descriptor=host_descriptor,
@@ -65,20 +67,26 @@ async def list_external_agents(
     session: AsyncSession,
     *,
     organisation_id: uuid.UUID | None = None,
+    workspace_id: uuid.UUID | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> PageResult[ExternalAgent]:
     org_filter = ExternalAgent.organisation_id == organisation_id if organisation_id else None
+    workspace_filter = ExternalAgent.workspace_id == workspace_id if workspace_id is not None else None
 
     total_query = select(func.count()).select_from(ExternalAgent)
     if org_filter is not None:
         total_query = total_query.where(org_filter)
+    if workspace_filter is not None:
+        total_query = total_query.where(workspace_filter)
     total = (await session.execute(total_query)).scalar_one()
 
     offset = (page - 1) * page_size
     items_stmt = select(ExternalAgent).order_by(ExternalAgent.created_at.desc(), ExternalAgent.id.desc()).offset(offset).limit(page_size)
     if org_filter is not None:
         items_stmt = items_stmt.where(org_filter)
+    if workspace_filter is not None:
+        items_stmt = items_stmt.where(workspace_filter)
     items = list((await session.execute(items_stmt)).scalars())
     has_more = (offset + len(items)) < total
     return PageResult(items=items, total=total, page=page, page_size=page_size, has_more=has_more)

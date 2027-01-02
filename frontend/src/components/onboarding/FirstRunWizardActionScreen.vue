@@ -1,5 +1,6 @@
 <template>
-  <div class="space-y-4" data-testid="first-run-wizard-action-screen">
+  <div class="space-y-4" data-testid="first-run-wizard-action-screen" :data-runner-preflight-ready="runnerStepReady">
+    <ReferenceStackWizard />
     <ul class="grid gap-2 sm:grid-cols-3" :aria-label="$t('components.onboarding.FirstRunWizard.concept_strip_label')" data-testid="first-run-wizard-concept-strip">
       <li class="rounded-lg border bg-card p-3" data-testid="first-run-wizard-concept-model">
         <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{{ $t('components.onboarding.FirstRunWizard.concept_model') }}</p>
@@ -14,6 +15,20 @@
         <p class="mt-1 text-sm text-foreground" data-testid="first-run-wizard-runner-fact">{{ runnerFact }}</p>
       </li>
     </ul>
+
+    <OnboardingSourceStep
+      :goal="sourceGoal"
+      :initial-selection="sourceSelection"
+      @update:selection="handleSourceSelection"
+    />
+
+    <RunnerSelectionStep
+      :model-backend-id="modelStepBackendId"
+      :required-capabilities="[]"
+      :source-ref="null"
+      :source-sha="null"
+      @update:ready="handleRunnerStepReady"
+    />
 
     <OnboardingModelStep
       @update:ready="handleModelStepReady"
@@ -121,24 +136,41 @@ import { useI18n } from 'vue-i18n'
 import { api, type components } from '@/lib/api/client'
 import { formatApiError } from '@/lib/api/formatError'
 import OnboardingModelStep from './OnboardingModelStep.vue'
+import ReferenceStackWizard from './ReferenceStackWizard.vue'
+import OnboardingSourceStep from './OnboardingSourceStep.vue'
+import RunnerSelectionStep from './RunnerSelectionStep.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Notice from '../shared/Notice.vue'
 import Input from '../ui/Input.vue'
 import Textarea from '../ui/Textarea.vue'
 import Button from '../ui/Button.vue'
+import type { FirstRunGoal } from '../../stores/onboardingFirstRun'
+import type { OnboardingSourceSelection } from '../../composables/onboardingSourceSelection'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   runnerReadiness: components['schemas']['RunnerReadiness'] | null
   dismissing: boolean
   dismissError: string | null
-}>()
+  goal?: FirstRunGoal | null
+  sourceSelection?: OnboardingSourceSelection | null
+}>(), {
+  goal: null,
+  sourceSelection: null,
+})
 
 const emit = defineEmits<{
   (e: 'run', payload: { modelBackendId: string | null; modelBackendName: string | null }): void
   (e: 'dismiss'): void
   (e: 'update:saving', value: boolean): void
   (e: 'update:error', value: string | null): void
+  (e: 'source-change', value: OnboardingSourceSelection | null): void
 }>()
+
+const sourceGoal = computed<FirstRunGoal>(() => props.goal ?? 'find_bug')
+
+function handleSourceSelection(value: OnboardingSourceSelection | null): void {
+  emit('source-change', value)
+}
 
 const spec = defineModel<string>('spec', { required: true })
 
@@ -252,6 +284,11 @@ async function checkRepository(): Promise<components['schemas']['RepositoryProbe
   } finally {
     probeLoading.value = false
   }
+}
+
+const runnerStepReady = ref(false)
+function handleRunnerStepReady(value: boolean): void {
+  runnerStepReady.value = value
 }
 
 function handleModelStepReady(value: boolean): void {
