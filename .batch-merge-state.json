@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "34b57602ec681a38a5d1efe7084da7d21f3a5d5f",
-  "batch_head_sha": "946ebf3f713d32d1232e1e2f3a1e057303c487d9",
+  "batch_head_sha": "162bb9440f9ab00bc417aac06626f4bb62a31c2b",
   "batch_id": "1798875032-651416c3",
   "branch": "batch/1798875032-651416c3",
   "checkpointed_at": "2027-01-02T07:30:50Z",
@@ -16,6 +16,18 @@
     }
   ],
   "created_at": "2027-01-02T07:30:32Z",
+  "deterministic_repair": {
+    "at": "2027-01-02T08:00:59Z",
+    "attempt": 1,
+    "attempted_transforms": [],
+    "changed_paths": [],
+    "commands": [],
+    "outcome": "inapplicable",
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend non-unit suites')",
+    "run_id": 53266532752,
+    "status": "fallback",
+    "transforms": []
+  },
   "dispatched_at": "2027-01-02T07:31:07Z",
   "excluded": [
     {
@@ -213,8 +225,188 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "file:backend/tests/architecture/test_brand_consistency.py",
+      "group_total": 6,
+      "partial": false,
+      "sha": "162bb9440f9ab00bc417aac06626f4bb62a31c2b"
+    }
+  ],
+  "repair_commit": "162bb9440f9ab00bc417aac06626f4bb62a31c2b",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "file:backend/tests/architecture/test_brand_consistency.py",
+        "kind": "test_file",
+        "paths": [
+          "backend/tests/architecture/test_brand_consistency.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: bdd (full suite)"
+        ],
+        "key": "file:backend/tests/bdd/steps/test_system_admin.py",
+        "kind": "test_file",
+        "paths": [
+          "backend/tests/bdd/steps/test_system_admin.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: backend lint",
+          "Validation: backend non-unit suites"
+        ],
+        "key": "file:tests/architecture/test_brand_consistency.py",
+        "kind": "test_file",
+        "paths": [
+          "tests/architecture/test_brand_consistency.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: bdd (full suite)"
+        ],
+        "key": "file:tests/bdd/steps/test_system_admin.py",
+        "kind": "test_file",
+        "paths": [
+          "tests/bdd/steps/test_system_admin.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 3/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 3/6)",
+        "kind": "job",
+        "paths": [
+          "tests/unit/api/middleware/test_catch_all.py",
+          "tests/unit/api/middleware/test_request_id.py",
+          "tests/unit/api/models/test_error_notification_rule.py",
+          "tests/unit/api/routes/test_admin_run_retention_artifacts.py",
+          "tests/unit/api/routes/test_far1692_registry_routes.py",
+          "tests/unit/api/routes/test_run_artifacts_listing.py",
+          "tests/unit/api/routes/test_sso_providers_scoping.py",
+          "tests/unit/api/test_admin_dev_mode.py",
+          "tests/unit/api/test_admin_invites.py",
+          "tests/unit/api/test_admin_org_feature_flags.py",
+          "tests/unit/api/test_admin_purge_runs.py",
+          "tests/unit/api/test_admin_sandbox_concurrency.py",
+          "tests/unit/api/test_admin_system_admin.py",
+          "tests/unit/api/test_admin_triggers.py",
+          "tests/unit/api/test_agent_catalogue_routes.py",
+          "tests/unit/api/test_agent_version_read_endpoint.py",
+          "tests/unit/api/test_analytics_capacity_route.py",
+          "tests/unit/api/test_api_keys_endpoint.py",
+          "tests/unit/api/test_audit_bdd.py",
+          "tests/unit/api/test_auth_ordering.py",
+          "tests/unit/api/test_break_glass_api_key_deny.py",
+          "tests/unit/api/test_check_leaderboards.py",
+          "tests/unit/api/test_checks_dashboard.py",
+          "tests/unit/api/test_composite_read_any_credential.py",
+          "tests/unit/api/test_cost_controls_bdd.py",
+          "tests/unit/api/test_coverage_batch_11_routes.py",
+          "tests/unit/api/test_daily_run_counts.py",
+          "tests/unit/api/test_deployment_endpoint.py",
+          "tests/unit/api/test_determination_rerun.py",
+          "tests/unit/api/test_environment_profile_local_guard.py",
+          "tests/unit/api/test_events.py",
+          "tests/unit/api/test_far1464_session_contract_guard.py",
+          "tests/unit/api/test_far1862_dispatch_state_surface.py",
+          "tests/unit/api/test_farna_agents_api.py",
+          "tests/unit/api/test_global_search.py",
+          "tests/unit/api/test_hitl_answer_validation.py",
+          "tests/unit/api/test_hitl_routes_coverage.py",
+          "tests/unit/api/test_in_app_notifications_preferences.py",
+          "tests/unit/api/test_judge_backends.py",
+          "tests/unit/api/test_library_primitive_masking.py",
+          "tests/unit/api/test_login_lockout_route.py",
+          "tests/unit/api/test_mcp_create_pipeline_schema.py",
+          "tests/unit/api/test_mcp_run_status_detail.py",
+          "tests/unit/api/test_mcp_tool_registry.py",
+          "tests/unit/api/test_me_password.py",
+          "tests/unit/api/test_model_backend_health_check_classification.py",
+          "tests/unit/api/test_node_observe.py",
+          "tests/unit/api/test_observability_trigger_config.py",
+          "tests/unit/api/test_onboarding_run_dispatch.py",
+          "tests/unit/api/test_parameter_schemas_idor_read.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 6/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 6/6)",
+        "kind": "job",
+        "paths": [
+          "tests/unit/api/middleware/test_demo_rate_limit_middleware.py",
+          "tests/unit/api/middleware/test_security_headers.py",
+          "tests/unit/api/routes/test_admin_capacity.py",
+          "tests/unit/api/routes/test_admin_system_config.py",
+          "tests/unit/api/routes/test_health_error_org_context.py",
+          "tests/unit/api/routes/test_schema_alignment_readiness.py",
+          "tests/unit/api/test_admin_billing.py",
+          "tests/unit/api/test_admin_hitl_review_window.py",
+          "tests/unit/api/test_admin_monitor_config.py",
+          "tests/unit/api/test_admin_orgs_coverage_gaps.py",
+          "tests/unit/api/test_admin_run_data_retention.py",
+          "tests/unit/api/test_admin_spend_limits_gating.py",
+          "tests/unit/api/test_admin_system_config.py",
+          "tests/unit/api/test_agent_activity_endpoint.py",
+          "tests/unit/api/test_agent_prompts.py",
+          "tests/unit/api/test_agents_routes_coverage.py",
+          "tests/unit/api/test_analytics_triage_fallback_route.py",
+          "tests/unit/api/test_assistant_role_gate.py",
+          "tests/unit/api/test_audit_evidence_pack_route.py",
+          "tests/unit/api/test_auth_rate_limiter.py",
+          "tests/unit/api/test_break_glass_mint_deny.py",
+          "tests/unit/api/test_check_team_scope.py",
+          "tests/unit/api/test_checks_routes_coverage.py",
+          "tests/unit/api/test_connectors_endpoint.py",
+          "tests/unit/api/test_coverage_batch5_api_routes.py",
+          "tests/unit/api/test_credential_mask_roundtrip_properties.py",
+          "tests/unit/api/test_db_error_handling.py",
+          "tests/unit/api/test_determination_comparison.py",
+          "tests/unit/api/test_dom_sensitive_data_bdd.py",
+          "tests/unit/api/test_error_forwarder_config.py",
+          "tests/unit/api/test_exception_handlers.py",
+          "tests/unit/api/test_far1825_lock_timeout_sweep.py",
+          "tests/unit/api/test_far2781_principal_team_scope.py",
+          "tests/unit/api/test_feedback_endpoint.py",
+          "tests/unit/api/test_guardrail_override_rate_limit.py",
+          "tests/unit/api/test_hitl_notifier_init.py",
+          "tests/unit/api/test_idor_pipeline_archive_restore_unarchive.py",
+          "tests/unit/api/test_input_validation.py",
+          "tests/unit/api/test_library_endpoint.py",
+          "tests/unit/api/test_library_templates_read_any_credential.py",
+          "tests/unit/api/test_map_reads_credential_contract.py",
+          "tests/unit/api/test_mcp_oauth_bdd.py",
+          "tests/unit/api/test_mcp_set_resource_owner_team.py",
+          "tests/unit/api/test_me_assistant_skills.py",
+          "tests/unit/api/test_mock_session.py",
+          "tests/unit/api/test_model_backends_pipeline_refs.py",
+          "tests/unit/api/test_oauth_metadata.py",
+          "tests/unit/api/test_onboarding_reference.py",
+          "tests/unit/api/test_org_settings_routes.py",
+          "tests/unit/api/test_pipeline_autonomy_endpoints.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "file:backend/tests/architecture/test_brand_consistency.py"
+    ],
+    "run_id": 53266532752
+  },
   "run_id": 53266532752,
-  "updated_at": "2027-01-02T08:00:22Z",
+  "updated_at": "2027-01-02T08:11:39Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5093,
   "version": 1
