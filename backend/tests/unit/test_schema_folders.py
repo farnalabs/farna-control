@@ -1,6 +1,5 @@
 """Unit tests for /api/v1/schema-folders endpoints and schema folder assignment."""
 
-import os
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
@@ -10,30 +9,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://localhost/test")
-os.environ.setdefault("SECRET_KEY", "b" * 32)
-os.environ.setdefault("FERNET_KEY", "b" * 32)
-os.environ.setdefault("REDIS_URL", "")
-os.environ.setdefault("FARNA_CONTROL_ADMIN_PASSWORD", "test")
-os.environ.setdefault("FARNA_CONTROL_CSRF_ENABLED", "false")
-
-# get_settings() is lru_cached. An earlier-imported module (e.g. test_migrate
-# building the DB engine at import) may have cached Settings with CSRF enabled
-# before the env var above took effect; the app's CSRF middleware reads that
-# cached value at construction. Clear the cache so the middleware honours
-# FARNA_CONTROL_CSRF_ENABLED=false regardless of test collection order.
-from farna.settings import get_settings
-
-get_settings.cache_clear()
-
-from farna.api.dependencies import _get_engine, get_db_session, get_plan_context  # noqa: E402
-from farna.api.main import app  # noqa: E402
-from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user  # noqa: E402
-from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal  # noqa: E402
-from farna.db.crud.folder_tree import MAX_FOLDER_DEPTH  # noqa: E402
-from farna.db.crud.schema_folder import create_folder, update_folder  # noqa: E402
-from farna.settings import Settings  # noqa: E402
-from tests.unit.api.mock_session import configure_mock_session  # noqa: E402
+from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+from farna.api.main import app
+from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.db.crud.folder_tree import MAX_FOLDER_DEPTH
+from farna.db.crud.schema_folder import create_folder, update_folder
+from farna.settings import Settings, get_settings
+from tests.unit.api.mock_session import configure_mock_session
 
 _SF_PATCH_PREFIX = "farna.api.routes.schema_folders."
 _SCHEMAS_PATCH_PREFIX = "farna.api.routes.schemas."
@@ -45,6 +28,19 @@ _OTHER_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
 _FOLDER_ID = uuid.uuid4()
 _SCHEMA_ID = uuid.uuid4()
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_environment(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/test")
+    monkeypatch.setenv("SECRET_KEY", _VALID_32)
+    monkeypatch.setenv("FERNET_KEY", _VALID_32)
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("FARNA_CONTROL_ADMIN_PASSWORD", "test")
+    monkeypatch.setenv("FARNA_CONTROL_CSRF_ENABLED", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def _make_settings() -> Settings:
@@ -104,7 +100,7 @@ def _make_mock_session() -> AsyncMock:
 def client() -> Generator[TestClient, None, None]:
     _install_dependency_overrides(_make_mock_session())
     with patch(f"{_SF_PATCH_PREFIX}require_workspace_open", new_callable=AsyncMock):
-        yield TestClient(app)
+        yield TestClient(app, headers={"Authorization": "Bearer test"})
     app.dependency_overrides.clear()
 
 
@@ -114,7 +110,7 @@ def client_and_session() -> Generator[tuple[TestClient, AsyncMock], None, None]:
     mock_session = _make_mock_session()
     _install_dependency_overrides(mock_session)
     with patch(f"{_SF_PATCH_PREFIX}require_workspace_open", new_callable=AsyncMock):
-        yield TestClient(app), mock_session
+        yield TestClient(app, headers={"Authorization": "Bearer test"}), mock_session
     app.dependency_overrides.clear()
 
 
