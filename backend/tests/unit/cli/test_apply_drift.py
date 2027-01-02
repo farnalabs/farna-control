@@ -77,6 +77,7 @@ def _cli_mock(schemas: list[dict]) -> list[respx.Route]:
     return [
         respx.get("https://api.test/api/v1/schemas", params=_CLI_LIST_PARAMS).respond(json={"items": schemas, "total": len(schemas), "page": 1, "page_size": 100}),
         respx.get("https://api.test/api/v1/model-backends", params=_CLI_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100}),
+        respx.get("https://api.test/api/v1/workspaces", params=_CLI_LIST_PARAMS).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100}),
     ]
 
 
@@ -244,6 +245,7 @@ class TestNonPipelineDriftDetail:
     def test_model_backend_drift_reports_modified_fields(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A backend drifting in model_id surfaces exactly that managed field."""
         monkeypatch.setenv("SK", "resolved-secret")
+        respx.get("https://api.test/api/v1/workspaces", params=_CLI_LIST_PARAMS).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
         schemas = respx.get("https://api.test/api/v1/schemas", params=_CLI_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
         backends = respx.get("https://api.test/api/v1/model-backends", params=_CLI_BACKENDS_LIST_PARAMS).respond(
             json={

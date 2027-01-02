@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.core.bundled_runner.runner_dispatch import SandboxDispatchUnboundError
 from farna.core.pipeline_engine import node_runner
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -66,6 +67,7 @@ async def _seed_team_private_profile(db_engine: AsyncEngine, org_id: uuid.UUID, 
         await session.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
         profile = await create_environment_profile(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"dispatch-scope-{uuid.uuid4().hex[:6]}",
             account_id=account_id,

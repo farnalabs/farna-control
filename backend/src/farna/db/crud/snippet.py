@@ -47,11 +47,14 @@ async def get_snippet(session: AsyncSession, snippet_id: uuid.UUID, *, org_id: u
 def _snippet_list_query(
     org_id: uuid.UUID,
     *,
+    workspace_id: uuid.UUID | None = None,
     folder_id: uuid.UUID | None,
     tag_name: str | None,
     search: str | None,
 ) -> Any:
     stmt = select(Snippet).where(Snippet.organisation_id == org_id, Snippet.deleted_at.is_(None))
+    if workspace_id is not None:
+        stmt = stmt.where(Snippet.workspace_id == workspace_id)
     if folder_id is not None:
         stmt = stmt.where(Snippet.folder_id == folder_id)
     if tag_name is not None:
@@ -87,9 +90,10 @@ async def list_snippets(
     search: str | None = None,
     cursor: str | None = None,
     limit: int = 20,
+    workspace_id: uuid.UUID | None = None,
 ) -> PageResult[Snippet]:
     """List live snippets with folder, tag and bounded text filters and cursor pagination."""
-    stmt = _snippet_list_query(org_id, folder_id=folder_id, tag_name=tag_name, search=search)
+    stmt = _snippet_list_query(org_id, workspace_id=workspace_id, folder_id=folder_id, tag_name=tag_name, search=search)
     paginator = CursorPaginator(sort_field="updated_at", sort_dir="desc")
     page = await paginator.paginate(
         session,
@@ -113,6 +117,7 @@ async def create_snippet(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     slug: str,
     kind: str,
@@ -122,6 +127,8 @@ async def create_snippet(
     validated_name, validated_slug, validated_kind = _validate_identity_fields(name, slug, kind)
     snippet = Snippet(
         organisation_id=org_id,
+        workspace_id=workspace_id,
+        visibility="org",
         name=validated_name,
         slug=validated_slug,
         kind=validated_kind,

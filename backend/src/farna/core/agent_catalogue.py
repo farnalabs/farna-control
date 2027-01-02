@@ -214,6 +214,7 @@ async def create_agent_from_catalogue_bundle(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     account_id: uuid.UUID,
     bundle: AgentCatalogueBundle,
 ) -> Agent:
@@ -221,6 +222,7 @@ async def create_agent_from_catalogue_bundle(
     return await create_agent(
         session,
         org_id=org_id,
+        workspace_id=workspace_id,
         account_id=account_id,
         name=content["name"],
         prompt_template=content["prompt_template"],

@@ -323,6 +323,7 @@ async def test_environment_profile_secret_use_create_update_and_delivery(
 ) -> None:
     create_body = {
         "name": "secret-profile",
+        "workspace_id": str(_WORKSPACE_ID),
         "provider_type": "local_docker",
         "image_ref": "img:1",
         "network_policy": "outbound",
@@ -671,6 +672,7 @@ async def test_environment_profile_persistence_and_workspace_delivery_fields_are
 ) -> None:
     create_body = {
         "name": "secret-profile-delivery",
+        "workspace_id": str(_WORKSPACE_ID),
         "provider_type": "local_docker",
         "image_ref": "img:1",
         "network_policy": "outbound",
@@ -707,6 +709,7 @@ async def test_pipeline_patch_none_to_profile_requires_secret_use(
         "/api/v1/environment-profiles",
         json={
             "name": "none-to-profile",
+            "workspace_id": str(_WORKSPACE_ID),
             "provider_type": "local_docker",
             "image_ref": "img:1",
             "network_policy": "outbound",

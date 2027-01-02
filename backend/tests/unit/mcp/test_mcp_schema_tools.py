@@ -21,7 +21,7 @@ from farna.api.mcp_server import (
 from farna.core.seed_data.library_schemas import SCHEMAS
 from farna.db.crud.base import PageResult
 from tests.unit.api.mock_session import make_session_scope
-from tests.unit.mcp.helpers import FERNET_KEY, ORG_ID, USER_ID, AuthContext, make_session_context
+from tests.unit.mcp.helpers import FERNET_KEY, ORG_ID, USER_ID, WORKSPACE_ID, AuthContext, make_session_context
 
 
 def _make_settings(*, dev_mode: bool = True) -> MagicMock:
@@ -39,7 +39,7 @@ def _make_settings(*, dev_mode: bool = True) -> MagicMock:
 class TestCreateAgentErrors(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     async def test_returns_auth_error_on_revoked_token(self, mock_validate_auth: AsyncMock) -> None:
-        result = await create_agent(name="qa", prompt_template="Review PRs")
+        result = await create_agent(name="qa", prompt_template="Review PRs", workspace_id=str(WORKSPACE_ID))
         assert result["error"] == "auth_expired"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -56,7 +56,7 @@ class TestCreateAgentErrors(AuthContext):
             "farna.api.mcp_server.check_tool_scope",
             side_effect=MCPAuthorizationError("Insufficient scope"),
         ):
-            result = await create_agent(name="qa", prompt_template="Review PRs")
+            result = await create_agent(name="qa", prompt_template="Review PRs", workspace_id=str(WORKSPACE_ID))
         assert result["error"] == "insufficient_scope"
 
     async def _assert_malformed_id_is_rejected_before_db_write(
@@ -79,7 +79,7 @@ class TestCreateAgentErrors(AuthContext):
         """
         mock_session.return_value = make_session_context(make_session_scope())
 
-        result = await create_agent(name="qa", prompt_template="Review PRs", **{field: value})
+        result = await create_agent(name="qa", prompt_template="Review PRs", workspace_id=str(WORKSPACE_ID), **{field: value})
 
         assert result["error"] == "invalid_id", result
         assert result["field"] == field, result
@@ -149,6 +149,7 @@ class TestCreateAgentErrors(AuthContext):
         result = await create_agent(
             name="qa",
             prompt_template="git+https://github.com/example/repo.git@main#prompts/x.md",
+            workspace_id=str(WORKSPACE_ID),
         )
         assert result["error"] == "validation_failed"
         assert "not pinned" in result["detail"]
@@ -167,6 +168,7 @@ class TestCreateAgentErrors(AuthContext):
         result = await create_agent(
             name="qa",
             prompt_template="git+https://github.com/example/repo.git",
+            workspace_id=str(WORKSPACE_ID),
         )
         assert result["error"] == "validation_failed"
         assert "invalid git content ref" in result["detail"]
@@ -185,6 +187,7 @@ class TestCreateAgentErrors(AuthContext):
         result = await create_agent(
             name="qa",
             prompt_template="Review PRs",
+            workspace_id=str(WORKSPACE_ID),
             agent_commands=["echo hi", f"git+https://github.com/example/repo.git@{'a' * 40}#cmd.sh"],
         )
         assert result["error"] == "validation_failed"
@@ -215,6 +218,7 @@ class TestCreateAgentSuccess(AuthContext):
         result = await create_agent(
             name="qa-reviewer",
             prompt_template="Review PRs",
+            workspace_id=str(WORKSPACE_ID),
             description="Reviews PRs",
             is_executable=True,
         )
@@ -253,7 +257,11 @@ class TestCreateAgentNullableSchemaIds(AuthContext):
         mock_create.return_value = agent
         mock_session.return_value = make_session_context(make_session_scope())
 
-        result = await create_agent(name="qa-reviewer", prompt_template="Review PRs")
+        result = await create_agent(
+            name="qa-reviewer",
+            prompt_template="Review PRs",
+            workspace_id=str(WORKSPACE_ID),
+        )
 
         assert result["id"] == str(agent.id)
         call_kwargs = mock_create.call_args.kwargs
@@ -289,6 +297,7 @@ class TestCreateAgentNullableSchemaIds(AuthContext):
         await create_agent(
             name="qa-reviewer",
             prompt_template="Review PRs",
+            workspace_id=str(WORKSPACE_ID),
             input_schema_id=str(schema_id),
             output_schema_id=str(schema_id),
             model_backend_id=str(backend_id),
@@ -312,7 +321,13 @@ class TestCreateAgentNullableSchemaIds(AuthContext):
 class TestCreateModelBackendErrors(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     async def test_returns_auth_error_on_revoked_token(self, mock_validate_auth: AsyncMock) -> None:
-        result = await create_model_backend(name="openai", display_name="OpenAI", provider="openai", model_id="gpt-4o")
+        result = await create_model_backend(
+            name="openai",
+            display_name="OpenAI",
+            provider="openai",
+            model_id="gpt-4o",
+            workspace_id=str(WORKSPACE_ID),
+        )
         assert result["error"] == "auth_expired"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -329,7 +344,13 @@ class TestCreateModelBackendErrors(AuthContext):
             "farna.api.mcp_server.check_tool_scope",
             side_effect=MCPAuthorizationError("Insufficient scope"),
         ):
-            result = await create_model_backend(name="openai", display_name="OpenAI", provider="openai", model_id="gpt-4o")
+            result = await create_model_backend(
+                name="openai",
+                display_name="OpenAI",
+                provider="openai",
+                model_id="gpt-4o",
+                workspace_id=str(WORKSPACE_ID),
+            )
         assert result["error"] == "insufficient_scope"
 
 
@@ -348,7 +369,13 @@ async def test_create_model_backend_duplicate_name_returns_conflict(
         scope.execute.return_value.scalar_one_or_none.return_value = MagicMock()
         mock_session.return_value = make_session_context(scope)
 
-        result = await create_model_backend(name="openai-prod", display_name="OpenAI Prod", provider="openai", model_id="gpt-4o")
+        result = await create_model_backend(
+            name="openai-prod",
+            display_name="OpenAI Prod",
+            provider="openai",
+            model_id="gpt-4o",
+            workspace_id=str(WORKSPACE_ID),
+        )
 
         assert result == {
             "error": "conflict",
@@ -396,6 +423,7 @@ class TestCreateModelBackendSuccess(AuthContext):
             display_name="OpenAI Prod",
             provider="openai",
             model_id="gpt-4o",
+            workspace_id=str(WORKSPACE_ID),
             default_params={"temperature": 0.2},
         )
 
@@ -938,7 +966,7 @@ def _make_schema_obj(*, name: str, description: str | None = None, abstract_name
 class TestCreateSchemaErrors(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     async def test_returns_auth_error_on_revoked_token(self, mock_validate_auth: AsyncMock) -> None:
-        result = await create_schema(name="customer")
+        result = await create_schema(name="customer", workspace_id=str(WORKSPACE_ID))
         assert result["error"] == "auth_expired"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -955,7 +983,7 @@ class TestCreateSchemaErrors(AuthContext):
             "farna.api.mcp_server.check_tool_scope",
             side_effect=MCPAuthorizationError("Insufficient scope"),
         ):
-            result = await create_schema(name="customer")
+            result = await create_schema(name="customer", workspace_id=str(WORKSPACE_ID))
         assert result["error"] == "insufficient_scope"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -970,7 +998,7 @@ class TestCreateSchemaErrors(AuthContext):
         mock_create.side_effect = IntegrityError("INSERT", {}, Exception("duplicate key"))
         mock_session.return_value = make_session_context(make_session_scope())
 
-        result = await create_schema(name="customer")
+        result = await create_schema(name="customer", workspace_id=str(WORKSPACE_ID))
 
         assert result["error"] == "conflict"
 
@@ -986,7 +1014,7 @@ class TestCreateSchemaErrors(AuthContext):
         mock_create.side_effect = ProgrammingError("INSERT", {}, Exception("no table"))
         mock_session.return_value = make_session_context(make_session_scope())
 
-        result = await create_schema(name="customer")
+        result = await create_schema(name="customer", workspace_id=str(WORKSPACE_ID))
 
         assert result["error"] == "migration_required"
 
@@ -1007,7 +1035,12 @@ class TestCreateSchemaSuccess(AuthContext):
         mock_sesh.add = MagicMock()
         mock_session.return_value = make_session_context(mock_sesh)
 
-        result = await create_schema(name="customer", description="customer model", abstract_name="v1")
+        result = await create_schema(
+            name="customer",
+            workspace_id=str(WORKSPACE_ID),
+            description="customer model",
+            abstract_name="v1",
+        )
 
         assert result["id"] == str(schema.id)
         assert result["name"] == "customer"
@@ -1045,6 +1078,7 @@ def _make_schema(*, name: str, abstract_name: str) -> MagicMock:
     sc.name = name
     sc.description = f"schema for {name}"
     sc.abstract_name = abstract_name
+    sc.workspace_id = WORKSPACE_ID
     sc.created_at = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
     return sc
 
@@ -1104,6 +1138,7 @@ class TestListSchemasSuccess(AuthContext):
                 "name": "customer",
                 "description": "schema for customer",
                 "version": "v3",
+                "workspace_id": str(WORKSPACE_ID),
                 "created_at": schema.created_at.isoformat(),
             }
         ]
@@ -1356,3 +1391,50 @@ class TestValidatePayloadDogfoodSchemas(AuthContext):
 
         assert result["valid"] is False
         assert result["errors"]
+
+
+# ---------------------------------------------------------------------------
+# FAR-3808 workspace scoping: create/list workspace argument branches
+# ---------------------------------------------------------------------------
+
+
+class TestCreateWorkspaceScoping(AuthContext):
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_create_agent_requires_workspace(self, mock_validate: AsyncMock) -> None:
+        assert await create_agent(name="qa", prompt_template="Review PRs") == {"error": "workspace_required", "detail": "workspace_id is required"}
+        invalid = await create_agent(name="qa", prompt_template="Review PRs", workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_create_model_backend_requires_workspace(self, mock_validate: AsyncMock) -> None:
+        missing = await create_model_backend(name="mb", display_name="MB", provider="openai", model_id="gpt-test")
+        assert missing == {"error": "workspace_required", "detail": "workspace_id is required"}
+        invalid = await create_model_backend(name="mb", display_name="MB", provider="openai", model_id="gpt-test", workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_create_schema_requires_workspace(self, mock_validate: AsyncMock) -> None:
+        missing = await create_schema(name="customer")
+        assert missing == {"error": "workspace_required", "detail": "workspace_id is required"}
+        invalid = await create_schema(name="customer", workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.api.mcp_server.db_list_schemas")
+    async def test_list_schemas_workspace_filter_is_validated_and_forwarded(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        mock_list.return_value = PageResult(items=[], total=0, page=1, page_size=20, next_cursor=None, has_more=False)
+        mock_session.return_value = make_session_context(make_session_scope())
+        workspace_id = uuid.uuid4()
+
+        result = await list_schemas(workspace_id=str(workspace_id))
+        assert result["total"] == 0
+        assert mock_list.call_args.kwargs["workspace_id"] == workspace_id
+
+        invalid = await list_schemas(workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"

@@ -1,6 +1,5 @@
 """Unit tests for /api/v1/schema-folders endpoints and schema folder assignment."""
 
-import os
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
@@ -10,39 +9,38 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://localhost/test")
-os.environ.setdefault("SECRET_KEY", "b" * 32)
-os.environ.setdefault("FERNET_KEY", "b" * 32)
-os.environ.setdefault("REDIS_URL", "")
-os.environ.setdefault("FARNA_CONTROL_ADMIN_PASSWORD", "test")
-os.environ.setdefault("FARNA_CONTROL_CSRF_ENABLED", "false")
-
-# get_settings() is lru_cached. An earlier-imported module (e.g. test_migrate
-# building the DB engine at import) may have cached Settings with CSRF enabled
-# before the env var above took effect; the app's CSRF middleware reads that
-# cached value at construction. Clear the cache so the middleware honours
-# FARNA_CONTROL_CSRF_ENABLED=false regardless of test collection order.
-from farna.settings import get_settings
-
-get_settings.cache_clear()
-
-from farna.api.dependencies import _get_engine, get_db_session, get_plan_context  # noqa: E402
-from farna.api.main import app  # noqa: E402
-from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user  # noqa: E402
-from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal  # noqa: E402
-from farna.db.crud.folder_tree import MAX_FOLDER_DEPTH  # noqa: E402
-from farna.db.crud.schema_folder import create_folder, update_folder  # noqa: E402
-from farna.settings import Settings  # noqa: E402
-from tests.unit.api.mock_session import configure_mock_session  # noqa: E402
+from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+from farna.api.main import app
+from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.db.crud.folder_tree import MAX_FOLDER_DEPTH
+from farna.db.crud.schema_folder import create_folder, update_folder
+from farna.settings import Settings, get_settings
+from tests.unit.api.mock_session import configure_mock_session
 
 _SF_PATCH_PREFIX = "farna.api.routes.schema_folders."
 _SCHEMAS_PATCH_PREFIX = "farna.api.routes.schemas."
 
 _VALID_32 = "b" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
+_OTHER_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
 _FOLDER_ID = uuid.uuid4()
 _SCHEMA_ID = uuid.uuid4()
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_environment(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://localhost/test")
+    monkeypatch.setenv("SECRET_KEY", _VALID_32)
+    monkeypatch.setenv("FERNET_KEY", _VALID_32)
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("FARNA_CONTROL_ADMIN_PASSWORD", "test")
+    monkeypatch.setenv("FARNA_CONTROL_CSRF_ENABLED", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def _make_settings() -> Settings:
@@ -62,6 +60,7 @@ def _make_folder() -> MagicMock:
     f.parent_id = None
     f.sort_order = 0
     f.account_id = uuid.uuid4()
+    f.workspace_id = _WORKSPACE_ID
     f.created_at = _NOW
     f.updated_at = _NOW
     return f
@@ -81,6 +80,9 @@ def _make_schema() -> MagicMock:
     s.updated_at = _NOW
     s.deprecated = False
     s.deprecated_at = None
+    s.visibility = "org"
+    s.owner_team_id = None
+    s.workspace_id = _WORKSPACE_ID
     return s
 
 
@@ -97,7 +99,8 @@ def _make_mock_session() -> AsyncMock:
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
     _install_dependency_overrides(_make_mock_session())
-    yield TestClient(app)
+    with patch(f"{_SF_PATCH_PREFIX}require_workspace_open", new_callable=AsyncMock):
+        yield TestClient(app, headers={"Authorization": "Bearer test"})
     app.dependency_overrides.clear()
 
 
@@ -106,7 +109,8 @@ def client_and_session() -> Generator[tuple[TestClient, AsyncMock], None, None]:
     """Like ``client`` but also yields the mock session for execute() stubbing."""
     mock_session = _make_mock_session()
     _install_dependency_overrides(mock_session)
-    yield TestClient(app), mock_session
+    with patch(f"{_SF_PATCH_PREFIX}require_workspace_open", new_callable=AsyncMock):
+        yield TestClient(app, headers={"Authorization": "Bearer test"}), mock_session
     app.dependency_overrides.clear()
 
 
@@ -158,11 +162,51 @@ def test_schema_folder_create_round_trip(client: TestClient) -> None:
     with patch(f"{_SF_PATCH_PREFIX}create_folder", return_value=folder) as mock_create:
         resp = client.post(
             "/api/v1/schema-folders",
-            json={"name": "Analytics", "parent_id": None},
+            json={"name": "Analytics", "parent_id": None, "workspace_id": str(_WORKSPACE_ID)},
         )
     mock_create.assert_called_once()
     assert resp.status_code == 201
     assert resp.json()["name"] == "Analytics"
+    assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+
+
+def test_schema_folder_create_requires_workspace_id(client: TestClient) -> None:
+    with patch(f"{_SF_PATCH_PREFIX}create_folder", new_callable=AsyncMock) as mock_create:
+        resp = client.post("/api/v1/schema-folders", json={"name": "No Workspace"})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    mock_create.assert_not_awaited()
+
+
+def test_schema_folder_create_forwards_workspace_and_validates_open(client: TestClient) -> None:
+    folder = _make_folder()
+    open_mock = AsyncMock()
+    with (
+        patch(f"{_SF_PATCH_PREFIX}require_workspace_open", open_mock),
+        patch(f"{_SF_PATCH_PREFIX}create_folder", return_value=folder) as mock_create,
+    ):
+        resp = client.post(
+            "/api/v1/schema-folders",
+            json={"name": "Analytics", "workspace_id": str(_WORKSPACE_ID)},
+        )
+    assert resp.status_code == 201
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert mock_create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_schema_folder_list_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    folder = _make_folder()
+    open_mock = AsyncMock()
+    with (
+        patch(f"{_SF_PATCH_PREFIX}require_workspace_open", open_mock),
+        patch(f"{_SF_PATCH_PREFIX}list_folders", return_value=[folder]) as mock_list,
+    ):
+        resp = client.get("/api/v1/schema-folders", params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert mock_list.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
 
 
 def test_schema_folder_rename_round_trip(client: TestClient) -> None:
@@ -258,18 +302,27 @@ def test_move_schema_to_folder_missing_schema_returns_404(client: TestClient) ->
 # ---------------------------------------------------------------------------
 
 
-def _session_returning(*values: Any) -> AsyncMock:
-    """Mock session whose scalar_one_or_none() yields values in order per execute."""
-    session = _make_mock_session()
+def _one(value: Any) -> MagicMock:
     result = MagicMock()
-    result.scalar_one_or_none.side_effect = list(values)
-    session.execute.return_value = result
+    result.scalar_one_or_none.return_value = value
+    return result
+
+
+def _first(row: Any) -> MagicMock:
+    result = MagicMock()
+    result.first.return_value = row
+    return result
+
+
+def _session_returning(*results: MagicMock) -> AsyncMock:
+    session = _make_mock_session()
+    session.execute = AsyncMock(side_effect=list(results))
     return session
 
 
 async def test_update_folder_rejects_self_parent() -> None:
     folder = _make_folder()
-    session = _session_returning(folder)
+    session = _session_returning(_one(folder))
     with pytest.raises(ValueError, match="own parent"):
         await update_folder(session, _FOLDER_ID, {"parent_id": _FOLDER_ID})
 
@@ -277,10 +330,11 @@ async def test_update_folder_rejects_self_parent() -> None:
 async def test_update_folder_rejects_descendant_parent() -> None:
     folder = _make_folder()
     descendant_id = uuid.uuid4()
-    # get_folder -> folder; parent-exists check -> descendant exists in org;
-    # folder_is_ancestor walks up from the descendant and finds the folder
-    # being updated in its parent chain.
-    session = _session_returning(folder, descendant_id, _FOLDER_ID)
+    session = _session_returning(
+        _one(folder),
+        _first((descendant_id, _WORKSPACE_ID)),
+        _one(_FOLDER_ID),
+    )
     with pytest.raises(ValueError, match="descendants"):
         await update_folder(session, _FOLDER_ID, {"parent_id": descendant_id})
 
@@ -288,10 +342,12 @@ async def test_update_folder_rejects_descendant_parent() -> None:
 async def test_update_folder_accepts_valid_parent() -> None:
     folder = _make_folder()
     new_parent_id = uuid.uuid4()
-    # get_folder -> folder; parent-exists check -> new_parent_id;
-    # ancestor walk terminates (parent is root); depth walk terminates
-    # (parent is root) -> depth 1, within limit.
-    session = _session_returning(folder, new_parent_id, None, None)
+    session = _session_returning(
+        _one(folder),
+        _first((new_parent_id, _WORKSPACE_ID)),
+        _one(None),
+        _one(None),
+    )
     updated = await update_folder(session, _FOLDER_ID, {"parent_id": new_parent_id})
     assert updated is folder
     assert folder.parent_id == new_parent_id
@@ -299,8 +355,8 @@ async def test_update_folder_accepts_valid_parent() -> None:
 
 async def test_update_folder_enforces_depth_limit() -> None:
     folder = _make_folder()
-    # get_folder -> folder; parent-exists check -> the parent id (exists)
-    session = _session_returning(folder, uuid.uuid4())
+    parent_id = uuid.uuid4()
+    session = _session_returning(_one(folder), _first((parent_id, _WORKSPACE_ID)))
     with (
         patch("farna.db.crud.schema_folder.folder_is_ancestor", new=AsyncMock(return_value=False)),
         patch(
@@ -309,7 +365,18 @@ async def test_update_folder_enforces_depth_limit() -> None:
         ),
         pytest.raises(ValueError, match="nesting depth"),
     ):
-        await update_folder(session, _FOLDER_ID, {"parent_id": uuid.uuid4()})
+        await update_folder(session, _FOLDER_ID, {"parent_id": parent_id})
+
+
+async def test_update_folder_rejects_cross_workspace_parent() -> None:
+    folder = _make_folder()
+    parent_id = uuid.uuid4()
+    session = _session_returning(
+        _one(folder),
+        _first((parent_id, _OTHER_WORKSPACE_ID)),
+    )
+    with pytest.raises(ValueError, match="different workspace"):
+        await update_folder(session, _FOLDER_ID, {"parent_id": parent_id})
 
 
 def test_update_folder_invalid_parent_returns_422(client: TestClient) -> None:
@@ -332,6 +399,7 @@ async def _create_folder(session: AsyncMock, parent_id: uuid.UUID | None) -> Any
     return await create_folder(
         session,
         org_id=_ORG_ID,
+        workspace_id=_WORKSPACE_ID,
         name="Child",
         account_id=uuid.uuid4(),
         parent_id=parent_id,
@@ -339,25 +407,30 @@ async def _create_folder(session: AsyncMock, parent_id: uuid.UUID | None) -> Any
 
 
 async def test_create_folder_rejects_foreign_parent() -> None:
-    # Parent exists in another org: the org-scoped existence check sees nothing.
-    session = _session_returning(None)
+    session = _session_returning(_first(None))
     with pytest.raises(ValueError, match="Parent folder not found"):
         await _create_folder(session, uuid.uuid4())
 
 
+async def test_create_folder_rejects_cross_workspace_parent() -> None:
+    parent_id = uuid.uuid4()
+    session = _session_returning(_first((parent_id, _OTHER_WORKSPACE_ID)))
+    with pytest.raises(ValueError, match="different workspace"):
+        await _create_folder(session, parent_id)
+
+
 async def test_create_folder_accepts_valid_parent() -> None:
     parent_id = uuid.uuid4()
-    # parent-exists check -> parent_id; depth walk -> None (parent is root)
-    session = _session_returning(parent_id, None)
+    session = _session_returning(_first((parent_id, _WORKSPACE_ID)), _one(None))
     folder = await _create_folder(session, parent_id)
     assert folder.parent_id == parent_id
+    assert folder.workspace_id == _WORKSPACE_ID
 
 
 async def test_update_folder_rejects_foreign_parent() -> None:
     folder = _make_folder()
     foreign_parent_id = uuid.uuid4()
-    # get_folder -> folder; parent-exists check -> None (not in this org)
-    session = _session_returning(folder, None)
+    session = _session_returning(_one(folder), _first(None))
     with pytest.raises(ValueError, match="Parent folder not found"):
         await update_folder(session, _FOLDER_ID, {"parent_id": foreign_parent_id})
 
@@ -369,11 +442,25 @@ def test_schema_folder_create_foreign_parent_returns_422(client: TestClient) -> 
     ) as mock_create:
         resp = client.post(
             "/api/v1/schema-folders",
-            json={"name": "Child", "parent_id": str(uuid.uuid4())},
+            json={"name": "Child", "parent_id": str(uuid.uuid4()), "workspace_id": str(_WORKSPACE_ID)},
         )
     mock_create.assert_called_once()
     assert resp.status_code == 422
     assert resp.json()["detail"] == "Parent folder not found"
+
+
+def test_schema_folder_create_cross_workspace_parent_returns_422(client: TestClient) -> None:
+    with patch(
+        f"{_SF_PATCH_PREFIX}create_folder",
+        side_effect=ValueError("Parent folder belongs to a different workspace"),
+    ) as mock_create:
+        resp = client.post(
+            "/api/v1/schema-folders",
+            json={"name": "Child", "parent_id": str(uuid.uuid4()), "workspace_id": str(_WORKSPACE_ID)},
+        )
+    mock_create.assert_called_once()
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "Parent folder belongs to a different workspace"
 
 
 # ---------------------------------------------------------------------------

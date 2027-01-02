@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.lifecycle_map.import_export import build_export_envelope, import_lifecycle_map_envelope
 from farna.core.lifecycle_map.service import create_lifecycle_map, get_lifecycle_map, save_map_version
 from farna.db.crud.library_primitive import list_library_primitives
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -31,9 +32,11 @@ async def test_export_import_round_trip_with_real_persistence(
     ``format_version: 2`` and the ``versions`` array is carried through the
     round-trip.
     """
+    workspace_id = await ensure_workspace_id(rls_session, test_org, test_user)
     source = await create_lifecycle_map(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name="SDLC Workflow",
         account_id=test_user,
         description="Q3 delivery",
@@ -51,6 +54,7 @@ async def test_export_import_round_trip_with_real_persistence(
     imported = await import_lifecycle_map_envelope(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         account_id=test_user,
         envelope=envelope,
     )
@@ -94,8 +98,9 @@ async def test_import_second_time_renumbers_dedupe(
         "content_json": {"stages": [{"id": "s1", "name": "Inbox", "type": "manual"}], "edges": []},
     }
 
-    first = await import_lifecycle_map_envelope(rls_session, org_id=test_org, account_id=test_user, envelope=envelope)
-    second = await import_lifecycle_map_envelope(rls_session, org_id=test_org, account_id=test_user, envelope=envelope)
+    workspace_id = await ensure_workspace_id(rls_session, test_org, test_user)
+    first = await import_lifecycle_map_envelope(rls_session, org_id=test_org, workspace_id=workspace_id, account_id=test_user, envelope=envelope)
+    second = await import_lifecycle_map_envelope(rls_session, org_id=test_org, workspace_id=workspace_id, account_id=test_user, envelope=envelope)
 
     assert first.name == "Launch Flow"
     assert second.name == "Launch Flow (imported)"
@@ -115,9 +120,11 @@ async def test_import_v2_envelope_recreates_version_chain_with_real_persistence(
     re-deriving the junction projection against real persistence — so the
     imported map's ``version`` equals the exported chain length.
     """
+    workspace_id = await ensure_workspace_id(rls_session, test_org, test_user)
     source = await create_lifecycle_map(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name="Release SDLC",
         account_id=test_user,
         description="Q4 delivery",
@@ -161,6 +168,7 @@ async def test_import_v2_envelope_recreates_version_chain_with_real_persistence(
     imported = await import_lifecycle_map_envelope(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         account_id=test_user,
         envelope=envelope,
     )

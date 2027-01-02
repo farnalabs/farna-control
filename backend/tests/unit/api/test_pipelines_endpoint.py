@@ -39,6 +39,8 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _PIPELINE_ID = uuid.uuid4()
 _TEAM_A = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _TEAM_B = uuid.UUID("00000000-0000-0000-0000-000000000011")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
+_OTHER_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -3517,12 +3519,17 @@ def _make_folder(parent_id: uuid.UUID | None = None) -> MagicMock:
     f.parent_id = parent_id
     f.sort_order = 0
     f.account_id = _USER_ID
+    f.workspace_id = _WORKSPACE_ID
     f.created_at = _NOW
     f.updated_at = _NOW
     return f
 
 
-def _folder_parent_chain_session(parent_chain: dict[uuid.UUID, uuid.UUID | None]) -> AsyncMock:
+def _folder_parent_chain_session(
+    parent_chain: dict[uuid.UUID, uuid.UUID | None],
+    *,
+    parent_workspace: uuid.UUID = _WORKSPACE_ID,
+) -> AsyncMock:
     """A mock session whose `execute` resolves folder lookups from a chain map.
 
     ``parent_chain`` maps folder_id -> parent_id (None for a top-level folder);
@@ -3547,8 +3554,10 @@ def _folder_parent_chain_session(parent_chain: dict[uuid.UUID, uuid.UUID | None]
         result = MagicMock()
         if "parent_id" in compiled.string:
             result.scalar_one_or_none.return_value = parent_chain.get(folder_id)
+        elif folder_id in parent_chain:
+            result.first.return_value = (folder_id, parent_workspace)
         else:
-            result.scalar_one_or_none.return_value = folder_id if folder_id in parent_chain else None
+            result.first.return_value = None
         return result
 
     session.execute = AsyncMock(side_effect=_execute)
@@ -3563,6 +3572,7 @@ class TestPipelineFolderCyclePrevention:
         folder = MagicMock()
         folder.id = folder_id
         folder.parent_id = None
+        folder.workspace_id = _WORKSPACE_ID
         return folder
 
     def test_update_folder_rejects_self_parenting(self) -> None:
@@ -3606,6 +3616,7 @@ class TestPipelineFolderCyclePrevention:
         session = _folder_parent_chain_session({parent_id: None})
         folder = MagicMock()
         folder.parent_id = None
+        folder.workspace_id = _WORKSPACE_ID
 
         with (
             patch("farna.db.crud.pipeline_folder.get_folder", return_value=folder),
@@ -3613,6 +3624,16 @@ class TestPipelineFolderCyclePrevention:
         ):
             result = asyncio.run(update_folder(session, folder_id, {"parent_id": parent_id}))
         assert result is folder
+
+    def test_update_folder_rejects_cross_workspace_parent(self) -> None:
+        folder_id = uuid.uuid4()
+        parent_id = uuid.uuid4()
+        session = _folder_parent_chain_session({parent_id: None}, parent_workspace=_OTHER_WORKSPACE_ID)
+        with (
+            patch("farna.db.crud.pipeline_folder.get_folder", return_value=self._patch_folder(folder_id)),
+            pytest.raises(ValueError, match="different workspace"),
+        ):
+            asyncio.run(update_folder(session, folder_id, {"parent_id": parent_id}))
 
     def test_update_folder_rejects_cross_org_parent(self) -> None:
         """A parent_id resolving to no folder in the caller's org (RLS returns
@@ -3637,6 +3658,7 @@ class TestPipelineFolderCyclePrevention:
                 create_folder(
                     session,
                     org_id=_ORG_ID,
+                    workspace_id=_WORKSPACE_ID,
                     name="QA Folder",
                     account_id=_USER_ID,
                     parent_id=foreign_parent_id,
@@ -3656,6 +3678,7 @@ class TestPipelineFolderCyclePrevention:
                 create_folder(
                     session,
                     org_id=_ORG_ID,
+                    workspace_id=_WORKSPACE_ID,
                     name="QA Folder",
                     account_id=_USER_ID,
                     parent_id=ids[0],
@@ -3670,6 +3693,7 @@ class TestPipelineFolderCyclePrevention:
             create_folder(
                 session,
                 org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 name="QA Folder",
                 account_id=_USER_ID,
                 parent_id=parent_id,
@@ -3677,6 +3701,22 @@ class TestPipelineFolderCyclePrevention:
         )
         assert folder.parent_id == parent_id
         assert folder.organisation_id == _ORG_ID
+        assert folder.workspace_id == _WORKSPACE_ID
+
+    def test_create_folder_rejects_cross_workspace_parent(self) -> None:
+        parent_id = uuid.uuid4()
+        session = _folder_parent_chain_session({parent_id: None}, parent_workspace=_OTHER_WORKSPACE_ID)
+        with pytest.raises(ValueError, match="different workspace"):
+            asyncio.run(
+                create_folder(
+                    session,
+                    org_id=_ORG_ID,
+                    workspace_id=_WORKSPACE_ID,
+                    name="QA Folder",
+                    account_id=_USER_ID,
+                    parent_id=parent_id,
+                )
+            )
 
 
 class TestPipelineFolderEndpoints:
@@ -3693,17 +3733,56 @@ class TestPipelineFolderEndpoints:
         assert resp.status_code == 200
         assert len(resp.json()) == 1
 
+    def test_list_folders_workspace_filter_validates_open_and_forwards(self, client: TestClient) -> None:
+        folder = _make_folder()
+        open_mock = AsyncMock()
+        with (
+            patch("farna.api.routes.pipeline_folders.require_workspace_open", open_mock),
+            patch("farna.api.routes.pipeline_folders.list_folders", return_value=[folder]) as list_mock,
+            patch("farna.api.routes.pipeline_folders.set_rls_org"),
+            patch("farna.api.routes.pipeline_folders.set_rls_user_context"),
+        ):
+            resp = client.get("/api/v1/pipeline-folders", params={"workspace_id": str(_WORKSPACE_ID)})
+        assert resp.status_code == 200
+        open_mock.assert_awaited_once()
+        assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+        assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
     def test_create_folder_returns_201(self, client: TestClient) -> None:
         folder = _make_folder()
         with (
             patch("farna.api.routes.pipeline_folders.create_folder", return_value=folder),
+            patch("farna.api.routes.pipeline_folders.require_workspace_open", new_callable=AsyncMock),
             patch("farna.api.routes.pipeline_folders.set_rls_org"),
             patch("farna.api.routes.pipeline_folders.set_rls_user_context"),
         ):
-            resp = client.post("/api/v1/pipeline-folders", json={"name": "QA Folder"})
+            resp = client.post("/api/v1/pipeline-folders", json={"name": "QA Folder", "workspace_id": str(_WORKSPACE_ID)})
 
         assert resp.status_code == 201
         assert resp.json()["name"] == "QA Folder"
+        assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+
+    def test_create_folder_requires_workspace_id(self, client: TestClient) -> None:
+        with patch("farna.api.routes.pipeline_folders.create_folder", new_callable=AsyncMock) as create:
+            resp = client.post("/api/v1/pipeline-folders", json={"name": "QA Folder"})
+        assert resp.status_code == 422
+        assert resp.json()["code"] == "workspace_required"
+        create.assert_not_awaited()
+
+    def test_create_folder_validates_workspace_open_and_forwards(self, client: TestClient) -> None:
+        folder = _make_folder()
+        open_mock = AsyncMock()
+        with (
+            patch("farna.api.routes.pipeline_folders.require_workspace_open", open_mock),
+            patch("farna.api.routes.pipeline_folders.create_folder", return_value=folder) as create,
+            patch("farna.api.routes.pipeline_folders.set_rls_org"),
+            patch("farna.api.routes.pipeline_folders.set_rls_user_context"),
+        ):
+            resp = client.post("/api/v1/pipeline-folders", json={"name": "QA Folder", "workspace_id": str(_WORKSPACE_ID)})
+        assert resp.status_code == 201
+        open_mock.assert_awaited_once()
+        assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+        assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
 
     def test_create_folder_rejects_invalid_parent_returns_422(self, client: TestClient) -> None:
         with (
@@ -3711,12 +3790,13 @@ class TestPipelineFolderEndpoints:
                 "farna.api.routes.pipeline_folders.create_folder",
                 side_effect=ValueError("Folder nesting depth would exceed 8 levels"),
             ),
+            patch("farna.api.routes.pipeline_folders.require_workspace_open", new_callable=AsyncMock),
             patch("farna.api.routes.pipeline_folders.set_rls_org"),
             patch("farna.api.routes.pipeline_folders.set_rls_user_context"),
         ):
             resp = client.post(
                 "/api/v1/pipeline-folders",
-                json={"name": "Deep", "parent_id": str(uuid.uuid4())},
+                json={"name": "Deep", "parent_id": str(uuid.uuid4()), "workspace_id": str(_WORKSPACE_ID)},
             )
 
         assert resp.status_code == 422
@@ -4457,3 +4537,59 @@ def test_update_pipeline_persists_queue_priority_and_records_it_in_audit(client:
     assert update.await_args.args[2]["queue_priority"] == 8
     payload = emit.await_args.kwargs["payload"]
     assert payload["queue_priority"] == 8
+
+
+def test_create_folder_requires_workspace_id(client: TestClient) -> None:
+    with patch("farna.api.routes.pipeline_folders.create_folder", new_callable=AsyncMock) as create:
+        resp = client.post("/api/v1/pipeline-folders", json={"name": "QA Folder"})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create.assert_not_awaited()
+
+
+def test_create_folder_validates_workspace_open_and_forwards(client: TestClient) -> None:
+    folder = _make_folder()
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.pipeline_folders.require_workspace_open", open_mock),
+        patch("farna.api.routes.pipeline_folders.create_folder", return_value=folder) as create,
+        patch("farna.api.routes.pipeline_folders.set_rls_org"),
+        patch("farna.api.routes.pipeline_folders.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/pipeline-folders", json={"name": "QA Folder", "workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 201
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_folders_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    folder = _make_folder()
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.pipeline_folders.require_workspace_open", open_mock),
+        patch("farna.api.routes.pipeline_folders.list_folders", return_value=[folder]) as list_mock,
+        patch("farna.api.routes.pipeline_folders.set_rls_org"),
+        patch("farna.api.routes.pipeline_folders.set_rls_user_context"),
+    ):
+        resp = client.get("/api/v1/pipeline-folders", params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_pipeline_folder_parent_workspace_guard() -> None:
+    parent_id = uuid.uuid4()
+    session = _folder_parent_chain_session({parent_id: None}, parent_workspace=_OTHER_WORKSPACE_ID)
+    with pytest.raises(ValueError, match="different workspace"):
+        asyncio.run(
+            create_folder(
+                session,
+                org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
+                name="QA Folder",
+                account_id=_USER_ID,
+                parent_id=parent_id,
+            )
+        )

@@ -16,8 +16,10 @@ from farna.core.system_map_persistence import (
 from farna.core.system_maps_discovery import DiscoverySource, discover_draft
 from farna.db.models.system_map import SystemMap, SystemMapNode, SystemMapRelationship, SystemMapRevision
 from farna.db.rls import set_rls_org, set_rls_user_context
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
+
 
 _REPO = SystemMapDiscoveryRepository()
 
@@ -64,6 +66,7 @@ async def test_get_or_create_draft_creates_a_system_map(
         draft = await _REPO.get_or_create_draft(
             session,
             organisation_id=test_org,
+            workspace_id=await ensure_workspace_id(session, test_org, test_user),
             account_id=test_user,
             name=name,
             description="draft",
@@ -89,6 +92,7 @@ async def test_get_or_create_draft_rejects_a_live_name_collision(
         created = await _REPO.get_or_create_draft(
             session,
             organisation_id=test_org,
+            workspace_id=await ensure_workspace_id(session, test_org, test_user),
             account_id=test_user,
             name=name,
             description="original",
@@ -101,6 +105,7 @@ async def test_get_or_create_draft_rejects_a_live_name_collision(
             await _REPO.get_or_create_draft(
                 session,
                 organisation_id=test_org,
+                workspace_id=await ensure_workspace_id(session, test_org, test_user),
                 account_id=test_user,
                 name=name,
                 description="replacement",
@@ -134,6 +139,7 @@ async def test_save_discovery_revision_persists_current_system_map_entities(
         draft = await _REPO.get_or_create_draft(
             session,
             organisation_id=test_org,
+            workspace_id=await ensure_workspace_id(session, test_org, test_user),
             account_id=test_user,
             name=name,
             description="draft",
@@ -171,6 +177,7 @@ async def test_save_identical_discovery_reuses_revision_without_duplicate_childr
         draft = await _REPO.get_or_create_draft(
             session,
             organisation_id=test_org,
+            workspace_id=await ensure_workspace_id(session, test_org, test_user),
             account_id=test_user,
             name=name,
             description="draft",
@@ -215,6 +222,7 @@ async def test_save_discovery_revision_is_organisation_scoped(
         draft = await _REPO.get_or_create_draft(
             session,
             organisation_id=test_org,
+            workspace_id=await ensure_workspace_id(session, test_org, test_user),
             account_id=test_user,
             name=name,
             description="draft",

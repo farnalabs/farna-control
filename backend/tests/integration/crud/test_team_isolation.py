@@ -475,11 +475,7 @@ async def test_count_owned_resources_reflects_resource_ownership(db_engine: Asyn
         )
         await session.execute(
             text(
-                "INSERT INTO connector_instances "
-                "(id, organisation_id, name, connector_type_id, status, owner_team_id, "
-                "visibility, account_id, credentials_ciphertext, config_json, allowed_operations) "
-                "VALUES (:id, :oid, :name, :type_id, 'active', :team_id, 'team', "
-                ":uid, '\\x00'::bytea, '{}'::json, '[]'::json)"
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, status, owner_team_id, visibility, account_id, credentials_ciphertext, config_json, allowed_operations, workspace_id) VALUES (:id, :oid, :name, :type_id, 'active', :team_id, 'team', :uid, '\\x00'::bytea, '{}'::json, '[]'::json, test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(uuid.uuid4()),
@@ -491,7 +487,9 @@ async def test_count_owned_resources_reflects_resource_ownership(db_engine: Asyn
             },
         )
         await session.execute(
-            text("INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, owner_team_id, visibility, credentials_ciphertext, default_params, account_id) VALUES (:id, :oid, :name, :display, :provider, :model, :team_id, 'team', '\\x00'::bytea, '{}'::json, :uid)"),
+            text(
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, owner_team_id, visibility, credentials_ciphertext, default_params, account_id, workspace_id) VALUES (:id, :oid, :name, :display, :provider, :model, :team_id, 'team', '\\x00'::bytea, '{}'::json, :uid, test_default_workspace(:oid))"  # noqa: E501
+            ),
             {
                 "id": str(uuid.uuid4()),
                 "oid": str(org),

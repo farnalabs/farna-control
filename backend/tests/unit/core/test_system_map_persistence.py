@@ -20,6 +20,7 @@ from farna.db.models.system_map import SystemMap
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _MAP_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
+_WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 
 
 @asynccontextmanager
@@ -153,6 +154,7 @@ async def test_get_or_create_draft_rejects_existing_name() -> None:
         await SystemMapDiscoveryRepository(repository).get_or_create_draft(
             session,
             organisation_id=_ORG_ID,
+            workspace_id=_WS_ID,
             account_id=_USER_ID,
             name="Delivery",
             description="desc",
@@ -171,6 +173,7 @@ async def test_get_or_create_draft_creates_map_when_name_is_free() -> None:
     result = await SystemMapDiscoveryRepository(repository).get_or_create_draft(
         session,
         organisation_id=_ORG_ID,
+        workspace_id=_WS_ID,
         account_id=_USER_ID,
         name="Delivery",
         description="desc",
@@ -180,6 +183,7 @@ async def test_get_or_create_draft_creates_map_when_name_is_free() -> None:
     repository.create_map.assert_awaited_once_with(
         session,
         organisation_id=_ORG_ID,
+        workspace_id=_WS_ID,
         name="Delivery",
         description="desc",
         visibility="org",
@@ -199,6 +203,7 @@ async def test_get_or_create_draft_translates_lost_insert_race_to_conflict() -> 
         await SystemMapDiscoveryRepository(repository).get_or_create_draft(
             session,
             organisation_id=_ORG_ID,
+            workspace_id=_WS_ID,
             account_id=_USER_ID,
             name="Delivery",
             description="desc",
@@ -219,6 +224,7 @@ async def test_get_or_create_draft_reraises_integrity_error_without_a_visible_wi
         await SystemMapDiscoveryRepository(repository).get_or_create_draft(
             session,
             organisation_id=_ORG_ID,
+            workspace_id=_WS_ID,
             account_id=_USER_ID,
             name="Delivery",
             description="desc",

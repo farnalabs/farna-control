@@ -39,6 +39,15 @@ def _make_settings() -> Settings:
     )
 
 
+@pytest.fixture(autouse=True)
+def _stub_default_workspace() -> Generator[None, None, None]:
+    with patch(
+        "farna.api.routes.library.ensure_default_workspace",
+        new=AsyncMock(return_value=SimpleNamespace(id=uuid.UUID("00000000-0000-0000-0000-0000000000d1"))),
+    ):
+        yield
+
+
 def _make_mock_session() -> AsyncMock:
     session = configure_mock_session(AsyncMock())
     begin_cm = AsyncMock()

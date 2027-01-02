@@ -207,6 +207,7 @@ import type { LifecycleMapSummary } from '../../stores/lifecycleMaps'
 import { formatDateShort } from '../../lib/formatDate'
 import { useApi } from '../../composables/useApi'
 import { formatApiError } from '../../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../../lib/api/workspaces'
 import Select from '../../components/shared/AppSelect.vue'
 import DataCard from '../../components/ui/DataCard.vue'
 import Field from '../../components/ui/Field.vue'
@@ -308,6 +309,7 @@ async function handleCreateConfirm(): Promise<void> {
     const data = await post<LifecycleMapSummary>('/api/v1/lifecycle-maps', {
         name: newName.value.trim(),
         description: newDescription.value.trim() || null,
+        workspace_id: await resolveDefaultWorkspaceId(),
     })
     closeCreateDialog()
     if (data) router.push({ name: 'lifecycle-map-editor', params: { id: (data as LifecycleMapSummary).id } })

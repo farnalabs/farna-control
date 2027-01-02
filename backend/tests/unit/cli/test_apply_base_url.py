@@ -124,6 +124,7 @@ def _mock_state(backends: list[dict]) -> dict[str, respx.Route]:
             },
         ),
         "health_post": respx.post(_HEALTH_PATH).respond(200, json={"status": "ok", "detail": None, "checked_at": "2026-01-01T00:00:00Z"}),
+        "workspaces_get": respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100}),
     }
 
 

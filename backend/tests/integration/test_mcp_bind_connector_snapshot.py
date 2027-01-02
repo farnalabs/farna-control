@@ -102,7 +102,7 @@ async def _insert_connector(
     connector_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations) VALUES (:id, :oid, :name, 'github', :aid, :cred, '{}'::json, '[]'::json)"),
+            text("INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, workspace_id) VALUES (:id, :oid, :name, 'github', :aid, :cred, '{}'::json, '[]'::json, test_default_workspace(:oid))"),
             {
                 "id": str(connector_id),
                 "oid": str(org_id),

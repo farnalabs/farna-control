@@ -86,6 +86,9 @@ async def seed_system_schemas(session: AsyncSession, org_id: uuid.UUID, account_
     transaction to *org_id* first — idempotent for callers that already did.
     """
     await set_rls_org(session, org_id)
+    from farna.db.crud.workspace import ensure_default_workspace
+
+    workspace = await ensure_default_workspace(session, org_id=org_id, created_by=account_id)
     for spec in SYSTEM_SCHEMAS:
         existing = await session.execute(
             select(Schema).where(
@@ -98,6 +101,8 @@ async def seed_system_schemas(session: AsyncSession, org_id: uuid.UUID, account_
 
         schema = Schema(
             organisation_id=org_id,
+            workspace_id=workspace.id,
+            visibility="org",
             name=spec["name"],
             abstract_name=spec["abstract_name"],
             account_id=account_id,
@@ -146,8 +151,12 @@ async def _seed_runner_profile_values(
     )
     if existing.first() is not None:
         return
+    from farna.db.crud.workspace import ensure_default_workspace
+
+    workspace = await ensure_default_workspace(session, org_id=org_id, created_by=account_id)
     profile = EnvironmentProfile(
         organisation_id=org_id,
+        workspace_id=workspace.id,
         account_id=account_id,
         name=values["name"],
         description=values["description"],

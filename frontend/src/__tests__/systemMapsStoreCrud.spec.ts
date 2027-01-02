@@ -26,6 +26,10 @@ vi.mock('../composables/useCurrentUser', () => ({
   useCurrentUser: () => ({ isOperator: mockIsOperator, isSystemAdmin: mockIsSystemAdmin }),
 }))
 
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 import { useSystemMapsStore } from '../stores/systemMaps'
 
 describe('useSystemMapsStore CRUD', () => {
@@ -85,7 +89,7 @@ describe('useSystemMapsStore CRUD', () => {
     const created = await store.createMap('New map', 'desc')
 
     expect(created).toEqual({ id: 'map-new' })
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps', { body: { name: 'New map', description: 'desc', visibility: 'org', default_map: false } })
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps', { body: { name: 'New map', description: 'desc', visibility: 'org', default_map: false, workspace_id: 'ws-1' } })
     expect(mockGet).toHaveBeenCalledWith('/api/v1/system-maps', { params: { query: { page: 1, page_size: 20 } } })
   })
 

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.base import PageResult
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _CONNECTOR_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
@@ -79,6 +80,7 @@ class TestCreateConnectorInstance:
             result = await create_connector_instance(
                 mock_session,
                 org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 name="test-connector",
                 connector_type_id="github",
                 account_id=_ACCOUNT_ID,
@@ -112,6 +114,7 @@ class TestCreateConnectorInstance:
             await create_connector_instance(
                 mock_session,
                 org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 name="test",
                 connector_type_id="github",
                 account_id=_ACCOUNT_ID,

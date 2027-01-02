@@ -12,6 +12,7 @@ from farna.db.crud.base import PageResult
 from farna.db.crud.schema import SchemaDeletionProtectedError
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _SCHEMA_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _FOLDER_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
@@ -52,6 +53,7 @@ class TestCreateSchema:
             result = await create_schema(
                 mock_session,
                 org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 name="metrics",
                 account_id=_ACCOUNT_ID,
                 description="desc",
@@ -70,7 +72,13 @@ class TestCreateSchema:
         with patch("farna.db.crud.schema.Schema", return_value=_make_schema()) as schema_cls:
             from farna.db.crud.schema import create_schema
 
-            await create_schema(mock_session, org_id=_ORG_ID, name="metrics", account_id=_ACCOUNT_ID)
+            await create_schema(
+                mock_session,
+                org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
+                name="metrics",
+                account_id=_ACCOUNT_ID,
+            )
         kwargs = schema_cls.call_args.kwargs
         assert kwargs["description"] is None
         assert kwargs["abstract_name"] is None

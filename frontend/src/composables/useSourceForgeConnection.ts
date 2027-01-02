@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { api } from '../lib/api/client'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import {
   CODE_SOURCE_PROVIDER_PROFILES,
   DEFAULT_CODE_SOURCE_PROVIDER,
@@ -310,6 +311,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
     }
     return api.POST('/api/v1/connectors', {
       body: {
+        workspace_id: await resolveDefaultWorkspaceId(),
         name: options.connectorName(providerId),
         connector_type_id: providerId,
         credentials: credential,
@@ -457,6 +459,10 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
       }
     } catch (err: unknown) {
       if (requestId !== requestToken) return
+      if (err instanceof Error && err.name === 'DefaultWorkspaceResolutionError') {
+        handleConnectFailure('workspace_resolution', updatingId)
+        return
+      }
       handleConnectFailure(classifySourceError(err, undefined, 'connect'), updatingId)
     } finally {
       connectSaving.value = false

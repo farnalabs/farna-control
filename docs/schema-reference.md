@@ -29,7 +29,10 @@ run-time.
 | `abstract_name` | String(255) | Optional namespaced reference |
 | `collection_install_id` | UUID | Owning collection install (nullable; denormalized provenance column, no FK constraint) |
 | `account_id` | UUID FK → accounts | Owning account |
-| `folder_id` | UUID FK → schema_folders | Optional parent folder |
+| `workspace_id` | UUID FK → workspaces | Workspace containment (required by DB constraint; nullable in ORM for expand-only) |
+| `visibility` | String(10) | `org` or `team` (Phase 2) |
+| `owner_team_id` | UUID FK → teams | Team owner when `visibility='team'` (nullable) |
+| `folder_id` | UUID FK → schema_folders | Optional folder in the same workspace |
 | `deprecated` | Boolean | Default false |
 | `deprecated_at` | Timestamp | Set when deprecated |
 | `system` | Boolean | System-managed schema |

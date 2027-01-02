@@ -37,9 +37,12 @@ async def get_snippet_folder(
     return result.scalar_one_or_none()
 
 
-async def list_snippet_folders(session: AsyncSession, *, org_id: uuid.UUID) -> list[SnippetFolder]:
-    """List live snippet folders for an organisation."""
-    result = await session.execute(select(SnippetFolder).where(SnippetFolder.organisation_id == org_id).order_by(SnippetFolder.name, SnippetFolder.id))
+async def list_snippet_folders(session: AsyncSession, *, org_id: uuid.UUID, workspace_id: uuid.UUID | None = None) -> list[SnippetFolder]:
+    """List live snippet folders for an organisation, optionally filtered to one workspace."""
+    stmt = select(SnippetFolder).where(SnippetFolder.organisation_id == org_id)
+    if workspace_id is not None:
+        stmt = stmt.where(SnippetFolder.workspace_id == workspace_id)
+    result = await session.execute(stmt.order_by(SnippetFolder.name, SnippetFolder.id))
     return list(result.scalars().all())
 
 
@@ -50,7 +53,14 @@ async def _require_live_folder(session: AsyncSession, folder_id: uuid.UUID, *, o
     return parent
 
 
-async def _assert_no_cycle(session: AsyncSession, folder_id: uuid.UUID, parent_id: uuid.UUID | None, *, org_id: uuid.UUID) -> None:
+async def _assert_no_cycle(
+    session: AsyncSession,
+    folder_id: uuid.UUID,
+    parent_id: uuid.UUID | None,
+    *,
+    org_id: uuid.UUID,
+    workspace_id: uuid.UUID | None,
+) -> None:
     cursor = parent_id
     seen: set[uuid.UUID] = {folder_id}
     while cursor is not None:
@@ -60,6 +70,8 @@ async def _assert_no_cycle(session: AsyncSession, folder_id: uuid.UUID, parent_i
         current = await get_snippet_folder(session, cursor, org_id=org_id)
         if current is None:
             raise AgentValidationError("Snippet folder parent that does not exist in this organisation")
+        if current.workspace_id != workspace_id:
+            raise AgentValidationError("Snippet folder parent belongs to a different workspace")
         cursor = current.parent_id
 
 
@@ -67,14 +79,17 @@ async def create_snippet_folder(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     parent_id: uuid.UUID | None = None,
 ) -> SnippetFolder:
     """Create a snippet folder after validating its name and parent."""
     validated_name = _validate_folder_name(name)
     if parent_id is not None:
-        await _require_live_folder(session, parent_id, org_id=org_id, field="parent_id")
-    folder = SnippetFolder(organisation_id=org_id, name=validated_name, parent_id=parent_id)
+        parent = await _require_live_folder(session, parent_id, org_id=org_id, field="parent_id")
+        if parent.workspace_id != workspace_id:
+            raise AgentValidationError("Snippet folder parent belongs to a different workspace")
+    folder = SnippetFolder(organisation_id=org_id, workspace_id=workspace_id, name=validated_name, parent_id=parent_id)
     session.add(folder)
     await session.flush()
     return folder
@@ -98,7 +113,7 @@ async def update_snippet_folder(
         parent_id = cleaned["parent_id"]
         if parent_id == folder_id:
             raise AgentValidationError("A snippet folder cannot be its own parent")
-        await _assert_no_cycle(session, folder_id, parent_id, org_id=org_id)
+        await _assert_no_cycle(session, folder_id, parent_id, org_id=org_id, workspace_id=folder.workspace_id)
     apply_updates(folder, cleaned)
     await session.flush()
     return folder

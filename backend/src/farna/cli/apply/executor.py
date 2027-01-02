@@ -259,6 +259,14 @@ class _PipelineBundle(NamedTuple):
     workspaces_error: str | None
 
 
+def _snippet_folder_entry(folder: dict[str, Any]) -> dict[str, str | None]:
+    workspace_raw = folder.get("workspace_id")
+    return {
+        "id": str(folder["id"]),
+        "workspace_id": str(workspace_raw) if workspace_raw is not None else None,
+    }
+
+
 class ApplyExecutor:
     """Executes an ApplyConfig against the live HTTP API."""
 
@@ -432,14 +440,14 @@ class ApplyExecutor:
                 "tags": list(item.get("tags") or []),
                 "versions": versions,
             }
-        folders: dict[str, list[str]] = {}
+        folders: dict[str, list[dict[str, str | None]]] = {}
         folders_error: str | None = None
         if any(snippet.folder is not None for snippet in config.entities.snippets):
             try:
                 folder_list = self._get_list("/snippet-folders")
                 for folder in folder_list:
                     if isinstance(folder, dict) and folder.get("id") is not None and folder.get("name"):
-                        folders.setdefault(str(folder["name"]).lower(), []).append(str(folder["id"]))
+                        folders.setdefault(str(folder["name"]).lower(), []).append(_snippet_folder_entry(folder))
             except ApplyHttpError as exc:
                 folders_error = str(exc)
                 _log.warning("apply.fetch_snippet_folders_failed: %s", folders_error)
@@ -986,6 +994,7 @@ class ApplyExecutor:
             config,
             pipelines_list=pipelines_list,
             wants_pipelines=wants_pipelines,
+            workspace_lookup_enabled=_workspace_lookup_needed(wants_pipelines, config),
             agents_list=agents_list,
             needs_users=needs_users,
             needs_checks=needs_checks,
@@ -1038,6 +1047,7 @@ class ApplyExecutor:
         *,
         pipelines_list: list[dict[str, Any]],
         wants_pipelines: bool,
+        workspace_lookup_enabled: bool,
         agents_list: list[dict[str, Any]],
         needs_users: bool,
         needs_checks: bool,
@@ -1100,7 +1110,7 @@ class ApplyExecutor:
             ambiguous_workspace_names,
             ambiguous_workspace_ids,
             workspaces_error,
-        ) = self._fetch_workspace_lookup(enabled=wants_pipelines)
+        ) = self._fetch_workspace_lookup(enabled=workspace_lookup_enabled)
 
         ambiguous_agent_names = _duplicate_name_counts(agents_list)
         agents = {item["name"]: item["id"] for item in agents_list if item.get("name") is not None and item["name"] not in ambiguous_agent_names}
@@ -1315,7 +1325,7 @@ class ApplyExecutor:
         try:
             entity = _find(entities[KIND_SCHEMA], entry["name"])
             assert isinstance(entity, SchemaEntity)
-            schema_id = self._create_schema(entity) if status == "created" else self._update_schema(entity, current_entities[KIND_SCHEMA][entity.name])
+            schema_id = self._create_schema(entity, resolve_entity_workspace_id(entity, current_entities)) if status == "created" else self._update_schema(entity, current_entities[KIND_SCHEMA][entity.name])
             existing_versions = {v["version"] for v in current_entities[KIND_SCHEMA][entity.name].get("versions") or []} if status == "updated" else set()
             self._apply_schema_versions(entity, schema_id, existing_versions, report)
         except (ApplyHttpError, httpx.HTTPError, KeyError, ValueError) as exc:
@@ -1324,12 +1334,13 @@ class ApplyExecutor:
             report[status].remove(entry)
             report["failed"].append({"kind": KIND_SCHEMA, "name": entry["name"], "error": message})
 
-    def _create_schema(self, entity: SchemaEntity) -> Any:
+    def _create_schema(self, entity: SchemaEntity, workspace_id: str) -> Any:
         """POST a new schema and return its server id."""
         response = self._post(
             _PATH_SCHEMAS,
             {
                 "name": entity.name,
+                "workspace_id": workspace_id,
                 "description": entity.description,
                 "abstract_name": entity.abstract_name,
             },
@@ -1416,7 +1427,7 @@ class ApplyExecutor:
         try:
             entity = _find(entities[KIND_BACKEND], entry["name"])
             assert isinstance(entity, ModelBackendEntity)
-            backend_id = self._create_backend(entity, resolved_api_keys) if status == "created" else self._update_backend(entity, current_entities[KIND_BACKEND][entity.name], resolved_api_keys)
+            backend_id = self._create_backend(entity, resolved_api_keys, resolve_entity_workspace_id(entity, current_entities)) if status == "created" else self._update_backend(entity, current_entities[KIND_BACKEND][entity.name], resolved_api_keys)
             health_error = self._verify_backend_health(backend_id, entity.name)
         except (ApplyHttpError, httpx.HTTPError, KeyError, ValueError) as exc:
             message = _failure_message(exc)
@@ -1436,7 +1447,7 @@ class ApplyExecutor:
                     }
                 )
 
-    def _create_backend(self, entity: ModelBackendEntity, resolved_api_keys: dict[str, str]) -> Any:
+    def _create_backend(self, entity: ModelBackendEntity, resolved_api_keys: dict[str, str], workspace_id: str) -> Any:
         """POST a new model backend and return its server id.
 
         A declared endpoint travels with the create (FAR-2105), in the FAR-2046
@@ -1446,6 +1457,7 @@ class ApplyExecutor:
         """
         payload: dict[str, Any] = {
             "name": entity.name,
+            "workspace_id": workspace_id,
             "display_name": entity.display_name,
             "provider": entity.provider,
             "model_id": entity.model_id,
@@ -1787,11 +1799,88 @@ def _find(
     raise KeyError(msg)
 
 
+def _workspace_lookup_needed(wants_pipelines: bool, config: Any) -> bool:
+    """Whether this config needs the workspace lookup table for create resolution.
+
+    Pipelines require a declared workspace; schemas, model backends, agents,
+    snippets and system maps resolve an omitted declaration to the Default
+    workspace, so any of them in the config needs the lookup.
+    """
+    return wants_pipelines or bool(config.entities.schemas) or bool(config.entities.model_backends) or bool(config.entities.agents) or bool(config.entities.snippets) or bool(config.entities.system_maps)
+
+
+def resolve_workspace_declaration(declared_raw: str | None, current_entities: dict[str, Any]) -> str:
+    """Resolve a declared ``workspace`` (name or UUID) to its workspace id.
+
+    Raises :class:`ApplyEntityResolutionError` (loud; the caller blocks/fails
+    the entity) when the workspace lookup failed, the declaration does not
+    match a workspace returned by GET /api/v1/workspaces, or the declaration
+    is ambiguous. Names match case-insensitively (the server's live-name
+    uniqueness is case-insensitive); a UUID value also matches by id. An
+    ambiguous match includes a name or id matched by multiple workspaces, and
+    a declared value that matches one workspace by name and another by id.
+
+    ``None`` (a definition entity that did not declare a workspace) resolves
+    to the organisation's ``Default`` workspace.
+    """
+    from farna.cli.apply.models import ApplyEntityResolutionError
+
+    declared = declared_raw.strip() if isinstance(declared_raw, str) and declared_raw.strip() else "Default"
+    declared_key = declared.lower()
+    workspaces_error = current_entities.get("workspaces_error")
+    if workspaces_error:
+        raise ApplyEntityResolutionError(f"cannot resolve workspace {declared!r}: {workspaces_error}")
+    ambiguity_error = _workspace_ambiguity_error(declared, declared_key, current_entities)
+    if ambiguity_error is not None:
+        raise ApplyEntityResolutionError(ambiguity_error)
+    return _matched_workspace_id(declared, declared_key, current_entities)
+
+
+def _workspace_ambiguity_error(declared: str, declared_key: str, current_entities: dict[str, Any]) -> str | None:
+    """Return an ambiguity error naming the conflict, or ``None`` when unambiguous."""
+    by_name = current_entities.get("workspace_ids_by_name") or {}
+    by_id = current_entities.get("workspace_ids_by_id") or {}
+    ambiguous_names = current_entities.get("ambiguous_workspace_names") or {}
+    ambiguous_ids = current_entities.get("ambiguous_workspace_ids") or {}
+    ambiguity_parts: list[str] = []
+    if declared_key in ambiguous_names:
+        ambiguity_parts.append(f"ambiguous name, {ambiguous_names[declared_key]} matches")
+    if declared_key in ambiguous_ids:
+        ambiguity_parts.append(f"ambiguous id, {ambiguous_ids[declared_key]} matches")
+    if ambiguity_parts:
+        return f"workspace {declared!r}: {'; '.join(ambiguity_parts)}"
+    name_match = by_name.get(declared_key)
+    id_match = by_id.get(declared_key)
+    if name_match is not None and id_match is not None and name_match != id_match:
+        return f"workspace {declared!r} is ambiguous: matches workspace {name_match} by name and workspace {id_match} by id"
+    return None
+
+
+def _matched_workspace_id(declared: str, declared_key: str, current_entities: dict[str, Any]) -> str:
+    """Return the workspace id matching the declaration by name or id, or raise."""
+    from farna.cli.apply.models import ApplyEntityResolutionError
+
+    by_name = current_entities.get("workspace_ids_by_name") or {}
+    by_id = current_entities.get("workspace_ids_by_id") or {}
+    name_match = by_name.get(declared_key)
+    resolved = name_match if name_match is not None else by_id.get(declared_key)
+    if resolved is None:
+        raise ApplyEntityResolutionError(f"workspace {declared!r} does not resolve to a workspace in this organisation")
+    return str(resolved)
+
+
+def resolve_entity_workspace_id(entity: Any, current_entities: dict[str, Any]) -> str:
+    """Resolve an apply entity's optional declared ``workspace`` to its workspace id."""
+    return resolve_workspace_declaration(getattr(entity, "workspace", None), current_entities)
+
+
 __all__ = [
     "AUTH_HEADER",
     "ApplyExecutor",
     "ApplyHttpError",
     "VaultListingError",
     "has_blockers",
+    "resolve_entity_workspace_id",
     "resolve_secret_refs",
+    "resolve_workspace_declaration",
 ]

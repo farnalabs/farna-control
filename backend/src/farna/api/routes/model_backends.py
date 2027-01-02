@@ -82,6 +82,7 @@ from farna.db.crud.model_backend import (
     update_model_backend,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.agent import Agent
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
@@ -570,6 +571,7 @@ async def _list_snapshots_referencing_backend(
 
 class ModelBackendCreate(TeamVisibilityMixin):
     name: str = Field(..., min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this model backend belongs to (required).")
     display_name: str = Field(..., min_length=1, max_length=255)
     provider: str = Field(..., min_length=1, max_length=128)
     model_id: str = Field(..., min_length=1, max_length=128)
@@ -624,6 +626,7 @@ class ModelBackendResponse(BaseModel):
     default_params: dict[str, Any]
     visibility: str
     owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
     tier: str
     status: str = "active"
     fallback_backend_ids: list[uuid.UUID] | None = None
@@ -800,6 +803,7 @@ def _to_response(
         default_params=default_params,
         visibility=mb.visibility,
         owner_team_id=mb.owner_team_id,
+        workspace_id=mb.workspace_id,
         tier=mb.tier,
         fallback_backend_ids=fallback_ids,
         created_by=mb.account_id,
@@ -816,6 +820,7 @@ async def list_model_backends_endpoint(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     include_in_dev: bool = Query(default=False, description="Include in_dev tier items (default excludes them)"),
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_settings),
     # any_credential: declarative apply (FAR-681) and CI/CD list this resource
@@ -829,6 +834,14 @@ async def list_model_backends_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
             result = await list_model_backends(
                 session,
                 org_id=principal.organisation_id,
@@ -837,6 +850,7 @@ async def list_model_backends_endpoint(
                 excluded_tiers=[] if include_in_dev else None,
                 # ADR 070 §5 / FAR-681: a team-scoped key's own team boundary.
                 team_id=getattr(principal, "team_id", None),
+                workspace_id=workspace_id,
             )
             base_urls = await _base_urls_for_backends(session, settings, result.items)
             pipeline_counts = await _pipeline_counts_for_backends(
@@ -1157,6 +1171,7 @@ async def _create_backend_in_transaction(
     base_url: str | None,
 ) -> tuple[ModelBackend, str]:
     """Write the row and its credential in one transaction (FAR-1825/1640)."""
+    workspace_id = require_workspace_id(req.workspace_id)
     async with session.begin():
         # FAR-1825: bound the creation-name uniqueness lock below (the
         # transaction's first row lock). A contended same-name row must
@@ -1164,6 +1179,13 @@ async def _create_backend_in_transaction(
         await set_mutation_row_lock_timeout(session)
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await require_workspace_open(
+            session,
+            workspace_id=workspace_id,
+            org_id=principal.organisation_id,
+            account_id=principal.account_id,
+            org_role=principal.org_role,
+        )
 
         # FAR-2880: the CLIENT-SUPPLIED ``owner_team_id`` used to be persisted
         # unchecked on this any-credential route. Validate it inside the write
@@ -1198,6 +1220,7 @@ async def _create_backend_in_transaction(
         mb = await create_model_backend(
             session,
             org_id=principal.organisation_id,
+            workspace_id=workspace_id,
             name=req.name,
             display_name=req.display_name,
             provider=req.provider,
@@ -1262,6 +1285,7 @@ async def create_model_backend_endpoint(
     settings: Settings = Depends(get_settings),
 ) -> ModelBackendResponse:
     _validate_provider(req.provider)
+    require_workspace_id(req.workspace_id)
     base_url = _resolve_create_base_url(req)
     default_params = _strip_legacy_base_url(req.default_params)
     try:

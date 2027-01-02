@@ -23,6 +23,10 @@ function defaultRoute() {
   return { params: { id: 'map-1' }, query: {}, meta: {}, name: 'lifecycle-map-detail' }
 }
 
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('vue-router', () => ({
   useRoute: vi.fn(() => defaultRoute()),
   useRouter: vi.fn(() => ({ push: routerPushMock })),

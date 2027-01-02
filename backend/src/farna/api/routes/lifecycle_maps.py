@@ -65,6 +65,7 @@ from farna.core.lifecycle_map.validation import (
     LifecycleMapPipelineConflictError,
 )
 from farna.core.run_provenance import run_provenance_fields
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -194,6 +195,7 @@ router = APIRouter(
 
 class LifecycleMapCreate(TeamVisibilityMixin):
     name: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this lifecycle map belongs to (required).")
     description: str | None = Field(None, max_length=2000)
     owner_team_id: uuid.UUID | None = None
     visibility: str = Field(default="org", pattern=r"^(org|team)$")
@@ -228,6 +230,10 @@ class LifecycleMapTransfer(BaseModel):
     versions: list[dict[str, Any]] | None = None
 
 
+class LifecycleMapImportRequest(LifecycleMapTransfer):
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace the imported lifecycle map belongs to (required).")
+
+
 class LifecycleMapResponse(BaseModel):
     id: uuid.UUID
     organisation_id: uuid.UUID
@@ -235,6 +241,7 @@ class LifecycleMapResponse(BaseModel):
     description: str | None
     owner_team_id: uuid.UUID | None
     visibility: str
+    workspace_id: uuid.UUID | None = None
     version: int
     content_json: dict[str, Any]
     archived_at: datetime | None
@@ -348,6 +355,7 @@ class LifecycleMapDetailResponse(BaseModel):
     owner: str | None = None
     owner_team_id: uuid.UUID | None
     visibility: str
+    workspace_id: uuid.UUID | None = None
     version: int
     current_version: int
     stages: list[LifecycleMapStageItem]
@@ -590,6 +598,7 @@ def _build_detail(lm: Any) -> LifecycleMapDetailResponse:
         owner=None,
         owner_team_id=lm.owner_team_id,
         visibility=lm.visibility,
+        workspace_id=lm.workspace_id,
         version=lm.version,
         current_version=lm.version,
         stages=stages,
@@ -616,6 +625,7 @@ async def list_lifecycle_maps_endpoint(
     page_size: int = Query(default=20, ge=1, le=100),
     owner_team_id: uuid.UUID | None = Query(default=None),
     include_archived: bool = Query(default=False),
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_LIFECYCLE_MAP_LIST),
 ) -> LifecycleMapListResponse:
@@ -624,12 +634,21 @@ async def list_lifecycle_maps_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
             result = await list_lifecycle_maps(
                 session,
                 page=page,
                 page_size=page_size,
                 owner_team_id=owner_team_id,
                 include_archived=include_archived,
+                workspace_id=workspace_id,
             )
     except ProgrammingError as exc:
         _log.exception(_CODE_LIFECYCLE_MAPS_LIST_LIFECYCLE_MAPS_ENDPOINT)
@@ -671,14 +690,23 @@ async def create_lifecycle_map_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_LIFECYCLE_MAP_CREATE),
 ) -> LifecycleMapResponse:
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
             lifecycle_map = await create_lifecycle_map(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 account_id=principal.account_id,
                 description=req.description,
@@ -736,7 +764,7 @@ async def create_lifecycle_map_endpoint(
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_IMPORT_LIFECYCLE)
 async def import_lifecycle_map_endpoint(
-    req: LifecycleMapTransfer,
+    req: LifecycleMapImportRequest,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_LIFECYCLE_MAP_CREATE),
 ) -> LifecycleMapResponse:
@@ -746,13 +774,22 @@ async def import_lifecycle_map_endpoint(
     so a malformed graph returns 422. Imported maps are also registered as
     ``lifecycle_map`` library primitives so they can be listed and copied-to-adapt.
     """
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             lifecycle_map = await import_lifecycle_map_envelope(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 account_id=principal.account_id,
                 envelope=req.model_dump(),
             )

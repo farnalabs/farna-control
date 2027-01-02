@@ -35,6 +35,7 @@ from farna.db.crud.snippet import (
     list_snippets,
 )
 from farna.db.crud.tag import tags_for_snippet, tags_for_snippets
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.snippet import Snippet, SnippetVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
 
@@ -62,6 +63,9 @@ class SnippetResponse(BaseModel):
     name: str
     slug: str
     kind: str
+    visibility: str = "org"
+    owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
     tags: list[str] = Field(default_factory=list)
     latest_version: SnippetVersionResponse | None = None
     created_at: datetime
@@ -87,6 +91,7 @@ class SnippetVersionListResponse(BaseModel):
 class SnippetCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     slug: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = None
     kind: Literal["role", "guidance"]
     folder_id: uuid.UUID | None = None
     body: str | None = None
@@ -126,6 +131,9 @@ def _snippet_response(
         name=snippet.name,
         slug=snippet.slug,
         kind=snippet.kind,
+        visibility=snippet.visibility,
+        owner_team_id=snippet.owner_team_id,
+        workspace_id=snippet.workspace_id,
         tags=tags,
         latest_version=SnippetVersionResponse.model_validate(latest) if latest is not None else None,
         created_at=snippet.created_at,
@@ -152,12 +160,21 @@ async def list_snippets_endpoint(
     search: str | None = Query(default=None, max_length=100),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(SNIPPET_LIST_PERMISSION),
 ) -> SnippetListResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        if workspace_id is not None:
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
         try:
             page = await list_snippets(
                 session,
@@ -167,6 +184,7 @@ async def list_snippets_endpoint(
                 search=search,
                 cursor=cursor,
                 limit=limit,
+                workspace_id=workspace_id,
             )
         except ValueError as exc:
             mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=cursor is not None)
@@ -196,12 +214,21 @@ async def create_snippet_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> SnippetResponse:
+    workspace_id = require_workspace_id(req.workspace_id)
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await require_workspace_open(
+            session,
+            workspace_id=workspace_id,
+            org_id=principal.organisation_id,
+            account_id=principal.account_id,
+            org_role=principal.org_role,
+        )
         snippet, version, tags = await create_snippet_service(
             session,
             org_id=principal.organisation_id,
+            workspace_id=workspace_id,
             account_id=principal.account_id,
             name=req.name,
             slug=req.slug,

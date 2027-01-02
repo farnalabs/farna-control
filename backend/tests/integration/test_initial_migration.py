@@ -95,7 +95,7 @@ _MIGRATION_OWNED_CHECKS: dict[str, frozenset[str]] = {
     # FAR-1962: the legacy check_definitions table is DROPPED by migration 0324,
     # so its migration-owned CHECK no longer exists to be listed.
     "check_results": frozenset({"ck_check_results_run_xor_suite"}),
-    "check_suites": frozenset({"ck_check_suites_minimum_delta"}),
+    "check_suites": frozenset({"ck_check_suites_minimum_delta", "ck_check_suites_workspace_id_required"}),
     "journeys": frozenset({"ck_journey_run_count"}),
     # library_primitives: the two 0165 CHECK names (download_count /
     # review_count) were REMOVED from this map when migration 0310 dropped
@@ -112,6 +112,21 @@ _MIGRATION_OWNED_CHECKS: dict[str, frozenset[str]] = {
     "mcp_servers": frozenset({"ck_mcp_servers_workspace_id_required"}),
     "parameter_schemas": frozenset({"ck_parameter_schemas_workspace_id_required"}),
     "composite_templates": frozenset({"ck_composite_templates_workspace_id_required"}),
+    # FAR-3808 (0423): the remainder definition items and the three folder
+    # tables require a workspace via the same validation-only DB CHECK; the ORM
+    # columns stay nullable for expand-only.
+    "agents": frozenset({"ck_agents_workspace_id_required"}),
+    "model_backends": frozenset({"ck_model_backends_workspace_id_required"}),
+    "connector_instances": frozenset({"ck_connector_instances_workspace_id_required"}),
+    "environment_profiles": frozenset({"ck_environment_profiles_workspace_id_required"}),
+    "schemas": frozenset({"ck_schemas_workspace_id_required"}),
+    "check_datasets": frozenset({"ck_check_datasets_workspace_id_required"}),
+    "snippets": frozenset({"ck_snippets_workspace_id_required"}),
+    "lifecycle_maps": frozenset({"ck_lifecycle_maps_workspace_id_required"}),
+    "system_maps": frozenset({"ck_system_maps_workspace_id_required"}),
+    "pipeline_folders": frozenset({"ck_pipeline_folders_workspace_id_required"}),
+    "schema_folders": frozenset({"ck_schema_folders_workspace_id_required"}),
+    "snippet_folders": frozenset({"ck_snippet_folders_workspace_id_required"}),
     "notification_delivery_log": frozenset({"ck_notification_delivery_attempt_count"}),
     "notification_endpoints": frozenset({"ck_notification_endpoint_dead_letter"}),
     "org_daily_run_counts": frozenset({"ck_daily_run_count_run_count"}),

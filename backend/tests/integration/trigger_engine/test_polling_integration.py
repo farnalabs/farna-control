@@ -79,7 +79,7 @@ async def seeded_db(db_session: AsyncSession) -> AsyncSession:
     # Insert runnable local environment profile
     await db_session.execute(
         text(
-            "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :uid) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id, workspace_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :uid, test_default_workspace(:oid)) ON CONFLICT (id) DO NOTHING",  # noqa: E501
         ),
         {"id": str(_PROFILE_ID), "oid": str(_ORG_ID), "name": "Polling Local Profile", "uid": str(_USER_ID)},
     )
@@ -117,7 +117,7 @@ async def seeded_db(db_session: AsyncSession) -> AsyncSession:
     # Insert connector instance
     await db_session.execute(
         text(
-            "INSERT INTO connector_instances (id, organisation_id, account_id, connector_type_id, name, config_json, visibility, allowed_operations, credentials_ciphertext) VALUES (:id, :oid, :uid, 'stub', 'Stub CI', '{}'::json, 'org', '[]'::json, 'ciphertext') ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO connector_instances (id, organisation_id, account_id, connector_type_id, name, config_json, visibility, allowed_operations, credentials_ciphertext, workspace_id) VALUES (:id, :oid, :uid, 'stub', 'Stub CI', '{}'::json, 'org', '[]'::json, 'ciphertext', test_default_workspace(:oid)) ON CONFLICT (id) DO NOTHING",  # noqa: E501
         ),
         {
             "id": str(_CI_ID),

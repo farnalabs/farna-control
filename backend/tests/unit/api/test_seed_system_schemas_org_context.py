@@ -35,7 +35,7 @@ _ORG2_CREATED = datetime(2026, 1, 2, tzinfo=UTC)
 
 # Only the tables this seeder touches — other models use Postgres-only column
 # types (e.g. ARRAY) that SQLite cannot render.
-_TABLES = {"accounts", "organisations", "schema_folders", "schemas", "schema_versions"}
+_TABLES = {"accounts", "organisations", "workspaces", "schema_folders", "schemas", "schema_versions"}
 
 
 class _RecordingSink:

@@ -362,6 +362,7 @@ export type SourceErrorKind =
   | 'unreachable'
   | 'invalid_input'
   | 'already_exists'
+  | 'workspace_resolution'
   | 'provider_error'
 
 export type SourceErrorContext = 'connect' | 'list' | 'health'

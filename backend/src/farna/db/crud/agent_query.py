@@ -20,6 +20,7 @@ async def list_agents_by_kind(
     page_size: int = 20,
     cursor: str | None = None,
     catalogue_only: bool = False,
+    workspace_id: uuid.UUID | None = None,
 ) -> PageResult[Agent]:
     """List organisation agents with optional kind/catalogue filters and cursor pagination."""
     return await list_agents(
@@ -30,4 +31,5 @@ async def list_agents_by_kind(
         page_size=page_size,
         cursor=cursor,
         catalogue_only=catalogue_only,
+        workspace_id=workspace_id,
     )

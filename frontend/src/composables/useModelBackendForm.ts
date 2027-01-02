@@ -21,6 +21,7 @@ import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import { safeExternalUrl } from '../lib/safeUrl'
 import { useDataFetch } from './useDataFetch'
 
@@ -438,7 +439,7 @@ export function useModelBackendForm(
     formError.value = null
     try {
       const { data, error: err } = await api.POST('/api/v1/model-backends', {
-        body: buildCreateBody(),
+        body: { ...buildCreateBody(), workspace_id: await resolveDefaultWorkspaceId() },
       })
       if (err) {
         formError.value = formatApiError(err)

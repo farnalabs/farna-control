@@ -41,8 +41,10 @@ reference tables live in `backend/src/farna/db/models/agent_version.py`.
 
 Reusable markdown prose, versioned and stored in folders and tags. The tables
 are `snippet_folders`, `snippets`, `snippet_versions`, `tags` and
-`snippet_tags` (`backend/src/farna/db/models/snippet.py`; all org-global scope
-per `backend/src/farna/db/tenant_scope.py`). Snippet kinds are `role` (compiled
+`snippet_tags` (`backend/src/farna/db/models/snippet.py`; all org-global tenant
+scope per `backend/src/farna/db/tenant_scope.py`). Snippet folders and snippets
+carry `workspace_id` containment, and live snippet-folder name uniqueness is
+per workspace. Snippet kinds are `role` (compiled
 as a bootstrapper `rule` unit) and `guidance` (compiled as a bootstrapper
 `guidance` unit with validated frontmatter). An agent version references an
 exact `snippet_version_id`, never a moving snippet head; editing a snippet

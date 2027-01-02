@@ -8,6 +8,10 @@ const { mockGet, mockPost, mockPatch } = vi.hoisted(() => ({
   mockPatch: vi.fn(),
 }))
 
+vi.mock('../../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('../../lib/api/client', () => ({
   api: { GET: mockGet, POST: mockPost, PATCH: mockPatch },
 }))

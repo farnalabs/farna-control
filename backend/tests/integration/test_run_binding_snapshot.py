@@ -96,11 +96,7 @@ async def _seed_pipeline_and_profile(
         if profile_id is not None:
             await conn.execute(
                 text(
-                    "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, "
-                    "capabilities_json, config_json, network_policy, initialisation_strategy, secret_refs_json, "
-                    "persistence_policy, status, account_id, visibility) VALUES (:id, :oid, :name, :pt, "
-                    "'python:3.12-slim', CAST(:caps AS json), CAST(:cfg AS json), 'outbound', 'git_clone', '[]'::json, "
-                    "'ephemeral', 'active', :aid, 'org')"
+                    "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, capabilities_json, config_json, network_policy, initialisation_strategy, secret_refs_json, persistence_policy, status, account_id, visibility, workspace_id) VALUES (:id, :oid, :name, :pt, 'python:3.12-slim', CAST(:caps AS json), CAST(:cfg AS json), 'outbound', 'git_clone', '[]'::json, 'ephemeral', 'active', :aid, 'org', test_default_workspace(:oid))"  # noqa: E501
                 ),
                 {
                     "id": str(profile_id),
@@ -189,10 +185,7 @@ async def _seed_model_backend(
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
-                "credentials_ciphertext, default_params, account_id, status, visibility, tier, cost_tracking, currency) "
-                "VALUES (:id, :oid, :name, :display, 'custom', :mid, :ct, CAST(:params AS json), :aid, 'active', "
-                "'org', 'native', 'enabled', 'USD')"
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, credentials_ciphertext, default_params, account_id, status, visibility, tier, cost_tracking, currency, workspace_id) VALUES (:id, :oid, :name, :display, 'custom', :mid, :ct, CAST(:params AS json), :aid, 'active', 'org', 'native', 'enabled', 'USD', test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(backend_id),
@@ -1048,10 +1041,7 @@ async def test_paused_run_runner_bindings_use_frozen_facts_after_live_profile_de
     async with db_engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, "
-                "prompt_always_visible, prompt_version_history, connector_type_refs, "
-                "required_environment_capabilities, retry_policy) "
-                "VALUES (:id, :oid, :name, 't', :aid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json)"
+                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, workspace_id) VALUES (:id, :oid, :name, 't', :aid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, test_default_workspace(:oid))"  # noqa: E501
             ),
             {"id": str(agent_id), "oid": str(org_id), "name": "frozen-agent", "aid": str(account_id)},
         )
@@ -1162,11 +1152,7 @@ async def _seed_historical_live_config(
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, "
-                "prompt_always_visible, prompt_version_history, connector_type_refs, "
-                "required_environment_capabilities, retry_policy, model_backend_id) "
-                "VALUES (:id, :oid, :name, 't', :aid, true, false, '[]'::json, CAST(:refs AS json), "
-                "CAST(:caps AS json), '{}'::json, :bid)"
+                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, model_backend_id, workspace_id) VALUES (:id, :oid, :name, 't', :aid, true, false, '[]'::json, CAST(:refs AS json), CAST(:caps AS json), '{}'::json, :bid, test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(agent_id),
@@ -1191,7 +1177,9 @@ async def _seed_historical_live_config(
             },
         )
         await conn.execute(
-            text("INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status) VALUES (:id, :oid, :name, 'github', :aid, :cred, '{}'::json, CAST(:ops AS json), 'active')"),
+            text(
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status, workspace_id) VALUES (:id, :oid, :name, 'github', :aid, :cred, '{}'::json, CAST(:ops AS json), 'active', test_default_workspace(:oid))"  # noqa: E501
+            ),
             {
                 "id": str(connector_id),
                 "oid": str(org_id),

@@ -7005,6 +7005,7 @@ export default {
           "unreachable": "The forge could not be reached. Check the API base URL and network, then try again.",
           "invalid_input": "The connection details are not valid. Check the values and try again.",
           "already_exists": "A connector with this name already exists. Select the existing connection from the list, or update or remove that connector in Connectors administration.",
+          "workspace_resolution": "Could not resolve a workspace for this connection. Check that the organisation has a single Default workspace, then try again.",
           "provider_error": "The forge request failed. Try again or check the connection."
         },
         "connection": {

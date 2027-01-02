@@ -108,12 +108,7 @@ async def _seed_model_backend(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, "
-                "model_id, credentials_ciphertext, account_id, default_params, cost_tracking, "
-                "visibility, tier) "
-                "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', "
-                "decode('636970686572','hex'), :uid, "
-                "'{}'::json, 'enabled', 'org', 'native')"
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier, workspace_id) VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, '{}'::json, 'enabled', 'org', 'native', test_default_workspace(:oid))"  # noqa: E501
             ),
             {"id": str(backend_id), "oid": str(org_id), "uid": str(user_id)},
         )

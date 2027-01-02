@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from farna.cli.apply.drift import policy_gate_changes
-from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure
+from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure, resolve_workspace_declaration
 from farna.cli.apply.models import (
     ApplyEntityResolutionError,
     PipelineEntity,
@@ -220,30 +220,7 @@ def resolve_workspace_id(
     ambiguous match includes a name or id matched by multiple workspaces, and
     a declared value that matches one workspace by name and another by id.
     """
-    workspaces_error = current_entities.get("workspaces_error")
-    if workspaces_error:
-        raise ApplyEntityResolutionError(f"cannot resolve workspace {entity.workspace!r}: {workspaces_error}")
-    declared = entity.workspace.strip()
-    declared_key = declared.lower()
-    by_name = current_entities.get("workspace_ids_by_name") or {}
-    by_id = current_entities.get("workspace_ids_by_id") or {}
-    ambiguous_names = current_entities.get("ambiguous_workspace_names") or {}
-    ambiguous_ids = current_entities.get("ambiguous_workspace_ids") or {}
-    ambiguity_parts: list[str] = []
-    if declared_key in ambiguous_names:
-        ambiguity_parts.append(f"ambiguous name, {ambiguous_names[declared_key]} matches")
-    if declared_key in ambiguous_ids:
-        ambiguity_parts.append(f"ambiguous id, {ambiguous_ids[declared_key]} matches")
-    if ambiguity_parts:
-        raise ApplyEntityResolutionError(f"workspace {entity.workspace!r}: {'; '.join(ambiguity_parts)}")
-    name_match = by_name.get(declared_key)
-    id_match = by_id.get(declared_key)
-    if name_match is not None and id_match is not None and name_match != id_match:
-        raise ApplyEntityResolutionError(f"workspace {entity.workspace!r} is ambiguous: matches workspace {name_match} by name and workspace {id_match} by id")
-    resolved = name_match if name_match is not None else id_match
-    if resolved is None:
-        raise ApplyEntityResolutionError(f"workspace {entity.workspace!r} does not resolve to a workspace in this organisation")
-    return str(resolved)
+    return resolve_workspace_declaration(entity.workspace, current_entities)
 
 
 def _workspace_change_block_reason(

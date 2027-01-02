@@ -25,6 +25,7 @@ from farna.db.crud.agent_runner_binding import (
 from farna.db.crud.model_backend import create_model_backend, delete_model_backend
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.rls import set_rls_execution_context, set_rls_org
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -33,22 +34,16 @@ pytestmark = pytest.mark.integration
 _INSERT_ORG_SQL = text("INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :n, :s, '{}'::json)")
 
 _INSERT_AGENT_SQL = text(
-    "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, "
-    "is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, "
-    "required_environment_capabilities, retry_policy) "
-    "VALUES (:id, :oid, :n, 't', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json)"
+    "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, workspace_id) VALUES (:id, :oid, :n, 't', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, test_default_workspace(:oid))"  # noqa: E501
 )
 
 _INSERT_MODEL_BACKEND_SQL = text(
-    "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
-    "credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier) "
-    "VALUES (:id, :oid, :n, 'd', :provider, :model_id, decode('636970686572','hex'), :uid, "
-    "'{}'::json, 'enabled', 'org', 'native')"
+    "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier, workspace_id) VALUES (:id, :oid, :n, 'd', :provider, :model_id, decode('636970686572','hex'), :uid, '{}'::json, 'enabled', 'org', 'native', test_default_workspace(:oid))"  # noqa: E501
 )
 
 _INSERT_BINDING_SQL = text("INSERT INTO agent_runner_bindings (id, organisation_id, agent_id, model_backend_id, target_env_var, source_field, account_id) VALUES (:id, :oid, :aid, :bid, :target, :source, :uid)")
 
-_INSERT_LOCAL_PROFILE_SQL = text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :n, 'local', CAST(:cfg AS json), '[]'::json, '[]'::json, :uid)")
+_INSERT_LOCAL_PROFILE_SQL = text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id, workspace_id) VALUES (:id, :oid, :n, 'local', CAST(:cfg AS json), '[]'::json, '[]'::json, :uid, test_default_workspace(:oid))")
 
 _INSERT_SECRET_SQL = text("INSERT INTO secrets (id, organisation_id, key, encrypted_value) VALUES (:id, :oid, :key, :value)")
 
@@ -65,6 +60,7 @@ def _binding_spec(backend_id: uuid.UUID, user_id: uuid.UUID, *, target: str = "O
 async def _seed_agent_and_backend(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID, name: str) -> tuple:
     agent = await create_agent(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=name,
         account_id=test_user,
@@ -72,6 +68,7 @@ async def _seed_agent_and_backend(rls_session: AsyncSession, test_org: uuid.UUID
     )
     mb = await create_model_backend(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"BindBackend-{uuid.uuid4().hex[:6]}",
         display_name="B",

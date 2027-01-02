@@ -6,6 +6,7 @@ import json
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
@@ -33,6 +34,16 @@ from farna.model_backends.stub.backend import StubModelBackend, normalize_input
 from farna.settings import Settings
 
 pytestmark = pytest.mark.integration
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _default_workspace(db_engine: AsyncEngine, test_org: uuid.UUID) -> AsyncGenerator[None, None]:
+    from tests.integration._workspace import default_workspace_id
+
+    workspace_id = await default_workspace_id(db_engine, test_org)
+    with patch("farna.api.routes.system_maps.require_workspace_id", return_value=workspace_id):
+        yield
+
 
 _FERNET_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
@@ -153,10 +164,7 @@ async def _insert_backend(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
-                "default_params, visibility, credentials_ciphertext, status, account_id, tier) "
-                "VALUES (:id, :oid, :name, :name, 'custom', 'system-map-test', CAST(:params AS jsonb), "
-                "'org', :credentials, :status, :aid, 'native')"
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, default_params, visibility, credentials_ciphertext, status, account_id, tier, workspace_id) VALUES (:id, :oid, :name, :name, 'custom', 'system-map-test', CAST(:params AS jsonb), 'org', :credentials, :status, :aid, 'native', test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(backend_id),

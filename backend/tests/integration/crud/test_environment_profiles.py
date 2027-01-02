@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.db.models.environment_profile import EnvironmentProfile
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -37,6 +38,7 @@ async def test_create_environment_profile(
     profile = EnvironmentProfile(
         id=profile_id,
         organisation_id=test_org,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         name="test-env",
         description="A test environment",
         provider_type="local_docker",
@@ -70,6 +72,7 @@ async def test_read_environment_profile(
     profile = EnvironmentProfile(
         id=profile_id,
         organisation_id=test_org,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         name="readable-env",
         provider_type="local_docker",
         image_ref="node:20-alpine",
@@ -95,6 +98,7 @@ async def test_update_environment_profile(
     profile = EnvironmentProfile(
         id=profile_id,
         organisation_id=test_org,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         name="updatable-env",
         provider_type="local_docker",
         image_ref="ubuntu:22.04",
@@ -125,6 +129,7 @@ async def test_create_with_minimal_fields(
     profile = EnvironmentProfile(
         id=profile_id,
         organisation_id=test_org,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         name="minimal-env",
         provider_type="local_docker",
         image_ref="alpine:latest",
@@ -170,7 +175,7 @@ async def test_rls_isolation(db_engine: AsyncEngine, app_engine: AsyncEngine) ->
         )
         await conn.execute(
             text(
-                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, capabilities_json, secret_refs_json, config_json, account_id) VALUES (:id, :org_id, :name, 'local_docker', :image, '[]'::json, '[]'::json, '{}'::json, :account_id)",
+                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, capabilities_json, secret_refs_json, config_json, account_id, workspace_id) VALUES (:id, :org_id, :name, 'local_docker', :image, '[]'::json, '[]'::json, '{}'::json, :account_id, test_default_workspace(:org_id))",  # noqa: E501
             ),
             {
                 "id": str(uuid.uuid4()),
@@ -182,7 +187,7 @@ async def test_rls_isolation(db_engine: AsyncEngine, app_engine: AsyncEngine) ->
         )
         await conn.execute(
             text(
-                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, capabilities_json, secret_refs_json, config_json, account_id) VALUES (:id, :org_id, :name, 'local_docker', :image, '[]'::json, '[]'::json, '{}'::json, :account_id)",
+                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, capabilities_json, secret_refs_json, config_json, account_id, workspace_id) VALUES (:id, :org_id, :name, 'local_docker', :image, '[]'::json, '[]'::json, '{}'::json, :account_id, test_default_workspace(:org_id))",  # noqa: E501
             ),
             {
                 "id": str(uuid.uuid4()),

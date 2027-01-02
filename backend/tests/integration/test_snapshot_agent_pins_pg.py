@@ -28,6 +28,7 @@ from farna.db.crud.pipeline_snapshot_versioning import rollback_to_snapshot
 from farna.db.models.snapshot_agent_pin import SnapshotAgentPin
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import get_settings
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -77,9 +78,7 @@ async def _seed_agent(db_engine: AsyncEngine, org_id: uuid.UUID, account_id: uui
     async with db_engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, "
-                "prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, kind) "
-                "VALUES (:id, :oid, :aid, :name, 'live agent prompt', true, false, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, :kind)"
+                "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, kind, workspace_id) VALUES (:id, :oid, :aid, :name, 'live agent prompt', true, false, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, :kind, test_default_workspace(:oid))"  # noqa: E501
             ),
             {"id": str(agent_id), "oid": str(org_id), "aid": str(account_id), "name": f"Agent {agent_id.hex[:6]}", "kind": kind},
         )
@@ -167,6 +166,7 @@ async def _seed_profile(db_engine: AsyncEngine, org_id: uuid.UUID, account_id: u
         await session.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
         profile = await create_environment_profile(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"pins-profile-{uuid.uuid4().hex[:8]}",
             account_id=account_id,
@@ -182,7 +182,7 @@ async def _seed_model_backend(db_engine: AsyncEngine, org_id: uuid.UUID, account
     backend_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO model_backends (id, organisation_id, account_id, name, display_name, provider, model_id, credentials_ciphertext, default_params) VALUES (:id, :oid, :aid, :name, 'Display', 'openai', :model_id, :cipher, '{}'::jsonb)"),
+            text("INSERT INTO model_backends (id, organisation_id, account_id, name, display_name, provider, model_id, credentials_ciphertext, default_params, workspace_id) VALUES (:id, :oid, :aid, :name, 'Display', 'openai', :model_id, :cipher, '{}'::jsonb, test_default_workspace(:oid))"),
             {"id": str(backend_id), "oid": str(org_id), "aid": str(account_id), "name": f"backend-{backend_id.hex[:6]}", "model_id": model_id, "cipher": b"cipher"},
         )
     return backend_id
@@ -202,7 +202,7 @@ async def _seed_io_schema(db_engine: AsyncEngine, org_id: uuid.UUID, account_id:
     schema_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO schemas (id, organisation_id, account_id, name, abstract_name) VALUES (:id, :oid, :aid, :name, :abstract)"),
+            text("INSERT INTO schemas (id, organisation_id, account_id, name, abstract_name, workspace_id) VALUES (:id, :oid, :aid, :name, :abstract, test_default_workspace(:oid))"),
             {"id": str(schema_id), "oid": str(org_id), "aid": str(account_id), "name": f"schema-{schema_id.hex[:6]}", "abstract": "abstract"},
         )
         await conn.execute(

@@ -3156,9 +3156,15 @@ async def _materialise_template_agent(
     output_schema_id = _template_agent_schema_uuid(entry.get("output_schema_id"), slug=slug, field="output_schema_id")
     input_schema_version = _template_agent_schema_version(input_schema_id, entry.get("input_schema_version"))
     output_schema_version = _template_agent_schema_version(output_schema_id, entry.get("output_schema_version"))
+    workspace = await ensure_default_workspace(
+        session,
+        org_id=org_id,
+        created_by=account_id,
+    )
     agent = await create_agent(
         session,
         org_id=org_id,
+        workspace_id=workspace.id,
         account_id=account_id,
         name=primitive_name,
         prompt_template=prompt_template,
@@ -3679,9 +3685,15 @@ async def create_lifecycle_map_from_primitive_endpoint(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail=(f"Primitive type '{primitive.primitive_type}' is not '{LIFECYCLE_MAP_PRIMITIVE_TYPE}'"),
                 )
+            workspace = await ensure_default_workspace(
+                session,
+                org_id=principal.organisation_id,
+                created_by=principal.account_id,
+            )
             lifecycle_map = await materialize_map_from_primitive(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace.id,
                 account_id=principal.account_id,
                 primitive=primitive,
             )

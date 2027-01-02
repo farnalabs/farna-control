@@ -97,6 +97,7 @@ from farna.core.system_maps_discovery import (
     discover_draft,
 )
 from farna.credential_redaction import mask_secret_values_in_text
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
@@ -293,6 +294,7 @@ async def list_system_maps_endpoint(
     name: str | None = Query(default=None),
     owner_team_id: uuid.UUID | None = Query(default=None),
     visibility: str | None = Query(default=None),
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     # any_credential: the `farna-control apply` CLI plans system maps from this
     # collection read with its documented `mk_` org key (FAR-2748).
@@ -306,6 +308,14 @@ async def list_system_maps_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
 
             offset = (page - 1) * page_size
             maps = await repository.list_maps_by_org(
@@ -315,6 +325,7 @@ async def list_system_maps_endpoint(
                 visibility=visibility,
                 owner_team_id=owner_team_id,
                 name=name,
+                workspace_id=workspace_id,
                 limit=page_size,
                 offset=offset,
             )
@@ -328,6 +339,8 @@ async def list_system_maps_endpoint(
                 count_stmt = count_stmt.where(SystemMap.visibility == visibility)
             if owner_team_id:
                 count_stmt = count_stmt.where(SystemMap.owner_team_id == owner_team_id)
+            if workspace_id is not None:
+                count_stmt = count_stmt.where(SystemMap.workspace_id == workspace_id)
             if name:
                 count_stmt = count_stmt.where(SystemMap.name.ilike(f"%{name}%"))
             total_result = await session.execute(count_stmt)
@@ -380,15 +393,24 @@ async def create_system_map_endpoint(
 ) -> SystemMapResponse:
     """Create draft map (name, description, owner_team_id, visibility)."""
     _reject_team_scoped_key(principal)
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
 
             system_map = await repository.create_map(
                 session,
                 organisation_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 description=req.description,
                 owner_team_id=req.owner_team_id,
@@ -2197,6 +2219,7 @@ async def _persist_discovery_draft(
     session: AsyncSession,
     *,
     principal: TenantPrincipal,
+    workspace_id: uuid.UUID,
     name: str,
     description: str | None,
     raw_content: dict[str, Any],
@@ -2208,6 +2231,7 @@ async def _persist_discovery_draft(
         map_obj = await repository.get_or_create_draft(
             session,
             organisation_id=principal.organisation_id,
+            workspace_id=workspace_id,
             account_id=principal.account_id,
             name=name,
             description=description,
@@ -2446,9 +2470,17 @@ async def discover_system_map(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"code": "invalid_request", "message": "check_definition_id requires model_backend_id"},
         )
+    workspace_id = require_workspace_id(request.workspace_id)
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await require_workspace_open(
+            session,
+            workspace_id=workspace_id,
+            org_id=principal.organisation_id,
+            account_id=principal.account_id,
+            org_role=principal.org_role,
+        )
         # FAR-2595: bound every inventory read. The +1 lets the truncation
         # warning fire when a single kind overflows the cap; the merged list is
         # capped again below before it is materialised into a draft.
@@ -2591,6 +2623,7 @@ async def discover_system_map(
         map_obj, revision_id, revision_number = await _persist_discovery_draft(
             session,
             principal=principal,
+            workspace_id=workspace_id,
             name=request.name,
             description=request.description,
             raw_content=raw_content,

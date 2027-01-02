@@ -2135,6 +2135,37 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "create_parameter_schema_endpoint_api_v1_parameter_schemas_post",
         "status": "201",
     },
+    # FAR-3808 definition workspace containment (batch 1): the two batch-1
+    # handlers whose list/create gained ``workspace_id`` and had no sample.
+    {
+        "path": "/api/v1/connectors",
+        "method": "get",
+        "operation_id": "list_connectors_endpoint_api_v1_connectors_get",
+    },
+    {
+        "path": "/api/v1/model-backends",
+        "method": "post",
+        "operation_id": "create_model_backend_endpoint_api_v1_model_backends_post",
+        "status": "201",
+    },
+    # FAR-3808 definition workspace containment (batch 2): lifecycle maps,
+    # system maps and the library lifecycle-map copy endpoint.
+    {"path": "/api/v1/lifecycle-maps", "method": "get", "operation_id": "list_lifecycle_maps_endpoint_api_v1_lifecycle_maps_get"},
+    {"path": "/api/v1/lifecycle-maps", "method": "post", "operation_id": "create_lifecycle_map_endpoint_api_v1_lifecycle_maps_post"},
+    {"path": "/api/v1/lifecycle-maps/import", "method": "post", "operation_id": "import_lifecycle_map_endpoint_api_v1_lifecycle_maps_import_post"},
+    {"path": "/api/v1/system-maps", "method": "get", "operation_id": "list_system_maps_endpoint_api_v1_system_maps_get"},
+    {"path": "/api/v1/system-maps", "method": "post", "operation_id": "create_system_map_endpoint_api_v1_system_maps_post"},
+    {
+        "path": "/api/v1/libraries/{primitive_id}/create-lifecycle-map",
+        "method": "post",
+        "operation_id": "create_lifecycle_map_from_primitive_endpoint_api_v1_libraries__primitive_id__create_lifecycle_map_post",
+    },
+    # FAR-3808 folder workspace containment (batch 3): pipeline and schema
+    # folder list/create responses carry workspace_id and require/filter it.
+    {"path": "/api/v1/pipeline-folders", "method": "get", "operation_id": "list_folders_endpoint_api_v1_pipeline_folders_get"},
+    {"path": "/api/v1/pipeline-folders", "method": "post", "operation_id": "create_folder_endpoint_api_v1_pipeline_folders_post", "status": "201"},
+    {"path": "/api/v1/schema-folders", "method": "get", "operation_id": "list_folders_endpoint_api_v1_schema_folders_get"},
+    {"path": "/api/v1/schema-folders", "method": "post", "operation_id": "create_folder_endpoint_api_v1_schema_folders_post", "status": "201"},
 )
 
 
@@ -2234,6 +2265,7 @@ _CONNECTOR_RESPONSE_SAMPLE: dict[str, Any] = {
     "allowed_operations": [],
     "status": "active",
     "visibility": "org",
+    "workspace_id": "00000000-0000-0000-0000-0000000000c1",
     "tier": "native",
     "created_at": "2026-01-02T03:04:05Z",
     "updated_at": "2026-01-02T03:04:05Z",
@@ -3404,6 +3436,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "status": "active",
         "owner_team_id": None,
         "visibility": "org",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
@@ -3424,6 +3457,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "status": "active",
         "owner_team_id": None,
         "visibility": "org",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
@@ -3449,6 +3483,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "status": "active",
                 "owner_team_id": None,
                 "visibility": "org",
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
                 "created_at": "2026-01-02T03:04:05Z",
                 "updated_at": "2026-01-02T03:04:05Z",
             },
@@ -3944,6 +3979,39 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     "/api/v1/connectors": _CONNECTOR_RESPONSE_SAMPLE,
     "post /api/v1/connectors": _CONNECTOR_RESPONSE_SAMPLE,
+    # FAR-3808: the list wire shape, sharing the one connector response sample.
+    "get /api/v1/connectors": {
+        "items": [_CONNECTOR_RESPONSE_SAMPLE],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    # FAR-3808: create returns the single ``ModelBackendResponse`` (201), not the
+    # list envelope the bare ``/api/v1/model-backends`` key carries.
+    "post /api/v1/model-backends": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-backend",
+        "display_name": "Contract Backend",
+        "provider": "openai",
+        "model_id": "gpt-4",
+        "has_credentials": True,
+        "status": "active",
+        "base_url": None,
+        "default_params": {},
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "tier": "native",
+        "fallback_backend_ids": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-01-01T00:00:00Z",
+        "validation_level": None,
+        "pipeline_count": 0,
+    },
     "/api/v1/model-backends/presets": {
         "items": [
             {
@@ -4051,6 +4119,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "default_params": {},
                 "visibility": "org",
                 "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
                 "tier": "native",
                 "fallback_backend_ids": None,
                 "created_by": "00000000-0000-0000-0000-000000000002",
@@ -4077,6 +4146,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "default_params": {},
         "visibility": "org",
         "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "tier": "native",
         "fallback_backend_ids": None,
         "created_by": "00000000-0000-0000-0000-000000000002",
@@ -4582,6 +4652,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": "00000000-0000-0000-0000-000000000055",
         "agent_commands": None,
         "kind": "inline_llm",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -4648,6 +4721,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "catalogue_source": {
             "identifier": "persona-pull-request-reviewer",
             "version": "1.0.0",
@@ -4687,6 +4763,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "template_id": None,
             "agent_commands": None,
             "kind": "inline_llm",
+            "visibility": "org",
+            "owner_team_id": None,
+            "workspace_id": "00000000-0000-0000-0000-0000000000c1",
             "catalogue_source": {
                 "identifier": "persona-specification-implementer",
                 "version": "1.0.0",
@@ -4987,6 +5066,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "version": 0,
         "organisation_id": "00000000-0000-0000-0000-0000000000a1",
         "visibility": "contract-roundtrip",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
     },
     "/api/v1/check-suites": {"items": [], "total": 0, "page": 0, "page_size": 0},
     "get /api/v1/check-suites": {"items": [], "total": 0, "page": 0, "page_size": 0},
@@ -4996,6 +5076,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "organisation_id": "00000000-0000-0000-0000-0000000000a1",
         "version": 0,
         "visibility": "contract-roundtrip",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
     },
     "get /api/v1/checks": {"items": [], "total": 0, "page": 0, "page_size": 0},
     "/api/v1/checks/coverage": {},
@@ -5065,6 +5146,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -5103,6 +5187,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -5133,6 +5220,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "template_id": None,
             "agent_commands": None,
             "kind": "inline_llm",
+            "visibility": "org",
+            "owner_team_id": None,
+            "workspace_id": "00000000-0000-0000-0000-0000000000c1",
             "created_by": "contract-roundtrip",
             "created_at": "2026-01-02T03:04:05Z",
             "updated_at": "2026-01-02T03:04:05Z",
@@ -5190,6 +5280,176 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/guardrails/config/reject": {"rejected": False, "status": "contract-roundtrip"},
     "/api/v1/pipelines/{pipeline_id}/quality-report": {"period": {}, "summary": {}, "week_over_week": {}, "trend": [], "check_breakdown": {}, "deliveries": []},
     "/api/v1/runs/{run_id}/guardrail-override": {"run_id": "00000000-0000-0000-0000-0000000000a1", "status": "contract-roundtrip", "action": "contract-roundtrip"},
+    "/api/v1/lifecycle-maps": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-roundtrip",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "version": 1,
+        "content_json": {},
+        "archived_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/lifecycle-maps": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "contract-roundtrip",
+                "description": None,
+                "owner_team_id": None,
+                "visibility": "org",
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "version": 1,
+                "content_json": {},
+                "archived_at": None,
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/lifecycle-maps": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-roundtrip",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "version": 1,
+        "content_json": {},
+        "archived_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/lifecycle-maps/import": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-roundtrip",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "version": 1,
+        "content_json": {},
+        "archived_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "post /api/v1/lifecycle-maps/import": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-roundtrip",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "version": 1,
+        "content_json": {},
+        "archived_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/libraries/{primitive_id}/create-lifecycle-map": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-roundtrip",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "version": 1,
+        "content_json": {},
+        "archived_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "post /api/v1/libraries/{primitive_id}/create-lifecycle-map": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-roundtrip",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "version": 1,
+        "content_json": {},
+        "archived_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/system-maps": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+                "name": "contract-roundtrip",
+                "description": None,
+                "owner_team_id": None,
+                "visibility": "org",
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "default_map": False,
+                "published_revision_id": None,
+                "account_id": "00000000-0000-0000-0000-0000000000a1",
+                "updated_by": None,
+                "deleted_at": None,
+                "deleted_by": None,
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "get /api/v1/system-maps": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+                "name": "contract-roundtrip",
+                "description": None,
+                "owner_team_id": None,
+                "visibility": "org",
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "default_map": False,
+                "published_revision_id": None,
+                "account_id": "00000000-0000-0000-0000-0000000000a1",
+                "updated_by": None,
+                "deleted_at": None,
+                "deleted_by": None,
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/system-maps": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "default_map": False,
+        "published_revision_id": None,
+        "account_id": "00000000-0000-0000-0000-0000000000a1",
+        "updated_by": None,
+        "deleted_at": None,
+        "deleted_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
     "/api/v1/system-maps/discover": {
         "sources_inspected": [],
         "node_count": 0,
@@ -5274,6 +5534,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "template_id": None,
                 "agent_commands": None,
                 "kind": "inline_llm",
+                "visibility": "org",
+                "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
                 "created_by": "00000000-0000-0000-0000-000000000002",
                 "created_at": "2026-01-02T03:04:05Z",
                 "updated_at": "2026-01-02T03:04:05Z",
@@ -5368,11 +5631,60 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "modelId": "gpt-4o-mini",
         "files": [{"path": "personas/builder.yaml", "content": "name: builder\n"}],
     },
+    "/api/v1/pipeline-folders": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Delivery",
+        "parent_id": None,
+        "sort_order": 0,
+        "account_id": "00000000-0000-0000-0000-0000000000a1",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/pipeline-folders": [
+        {
+            "id": "00000000-0000-0000-0000-000000000071",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Delivery",
+            "parent_id": None,
+            "sort_order": 0,
+            "account_id": "00000000-0000-0000-0000-0000000000a1",
+            "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
+    "/api/v1/schema-folders": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Events",
+        "parent_id": None,
+        "sort_order": 0,
+        "account_id": "00000000-0000-0000-0000-0000000000a1",
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/schema-folders": [
+        {
+            "id": "00000000-0000-0000-0000-000000000071",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Events",
+            "parent_id": None,
+            "sort_order": 0,
+            "account_id": "00000000-0000-0000-0000-0000000000a1",
+            "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
     "/api/v1/snippet-folders": {
         "id": "00000000-0000-0000-0000-000000000071",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
         "name": "Review guidance",
         "parent_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
@@ -5382,6 +5694,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "organisation_id": "00000000-0000-0000-0000-000000000001",
             "name": "Review guidance",
             "parent_id": None,
+            "workspace_id": "00000000-0000-0000-0000-0000000000c1",
             "created_at": "2026-01-02T03:04:05Z",
             "updated_at": "2026-01-02T03:04:05Z",
         }
@@ -5391,6 +5704,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "organisation_id": "00000000-0000-0000-0000-000000000001",
         "name": "Review guidance",
         "parent_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
@@ -5401,6 +5715,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "name": "House style",
         "slug": "house-style",
         "kind": "role",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "tags": [],
         "latest_version": None,
         "created_at": "2026-01-02T03:04:05Z",
@@ -5419,6 +5736,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "name": "House style",
         "slug": "house-style",
         "kind": "role",
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "tags": [],
         "latest_version": None,
         "created_at": "2026-01-02T03:04:05Z",
@@ -5546,6 +5866,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "description": None,
                 "abstract_name": None,
                 "folder_id": None,
+                "visibility": "org",
+                "owner_team_id": None,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
                 "created_by": "00000000-0000-0000-0000-000000000002",
                 "created_at": "2026-01-02T03:04:05Z",
                 "updated_at": "2026-01-02T03:04:05Z",
@@ -5564,6 +5887,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "description": None,
         "abstract_name": None,
         "folder_id": None,
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -5577,6 +5903,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "description": None,
         "abstract_name": None,
         "folder_id": None,
+        "visibility": "org",
+        "owner_team_id": None,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -5866,10 +6195,7 @@ async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
         )
         await conn.execute(
             text(
-                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
-                "credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier) "
-                "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, "
-                "'{}'::json, 'enabled', 'org', 'native')",
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier, workspace_id) VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, '{}'::json, 'enabled', 'org', 'native', test_default_workspace(:oid))",  # noqa: E501
             ),
             {"id": str(_write_org_backend_id(org_id)), "oid": str(org_id), "uid": str(account_id)},
         )
@@ -7430,7 +7756,7 @@ async def _seed_observability_alert_create(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status, visibility) VALUES (:id, :oid, :name, :ctype, :aid, :cred, (:config)::json, '[]'::json, 'active', 'org')",
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status, visibility, workspace_id) VALUES (:id, :oid, :name, :ctype, :aid, :cred, (:config)::json, '[]'::json, 'active', 'org', test_default_workspace(:oid))",  # noqa: E501
             ),
             {
                 "id": str(connector_id),
@@ -7651,7 +7977,11 @@ async def test_live_response_matches_openapi_and_generated_type(
         # is exercised too and nothing leaks into the shared test org.
         seeded = await integration_client.post(
             "/api/v1/environment-profiles",
-            json={"name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            json={
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+                "name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}",
+                "provider_type": "local_docker",
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
@@ -7679,6 +8009,8 @@ async def test_live_response_matches_openapi_and_generated_type(
     request_json = sample.get("request_json")
     if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
         request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}
+    if sample["path"] == "/api/v1/environment-profiles" and sample["method"] == "post" and request_json is not None:
+        request_json = {**request_json, "workspace_id": str(await default_workspace_id(db_engine, org_id))}
     if sample.get("seed") == "tier_backend_mapping":
         # Seed a published risk-tiered collection install whose stored mapping is
         # PARTIAL (light bound only), so the response's readiness verdict must
@@ -8853,7 +9185,10 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "check_dataset":
         seeded = await integration_client.post(
             "/api/v1/check-datasets",
-            json={"name": f"contract-dataset-{uuid.uuid4().hex[:8]}"},
+            json={
+                "name": f"contract-dataset-{uuid.uuid4().hex[:8]}",
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/check-datasets -> {seeded.status_code}: {seeded.text}"
@@ -8861,7 +9196,10 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "check_suite":
         seeded = await integration_client.post(
             "/api/v1/check-suites",
-            json={"name": f"contract-suite-{uuid.uuid4().hex[:8]}"},
+            json={
+                "name": f"contract-suite-{uuid.uuid4().hex[:8]}",
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/check-suites -> {seeded.status_code}: {seeded.text}"
@@ -8902,7 +9240,11 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "environment_profile":
         seeded = await integration_client.post(
             "/api/v1/environment-profiles",
-            json={"name": f"contract-profile-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            json={
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+                "name": f"contract-profile-{uuid.uuid4().hex[:8]}",
+                "provider_type": "local_docker",
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
@@ -8931,7 +9273,12 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "snippet":
         seeded = await integration_client.post(
             "/api/v1/snippets",
-            json={"name": f"contract-snippet-{uuid.uuid4().hex[:8]}", "slug": f"contract-snippet-{uuid.uuid4().hex[:8]}", "kind": "role"},
+            json={
+                "name": f"contract-snippet-{uuid.uuid4().hex[:8]}",
+                "slug": f"contract-snippet-{uuid.uuid4().hex[:8]}",
+                "kind": "role",
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/snippets -> {seeded.status_code}: {seeded.text}"
@@ -8939,7 +9286,10 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "snippet_folder":
         seeded = await integration_client.post(
             "/api/v1/snippet-folders",
-            json={"name": f"contract-folder-{uuid.uuid4().hex[:8]}"},
+            json={
+                "name": f"contract-folder-{uuid.uuid4().hex[:8]}",
+                "workspace_id": str(await default_workspace_id(db_engine, org_id)),
+            },
             headers=headers,
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/snippet-folders -> {seeded.status_code}: {seeded.text}"

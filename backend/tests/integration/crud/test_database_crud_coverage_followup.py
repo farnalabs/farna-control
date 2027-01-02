@@ -25,6 +25,7 @@ from farna.db.crud.rating import (
 from farna.db.models.account import Account
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.primitive_rating import PrimitiveRating
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -38,6 +39,7 @@ async def test_connector_update_get_and_delete_use_tenant_session(
 
     connector = await create_connector_instance(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"followup-{uuid.uuid4().hex}",
         connector_type_id="filesystem",

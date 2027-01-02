@@ -50,6 +50,7 @@ _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _TRIGGER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 _CONNECTOR_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b3")
 _FOLDER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b4")
+_WS = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 
 _VALID_32 = "a" * 32
 
@@ -137,6 +138,12 @@ def _patch_discovery_session(session: AsyncMock) -> Any:
 
 
 @pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Iterator[None]:
+    with patch("farna.api.routes.system_maps.require_workspace_open", new_callable=AsyncMock):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _mcp_auth_context(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Operator caller with the System Maps grant, as an org-scoped API key."""
     from farna.api.mcp_server import (
@@ -188,7 +195,7 @@ async def test_authorized_caller_gets_unpublished_draft_report() -> None:
         ),
         _patch_discovery_session(session),
     ):
-        result = await discover_system_map(name="draft", description="internal")
+        result = await discover_system_map(workspace_id=_WS, name="draft", description="internal")
 
     assert result["published"] is False
     assert result["draft_map_id"] == str(_MAP_ID)
@@ -213,7 +220,7 @@ async def test_viewer_role_is_refused() -> None:
         patch("farna.api.mcp_server._require_plan_feature", new=AsyncMock(return_value=None)) as feature_gate,
         patch("farna.api.routes.system_maps.discover_system_map", new=AsyncMock()) as rest_handler,
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result["error"] == "insufficient_scope"
     feature_gate.assert_not_awaited()
@@ -231,7 +238,7 @@ async def test_grant_set_without_system_maps_access_is_refused() -> None:
         patch("farna.api.mcp_server._require_plan_feature", new=AsyncMock(return_value=None)) as feature_gate,
         patch("farna.api.routes.system_maps.discover_system_map", new=AsyncMock()) as rest_handler,
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result["error"] == "insufficient_scope"
     feature_gate.assert_not_awaited()
@@ -258,7 +265,7 @@ async def test_developer_mode_off_is_allowed() -> None:
         ),
         _patch_discovery_session(session),
     ):
-        result = await discover_system_map(name="no-dev-mode")
+        result = await discover_system_map(workspace_id=_WS, name="no-dev-mode")
 
     assert "error" not in result
     assert result["published"] is False
@@ -275,7 +282,7 @@ async def test_system_maps_feature_off_is_refused_before_discovery() -> None:
         patch("farna.api.mcp_server._require_plan_feature", new=AsyncMock(return_value=feature_error)) as feature_gate,
         patch("farna.api.routes.system_maps.discover_system_map", new=AsyncMock()) as rest_handler,
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result == feature_error
     feature_gate.assert_awaited_once()
@@ -285,7 +292,7 @@ async def test_system_maps_feature_off_is_refused_before_discovery() -> None:
 @pytest.mark.asyncio
 async def test_revoked_token_returns_auth_expired() -> None:
     with patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=False)):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result["error"] == "auth_expired"
 
@@ -298,7 +305,7 @@ async def test_empty_name_is_a_validation_error() -> None:
         patch("farna.api.mcp_server._require_plan_feature", new=AsyncMock(return_value=None)),
         patch("farna.api.routes.system_maps.discover_system_map", new=AsyncMock()) as rest_handler,
     ):
-        result = await discover_system_map(name="")
+        result = await discover_system_map(workspace_id=_WS, name="")
 
     assert result["error"] == "validation_failed"
     rest_handler.assert_not_awaited()
@@ -327,7 +334,7 @@ async def test_ai_options_are_forwarded_and_serialized() -> None:
         patch("farna.api.routes.system_maps.discover_system_map", new=rest_handler),
         _patch_discovery_session(session),
     ):
-        result = await discover_system_map(model_backend_id=backend_id, check_definition_id=check_id)
+        result = await discover_system_map(workspace_id=_WS, model_backend_id=backend_id, check_definition_id=check_id)
 
     assert result["ai_assisted"] is True
     assert result["provenance"]["selected_backend_id"] == str(backend_id)
@@ -351,7 +358,7 @@ async def test_discovery_uses_the_authenticated_tenant() -> None:
         patch("farna.api.routes.system_maps.discover_system_map", new=rest_handler),
         _patch_discovery_session(session),
     ):
-        result = await discover_system_map(name="scoped")
+        result = await discover_system_map(workspace_id=_WS, name="scoped")
 
     assert result == {"ok": True}
     call_kwargs = rest_handler.await_args.kwargs
@@ -377,7 +384,7 @@ async def test_discovery_queries_are_tenant_scoped() -> None:
         ),
         _patch_discovery_session(session),
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert "error" not in result
     assert session.info["org_id"] == ORG_ID
@@ -464,7 +471,7 @@ async def test_mcp_and_rest_paths_persist_the_same_draft(rest_client: TestClient
         patch.object(SystemMapDiscoveryRepository, "get_or_create_draft", new=AsyncMock(return_value=_draft_map())),
         patch.object(SystemMapDiscoveryRepository, "save_discovery_revision", new=AsyncMock(side_effect=_save)),
     ):
-        rest_response = rest_client.post("/api/v1/system-maps/discover", json={"name": "same-draft"})
+        rest_response = rest_client.post("/api/v1/system-maps/discover", json={"name": "same-draft", "workspace_id": str(_WS)})
         assert rest_response.status_code == 201
         rest_report = rest_response.json()
 
@@ -474,7 +481,7 @@ async def test_mcp_and_rest_paths_persist_the_same_draft(rest_client: TestClient
             patch("farna.api.mcp_server._require_plan_feature", new=AsyncMock(return_value=None)),
             _patch_discovery_session(mcp_session),
         ):
-            mcp_report = await discover_system_map(name="same-draft")
+            mcp_report = await discover_system_map(workspace_id=_WS, name="same-draft")
 
     assert len(persisted) == 2
     rest_content, mcp_content = persisted
@@ -504,7 +511,7 @@ async def _call_tool_with_rest_handler_error(exc: BaseException) -> dict[str, An
         patch("farna.api.routes.system_maps.discover_system_map", new=AsyncMock(side_effect=exc)),
         _patch_discovery_session(_discovery_session()),
     ):
-        return await discover_system_map()
+        return await discover_system_map(workspace_id=_WS)
 
 
 @pytest.mark.parametrize(
@@ -643,7 +650,7 @@ async def test_real_route_session_contract_error_keeps_its_own_code() -> None:
         ),
         _patch_discovery_session(_discovery_session()),
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result["error"] == "session_contract_error"
     assert result["detail"] == MSG_SESSION_CONTRACT
@@ -675,7 +682,7 @@ async def test_real_route_uuid5_revision_collision_is_a_retryable_conflict() -> 
         ),
         _patch_discovery_session(_discovery_session()),
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result["error"] == "conflict"
     assert result["error"] != "name_conflict"
@@ -695,7 +702,7 @@ async def test_real_route_name_conflict_still_maps_to_name_conflict() -> None:
         ),
         _patch_discovery_session(_discovery_session()),
     ):
-        result = await discover_system_map(name="draft")
+        result = await discover_system_map(workspace_id=_WS, name="draft")
 
     assert result["error"] == "name_conflict"
     assert "already exists" in result["detail"]
@@ -714,7 +721,7 @@ async def test_real_route_value_error_is_a_non_leaking_server_error() -> None:
         ),
         _patch_discovery_session(_discovery_session()),
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result["error"] == "server_error"
     assert result["detail"] == "Failed to discover system map"
@@ -736,7 +743,7 @@ async def test_team_scoped_credential_is_refused_before_discovery() -> None:
         patch("farna.api.mcp_server._require_plan_feature", new=AsyncMock(return_value=None)) as feature_gate,
         patch("farna.api.routes.system_maps.discover_system_map", new=AsyncMock()) as rest_handler,
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result["error"] == "insufficient_scope"
     assert "org-scoped credential" in result["detail"]
@@ -755,7 +762,7 @@ async def test_user_scoped_api_key_is_refused_before_discovery() -> None:
         patch("farna.api.mcp_server._require_plan_feature", new=AsyncMock(return_value=None)) as feature_gate,
         patch("farna.api.routes.system_maps.discover_system_map", new=AsyncMock()) as rest_handler,
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result["error"] == "insufficient_scope"
     assert "org-scoped credential" in result["detail"]
@@ -777,7 +784,7 @@ async def test_team_less_identity_session_is_allowed() -> None:
         patch("farna.api.routes.system_maps.discover_system_map", new=rest_handler),
         _patch_discovery_session(_discovery_session()),
     ):
-        result = await discover_system_map()
+        result = await discover_system_map(workspace_id=_WS)
 
     assert result == {"ok": True}
     rest_handler.assert_awaited_once()
@@ -1034,3 +1041,36 @@ async def test_plan_feature_gate_org_override_false_wins_over_the_plan_default()
 
     assert result is not None
     assert result["error"] == "feature_required"
+
+
+@pytest.mark.asyncio
+async def test_discover_system_map_requires_workspace_id() -> None:
+    with patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)):
+        result = await discover_system_map(name="draft")
+
+    assert result == {"error": "workspace_required", "detail": "workspace_id is required"}
+
+
+@pytest.mark.asyncio
+async def test_discover_system_map_forwards_workspace_to_persistence() -> None:
+    session = _discovery_session()
+    open_mock = AsyncMock()
+    get_draft = AsyncMock(return_value=_draft_map())
+    with (
+        patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
+        patch("farna.api.mcp_server._require_plan_feature", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.system_maps.require_workspace_open", new=open_mock),
+        patch.object(SystemMapDiscoveryRepository, "get_or_create_draft", new=get_draft),
+        patch.object(
+            SystemMapDiscoveryRepository,
+            "save_discovery_revision",
+            new=AsyncMock(return_value=(_draft_map(), _REVISION_ID, 1)),
+        ),
+        _patch_discovery_session(session),
+    ):
+        result = await discover_system_map(workspace_id=_WS, name="draft")
+
+    assert result["draft_map_id"] == str(_MAP_ID)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+    assert get_draft.await_args.kwargs["workspace_id"] == _WS

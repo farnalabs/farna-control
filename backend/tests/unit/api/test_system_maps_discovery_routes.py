@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import Select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
@@ -48,9 +49,16 @@ def _no_org_feature_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("farna.db.crud.organisation.get_organisation", _none)
 
 
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Generator[None, None, None]:
+    with patch("farna.api.routes.system_maps.require_workspace_open", new_callable=AsyncMock):
+        yield
+
+
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _MAP_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _REVISION_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
+_WS = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 
 
 class _Plan:
@@ -272,7 +280,7 @@ def test_discovery_allows_operator_without_dev_mode() -> None:
                 new=AsyncMock(return_value=(draft_map, _REVISION_ID, 1)),
             ),
         ):
-            response = TestClient(app).post("/api/v1/system-maps/discover", json={"name": "no-dev-mode"})
+            response = TestClient(app).post("/api/v1/system-maps/discover", json={"name": "no-dev-mode", "workspace_id": str(_WS)})
     finally:
         app.dependency_overrides.clear()
 
@@ -337,7 +345,7 @@ def test_discovery_operator_role_boundary(org_role: str, expected_status: int) -
                 new=AsyncMock(return_value=(draft_map, _REVISION_ID, 1)),
             ),
         ):
-            response = TestClient(app).post("/api/v1/system-maps/discover", json={"name": "boundary"})
+            response = TestClient(app).post("/api/v1/system-maps/discover", json={"name": "boundary", "workspace_id": str(_WS)})
     finally:
         app.dependency_overrides.clear()
 
@@ -360,7 +368,7 @@ def test_discovery_maps_persistence_errors_to_http_status(
 ) -> None:
     client, _session = route_client
     with patch.object(SystemMapDiscoveryRepository, "get_or_create_draft", new=AsyncMock(side_effect=raised)):
-        response = client.post("/api/v1/system-maps/discover", json={"name": "errors"})
+        response = client.post("/api/v1/system-maps/discover", json={"name": "errors", "workspace_id": str(_WS)})
 
     assert response.status_code == expected_status
 
@@ -418,7 +426,7 @@ def test_discovery_persists_deterministic_report_and_suggested_edges(
             new=AsyncMock(return_value=(draft_map, _REVISION_ID, 1)),
         ) as save_revision,
     ):
-        first = client.post("/api/v1/system-maps/discover", json={"name": "draft"})
+        first = client.post("/api/v1/system-maps/discover", json={"name": "draft", "workspace_id": str(_WS)})
         session.execute.side_effect = [
             authz_result,
             MagicMock(scalars=MagicMock(return_value=[pipeline])),
@@ -426,7 +434,7 @@ def test_discovery_persists_deterministic_report_and_suggested_edges(
             MagicMock(scalars=MagicMock(return_value=[connector])),
             MagicMock(scalars=MagicMock(return_value=[folder])),
         ]
-        second = client.post("/api/v1/system-maps/discover", json={"name": "draft"})
+        second = client.post("/api/v1/system-maps/discover", json={"name": "draft", "workspace_id": str(_WS)})
 
     assert first.status_code == 201
     assert second.status_code == 201
@@ -467,7 +475,7 @@ def test_discovery_tenant_scoping_queries_filter_and_set_rls(
             new=AsyncMock(return_value=(draft_map, _REVISION_ID, 1)),
         ),
     ):
-        response = client.post("/api/v1/system-maps/discover", json={"name": "scoped"})
+        response = client.post("/api/v1/system-maps/discover", json={"name": "scoped", "workspace_id": str(_WS)})
 
     assert response.status_code == 201
     # The RLS prelude must have BOUND the tenant identity, not merely issued
@@ -493,3 +501,37 @@ def test_discovery_route_fingerprint_is_stable() -> None:
 
     draft = DiscoveryDraft(nodes=(), relationships=(), warnings=(), skipped=())
     assert _fingerprint(draft) == _fingerprint(draft)
+
+
+def test_discovery_requires_workspace_id(route_client: tuple[TestClient, AsyncMock]) -> None:
+    client, _session = route_client
+    response = client.post("/api/v1/system-maps/discover", json={"name": "no-workspace"})
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "workspace_required"
+
+
+def test_discovery_forwards_workspace_and_validates_open(route_client: tuple[TestClient, AsyncMock]) -> None:
+    client, _session = route_client
+    draft_map = _DraftMap()
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.system_maps.require_workspace_open", new=open_mock),
+        patch.object(SystemMapDiscoveryRepository, "get_or_create_draft", new=AsyncMock(return_value=draft_map)) as get_draft,
+        patch.object(SystemMapDiscoveryRepository, "save_discovery_revision", new=AsyncMock(return_value=(draft_map, _REVISION_ID, 1))),
+    ):
+        response = client.post("/api/v1/system-maps/discover", json={"name": "scoped-given", "workspace_id": str(_WS)})
+
+    assert response.status_code == 201, response.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+    assert get_draft.await_args.kwargs["workspace_id"] == _WS
+
+
+def test_discovery_propagates_unknown_workspace_refusal(route_client: tuple[TestClient, AsyncMock]) -> None:
+    client, _session = route_client
+    open_mock = AsyncMock(side_effect=HTTPException(status_code=404, detail={"error": "workspace_not_found", "detail": "Workspace not found"}))
+    with patch("farna.api.routes.system_maps.require_workspace_open", new=open_mock):
+        response = client.post("/api/v1/system-maps/discover", json={"name": "missing-ws", "workspace_id": str(_WS)})
+
+    assert response.status_code == 404

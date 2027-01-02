@@ -49,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
 from tests.integration._agent_cleanup import delete_agent_rows
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -99,6 +100,7 @@ async def _seed_agent(
         await session.execute(text("SELECT set_config('app.execution_context', 'true', true)"))
         agent = await create_agent(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"conv-conn-agent-{uuid.uuid4().hex[:6]}",
             account_id=account_id,
@@ -117,6 +119,7 @@ async def _seed_model_backend(db_engine: AsyncEngine, org_id: uuid.UUID, account
         await session.execute(text("SELECT set_config('app.execution_context', 'true', true)"))
         backend = await create_model_backend(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"conv-conn-backend-{uuid.uuid4().hex[:6]}",
             display_name="Conv Conn Backend",
@@ -147,6 +150,7 @@ async def _seed_connector(
         await session.execute(text("SELECT set_config('app.execution_context', 'true', true)"))
         connector = await create_connector_instance(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"conv-conn-{uuid.uuid4().hex[:6]}",
             connector_type_id=_GITHUB,
@@ -578,6 +582,7 @@ async def _seed_org_connector(db_engine: AsyncEngine, org_id: uuid.UUID, account
         await session.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
         connector = await create_connector_instance(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"conv-conn-org-{uuid.uuid4().hex[:6]}",
             connector_type_id=_GITHUB,

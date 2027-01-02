@@ -36,14 +36,16 @@ _FERNET_KEY = Fernet.generate_key().decode()
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _TEAM_A_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _TEAM_B_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a2")
 _NOW_STAMP = "2025-01-01T00:00:00Z"
 
 _KEY = "mk_12345678_" + "x" * 32
 
-_SCHEMA_CREATE_BODY = {"name": "Test Schema"}
+_SCHEMA_CREATE_BODY = {"name": "Test Schema", "workspace_id": str(_WORKSPACE_ID)}
 _BACKEND_CREATE_BODY = {
+    "workspace_id": str(_WORKSPACE_ID),
     "name": "Test Backend",
     "display_name": "GPT-4",
     "provider": "openai",
@@ -132,6 +134,9 @@ class TestApplyApiKeyAuth:
         schema.account_id = _USER_ID
         schema.created_at = _NOW_STAMP
         schema.updated_at = _NOW_STAMP
+        schema.visibility = "org"
+        schema.owner_team_id = None
+        schema.workspace_id = _WORKSPACE_ID
 
         route_session = _make_route_session()
         auth_session = _make_auth_session()
@@ -158,6 +163,7 @@ class TestApplyApiKeyAuth:
                     new=AsyncMock(return_value=("operator", "human")),
                 ),
                 patch("farna.api.routes.schemas.create_schema", return_value=schema),
+                patch("farna.api.routes.schemas.require_workspace_open", new=AsyncMock()),
             ):
                 client = TestClient(app)
                 resp = client.post("/api/v1/schemas", json=_SCHEMA_CREATE_BODY, headers=_AUTH_HEADERS)
@@ -180,6 +186,7 @@ class TestApplyApiKeyAuth:
         backend.visibility = "org"
         backend.status = "active"
         backend.owner_team_id = None
+        backend.workspace_id = _WORKSPACE_ID
         backend.tier = "native"
         backend.fallback_backend_ids = None
         backend.account_id = _USER_ID
@@ -214,6 +221,7 @@ class TestApplyApiKeyAuth:
                 patch("farna.api.routes.model_backends.get_model_backend", return_value=backend),
                 patch("farna.api.routes.model_backends.create_model_backend", return_value=backend),
                 patch("farna.api.routes.model_backends.create_secrets_backend", return_value=AsyncMock()),
+                patch("farna.api.routes.model_backends.require_workspace_open", new=AsyncMock()),
                 patch(
                     "farna.api.routes.model_backends._run_health_check_on_save",
                     new=AsyncMock(return_value=_HealthCheckOutcome("ok", None)),

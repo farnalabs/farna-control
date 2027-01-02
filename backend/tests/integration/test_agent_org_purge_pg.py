@@ -28,6 +28,7 @@ from farna.db.crud.schema import SchemaDeletionProtectedError, create_schema, cr
 from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.agent_version import AgentVersion
 from farna.db.rls import set_rls_execution_context, set_rls_org
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -54,6 +55,7 @@ async def _seed_versioned_agent(db_engine: AsyncEngine, org_id: uuid.UUID, accou
         await set_rls_execution_context(session)
         agent = await create_agent(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"Purge Agent {uuid.uuid4().hex[:6]}",
             account_id=account_id,
@@ -104,7 +106,7 @@ async def test_soft_deleted_agent_still_blocks_schema_parameter_and_backend_dele
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
-    schema = await create_schema(rls_session, org_id=test_org, name=f"SoftGuard-{uuid.uuid4().hex[:6]}", account_id=test_user)
+    schema = await create_schema(rls_session, workspace_id=await ensure_workspace_id(rls_session, test_org), org_id=test_org, name=f"SoftGuard-{uuid.uuid4().hex[:6]}", account_id=test_user)
     sv = await create_schema_version(
         rls_session,
         org_id=test_org,
@@ -126,6 +128,7 @@ async def test_soft_deleted_agent_still_blocks_schema_parameter_and_backend_dele
     )
     backend = await create_model_backend(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"SoftBackend-{uuid.uuid4().hex[:6]}",
         display_name="Soft Backend",
@@ -136,6 +139,7 @@ async def test_soft_deleted_agent_still_blocks_schema_parameter_and_backend_dele
     )
     agent = await create_agent(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"SoftAgent-{uuid.uuid4().hex[:6]}",
         account_id=test_user,
@@ -169,6 +173,7 @@ async def test_direct_agent_writes_append_published_versions(
 ) -> None:
     agent = await create_agent(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"DirectWrite-{uuid.uuid4().hex[:6]}",
         account_id=test_user,
@@ -273,15 +278,15 @@ async def test_delete_organisation_purges_snippet_versions_folders_and_snippets(
     tag_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Root', NULL)"),
+            text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Root', NULL)"),
             {"id": str(folder_id), "oid": str(org_id)},
         )
         await conn.execute(
-            text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Child', :pid)"),
+            text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Child', :pid)"),
             {"id": str(child_folder_id), "oid": str(org_id), "pid": str(folder_id)},
         )
         await conn.execute(
-            text("INSERT INTO snippets (id, organisation_id, name, slug, kind, folder_id) VALUES (:id, :oid, 'Role', 'role', 'role', :fid)"),
+            text("INSERT INTO snippets (id, organisation_id, name, slug, kind, folder_id, workspace_id) VALUES (:id, :oid, 'Role', 'role', 'role', :fid, test_default_workspace(:oid))"),
             {"id": str(snippet_id), "oid": str(org_id), "fid": str(folder_id)},
         )
         await conn.execute(
@@ -323,8 +328,8 @@ async def test_purge_agent_versions_resets_setting_and_clears_parent_across_agen
     async with factory() as session, session.begin():
         await set_rls_org(session, org_id)
         await set_rls_execution_context(session)
-        agent_a = await create_agent(session, org_id=org_id, name="Parent Agent", account_id=account_id, prompt_template="parent")
-        agent_b = await create_agent(session, org_id=org_id, name="Child Agent", account_id=account_id, prompt_template="child")
+        agent_a = await create_agent(session, workspace_id=await ensure_workspace_id(session, org_id), org_id=org_id, name="Parent Agent", account_id=account_id, prompt_template="parent")
+        agent_b = await create_agent(session, workspace_id=await ensure_workspace_id(session, org_id), org_id=org_id, name="Child Agent", account_id=account_id, prompt_template="child")
     async with db_engine.begin() as conn:
         parent_version = (await conn.execute(text("SELECT current_version_id FROM agents WHERE id = :id"), {"id": str(agent_a.id)})).scalar_one()
         child_version = (await conn.execute(text("SELECT current_version_id FROM agents WHERE id = :id"), {"id": str(agent_b.id)})).scalar_one()
@@ -415,7 +420,7 @@ async def test_concurrent_update_agent_calls_serialize_version_allocation(db_eng
     async with factory() as session, session.begin():
         await set_rls_org(session, org_id)
         await set_rls_execution_context(session)
-        agent = await create_agent(session, org_id=org_id, name="Concurrent Update", account_id=account_id, prompt_template="base")
+        agent = await create_agent(session, workspace_id=await ensure_workspace_id(session, org_id), org_id=org_id, name="Concurrent Update", account_id=account_id, prompt_template="base")
         agent_id = agent.id
 
     async def _update(field: str, value: object) -> None:
@@ -461,11 +466,14 @@ async def test_concurrent_create_agent_slug_collisions_get_suffixes(db_engine: A
 
     monkeypatch.setattr(agent_crud, "generate_unique_agent_slug", synchronized_slug)
 
+    async with factory() as seed_session, seed_session.begin():
+        workspace_id = await ensure_workspace_id(seed_session, org_id)
+
     async def _create() -> str:
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
             await set_rls_execution_context(session)
-            agent = await agent_crud.create_agent(session, org_id=org_id, name="Race Name", account_id=account_id, prompt_template="prompt")
+            agent = await agent_crud.create_agent(session, workspace_id=workspace_id, org_id=org_id, name="Race Name", account_id=account_id, prompt_template="prompt")
             return str(agent.slug)
 
     slugs = await asyncio.gather(_create(), _create())
@@ -489,6 +497,7 @@ async def test_soft_deleted_agent_backend_reference_parity_between_guard_and_ref
         await set_rls_execution_context(session)
         backend = await create_model_backend(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"Parity Backend {uuid.uuid4().hex[:6]}",
             display_name="Parity",
@@ -499,6 +508,7 @@ async def test_soft_deleted_agent_backend_reference_parity_between_guard_and_ref
         )
         agent = await create_agent(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name="Parity Agent",
             account_id=account_id,
@@ -554,7 +564,7 @@ async def test_agent_version_actor_tracks_editing_account(db_engine: AsyncEngine
     async with factory() as session, session.begin():
         await set_rls_org(session, org_id)
         await set_rls_execution_context(session)
-        agent = await create_agent(session, org_id=org_id, name="Two Actor Agent", account_id=creator_id, prompt_template="v1")
+        agent = await create_agent(session, workspace_id=await ensure_workspace_id(session, org_id), org_id=org_id, name="Two Actor Agent", account_id=creator_id, prompt_template="v1")
         agent_id = agent.id
         await update_agent(session, agent_id, {"prompt_template": "v2"}, actor_account_id=editor_id)
         await add_prompt_version(session, agent_id, new_template="v3", actor_account_id=editor_id)

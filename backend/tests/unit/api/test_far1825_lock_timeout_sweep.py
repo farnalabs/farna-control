@@ -1302,7 +1302,7 @@ async def test_library_import_inserts_the_map_before_the_first_c20_lock() -> Non
         patch.object(import_export, "save_map_version", new=fake_save),
         patch.object(import_export, "get_existing_lifecycle_map_names", new=AsyncMock(return_value=set())),
     ):
-        await import_export.materialize_map_from_primitive(None, org_id=uuid.uuid4(), account_id=uuid.uuid4(), primitive=primitive)
+        await import_export.materialize_map_from_primitive(None, org_id=uuid.uuid4(), workspace_id=uuid.uuid4(), account_id=uuid.uuid4(), primitive=primitive)
 
     # The route commits once at the end (get_db_session), so these calls are
     # one request transaction: create+flush first, locks strictly after, and

@@ -29,6 +29,7 @@ from farna.db.crud.environment_profile import create_environment_profile
 from farna.db.models.base import Base
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.organisation import Organisation
+from farna.db.models.workspace import Workspace
 from farna.db.rls import set_rls_org
 from farna.launcher.env_contract import LOCAL_WORKSPACE_DIR_ENV
 from farna.settings import Settings, get_settings
@@ -36,6 +37,7 @@ from farna.settings import Settings, get_settings
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d3")
 _URL = "/api/v1/environment-profiles"
 
 
@@ -55,7 +57,7 @@ async def engine() -> AsyncGenerator[AsyncEngine, None]:
         await conn.run_sync(
             lambda sync_conn: Base.metadata.create_all(
                 sync_conn,
-                tables=[Organisation.__table__, EnvironmentProfile.__table__],
+                tables=[Organisation.__table__, Workspace.__table__, EnvironmentProfile.__table__],
             )
         )
     yield eng
@@ -68,6 +70,7 @@ async def maker(engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyP
     factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
     async with factory() as session, session.begin():
         session.add(Organisation(id=_ORG_ID, name="Workspace Test Org", slug="workspace-selection-org", settings_json={}))
+        session.add(Workspace(id=_WORKSPACE_ID, organisation_id=_ORG_ID, name="Default", visibility="org", created_by=_ACCOUNT_ID))
     return factory
 
 
@@ -136,6 +139,7 @@ async def _create_profile_row(
         profile = await create_environment_profile(
             session,
             org_id=_ORG_ID,
+            workspace_id=_WORKSPACE_ID,
             name=name,
             account_id=_ACCOUNT_ID,
             provider_type=provider_type,
@@ -156,6 +160,7 @@ class TestCreateProfileWorkspaceValidation:
             _URL,
             json={
                 "name": "docker-workspace",
+                "workspace_id": str(_WORKSPACE_ID),
                 "provider_type": "runner_docker",
                 "config_json": {"workspace_folder_id": str(folder.id)},
             },
@@ -171,6 +176,7 @@ class TestCreateProfileWorkspaceValidation:
             _URL,
             json={
                 "name": "bad-uuid",
+                "workspace_id": str(_WORKSPACE_ID),
                 "provider_type": "runner_docker",
                 "config_json": {"workspace_folder_id": "not-a-uuid"},
             },
@@ -188,6 +194,7 @@ class TestCreateProfileWorkspaceValidation:
             _URL,
             json={
                 "name": "non-string",
+                "workspace_id": str(_WORKSPACE_ID),
                 "provider_type": "runner_docker",
                 "config_json": {"workspace_folder_id": 123},
             },
@@ -203,6 +210,7 @@ class TestCreateProfileWorkspaceValidation:
             _URL,
             json={
                 "name": "raw-path",
+                "workspace_id": str(_WORKSPACE_ID),
                 "provider_type": "runner_docker",
                 "config_json": {"workspace_path": "/secret/host/path"},
             },
@@ -221,6 +229,7 @@ class TestCreateProfileWorkspaceValidation:
             _URL,
             json={
                 "name": "e2b-with-folder",
+                "workspace_id": str(_WORKSPACE_ID),
                 "provider_type": "e2b",
                 "config_json": {"workspace_folder_id": str(uuid.uuid4())},
             },
@@ -242,6 +251,7 @@ class TestCreateProfileWorkspaceValidation:
             _URL,
             json={
                 "name": "local-read-only",
+                "workspace_id": str(_WORKSPACE_ID),
                 "provider_type": "local",
                 "config_json": {
                     "sandbox": {"engine": "mxc"},
@@ -266,6 +276,7 @@ class TestCreateProfileWorkspaceValidation:
             _URL,
             json={
                 "name": "stale-selection",
+                "workspace_id": str(_WORKSPACE_ID),
                 "provider_type": "runner_docker",
                 "config_json": {"workspace_folder_id": str(folder.id)},
             },
@@ -288,6 +299,7 @@ class TestCreateProfileWorkspaceValidation:
             _URL,
             json={
                 "name": "missing-folder",
+                "workspace_id": str(_WORKSPACE_ID),
                 "provider_type": "runner_docker",
                 "config_json": {"workspace_folder_id": str(folder.id)},
             },

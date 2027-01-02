@@ -10,6 +10,7 @@ import { api, getAccessToken } from '../lib/api/client'
 import { isDemoSession } from '../lib/api/auth'
 import type { components } from '../lib/api/schema'
 import { isFeatureRequiredProblem } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import { withTimeout as withRequestDeadline } from '../lib/requestTimeout'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { usePlanStore } from './planStore'
@@ -420,7 +421,8 @@ export const useSystemMapsStore = defineStore('systemMaps', () => {
   }
 
   async function createMap(name: string, description = ''): Promise<SystemMap | null> {
-    const response = await api.POST('/api/v1/system-maps', { body: { name, description, visibility: 'org', default_map: false } })
+    const workspace_id = await resolveDefaultWorkspaceId()
+    const response = await api.POST('/api/v1/system-maps', { body: { name, description, visibility: 'org', default_map: false, workspace_id } })
     if (response.error || !response.data) throw new Error(tr('systemMaps.errors.create_map'))
     await fetchMaps(1)
     return response.data
@@ -623,7 +625,7 @@ export const useSystemMapsStore = defineStore('systemMaps', () => {
   }
 
   async function discover(name = 'Discovered System Map', description?: string, options?: { modelBackendId?: string; checkDefinitionId?: string }): Promise<DiscoveryReport> {
-    const body: components['schemas']['SystemMapDiscoveryRequest'] = { name, description }
+    const body: components['schemas']['SystemMapDiscoveryRequest'] = { name, description, workspace_id: await resolveDefaultWorkspaceId() }
     if (options?.modelBackendId && options.checkDefinitionId) {
       body.model_backend_id = options.modelBackendId
       body.check_definition_id = options.checkDefinitionId

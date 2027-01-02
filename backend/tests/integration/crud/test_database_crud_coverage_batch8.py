@@ -67,14 +67,17 @@ from farna.db.crud.schema_folder import (
 )
 from farna.db.crud.tier_catalog import get_feature_flag, list_feature_flags, list_tiers
 from farna.db.crud.workspace import ensure_default_workspace
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
 
 async def test_pipeline_folder_crud_and_tenant_safe_moves(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    parent = await create_pipeline_folder(rls_session, org_id=test_org, name="Parent", account_id=test_user)
-    child = await create_pipeline_folder(rls_session, org_id=test_org, name="Child", account_id=test_user, parent_id=parent.id)
+    workspace = await ensure_default_workspace(rls_session, org_id=test_org)
+    parent = await create_pipeline_folder(rls_session, org_id=test_org, workspace_id=workspace.id, name="Parent", account_id=test_user)
+    child = await create_pipeline_folder(rls_session, org_id=test_org, workspace_id=workspace.id, name="Child", account_id=test_user, parent_id=parent.id)
     assert [folder.name for folder in await list_pipeline_folders(rls_session, org_id=test_org)] == ["Child", "Parent"]
+    assert [folder.id for folder in await list_pipeline_folders(rls_session, org_id=test_org, workspace_id=workspace.id)] == [child.id, parent.id]
     assert await get_pipeline_folder(rls_session, child.id) is child
     with pytest.raises(ValueError, match="descendants"):
         await update_pipeline_folder(rls_session, parent.id, {"parent_id": child.id})
@@ -83,7 +86,6 @@ async def test_pipeline_folder_crud_and_tenant_safe_moves(rls_session: AsyncSess
     assert child.name == "Renamed"
     assert child.parent_id is None
 
-    workspace = await ensure_default_workspace(rls_session, org_id=test_org)
     pipeline = await create_pipeline(rls_session, org_id=test_org, workspace_id=workspace.id, name="Pipeline", account_id=test_user)
     moved = await move_pipeline_to_folder(rls_session, pipeline.id, parent.id)
     assert moved is pipeline
@@ -104,14 +106,16 @@ async def test_pipeline_folder_crud_and_tenant_safe_moves(rls_session: AsyncSess
 
 
 async def test_schema_folder_crud_and_org_ownership_guard(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    parent = await create_schema_folder(rls_session, org_id=test_org, name="Schemas", account_id=test_user)
-    child = await create_schema_folder(rls_session, org_id=test_org, name="Child", account_id=test_user, parent_id=parent.id)
+    workspace_id = await ensure_workspace_id(rls_session, test_org)
+    parent = await create_schema_folder(rls_session, org_id=test_org, workspace_id=workspace_id, name="Schemas", account_id=test_user)
+    child = await create_schema_folder(rls_session, org_id=test_org, workspace_id=workspace_id, name="Child", account_id=test_user, parent_id=parent.id)
     assert len(await list_schema_folders(rls_session, org_id=test_org)) == 2
+    assert [folder.id for folder in await list_schema_folders(rls_session, org_id=test_org, workspace_id=workspace_id)] == [child.id, parent.id]
     assert await get_schema_folder(rls_session, child.id) is child
     assert await update_schema_folder(rls_session, child.id, {"name": "Updated", "parent_id": None}) is child
     assert child.name == "Updated"
 
-    schema = await create_schema(rls_session, org_id=test_org, name="Folder schema", account_id=test_user)
+    schema = await create_schema(rls_session, workspace_id=workspace_id, org_id=test_org, name="Folder schema", account_id=test_user)
     assert await move_schema_to_folder(rls_session, schema.id, parent.id, test_org) is schema
     assert schema.folder_id == parent.id
     assert await move_schema_to_folder(rls_session, uuid.uuid4(), None) is None

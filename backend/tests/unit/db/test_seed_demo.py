@@ -2943,3 +2943,26 @@ async def test_seed_system_map_failure_is_best_effort(session: AsyncSession, mon
     assert summary == f"org={DEMO_ORG_SLUG} user={_DEMO_EMAIL}"
     assert await _count(session, SystemMap) == 0
     assert any(record.getMessage().startswith("demo_seed.system_map_write_failed") for record in caplog.records)
+
+
+async def test_lifecycle_map_seed_helper_scopes_the_map_to_the_default_workspace(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _run_seed(session, monkeypatch, _demo_settings())
+    if session.in_transaction():
+        await session.rollback()
+
+    async with session.begin():
+        org = next(o for o in await _orgs(session) if o.slug == DEMO_ORG_SLUG)
+        account = (await session.execute(select(Account).where(Account.email == _DEMO_EMAIL))).scalar_one()
+        pipelines = {p.name: p for p in (await session.execute(select(Pipeline).where(Pipeline.organisation_id == org.id))).scalars()}
+        lookup = {
+            seed_demo_module.DEMO_PIPELINE_NAME: (pipelines[seed_demo_module.DEMO_PIPELINE_NAME], None),
+            seed_demo_module.PR_REVIEW_PIPELINE_NAME: (pipelines[seed_demo_module.PR_REVIEW_PIPELINE_NAME], None),
+        }
+        await seed_demo_module._seed_demo_lifecycle_map(session, org, account, lookup)
+
+    created = list((await session.execute(select(LifecycleMap))).scalars())
+    assert len(created) == 1
+    assert created[0].workspace_id is not None

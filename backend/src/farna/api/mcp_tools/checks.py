@@ -843,14 +843,18 @@ async def delete_check_definition(
     description=("List check suites in the organisation with page-based pagination (mirrors GET /api/v1/checks/check-suites)."),
 )
 @_RETRY_DB
-async def list_check_suites(page: int = 1, page_size: int = 20) -> dict[str, Any]:
+async def list_check_suites(page: int = 1, page_size: int = 20, workspace_id: str | None = None) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("list_check_suites")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
 
         from sqlalchemy import func as sa_func
 
+        from farna.db.crud.workspace import require_workspace_open
         from farna.db.models.check_suite import CheckSuite
 
         org_id = _ctx_org_id_val()
@@ -870,8 +874,18 @@ async def list_check_suites(page: int = 1, page_size: int = 20) -> dict[str, Any
             from farna.db.crud.team_scope import team_scope_clause
 
             team_filter.append(team_scope_clause(CheckSuite.owner_team_id, key_team_id))
+        if parsed_workspace_id is not None:
+            team_filter.append(CheckSuite.workspace_id == parsed_workspace_id)
 
         async with _session(org_id) as s:
+            if parsed_workspace_id is not None:
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
             total = (await s.execute(select(sa_func.count(CheckSuite.id)).where(CheckSuite.organisation_id == org_id, *team_filter))).scalar() or 0
             q = select(CheckSuite).where(CheckSuite.organisation_id == org_id, *team_filter).order_by(CheckSuite.created_at.desc()).offset((pg - 1) * ps).limit(ps)
             rows = list((await s.execute(q)).scalars().all())
@@ -947,6 +961,7 @@ def _check_suite_item(suite: Any) -> dict[str, Any]:
         "version": suite.version,
         "owner_team_id": str(suite.owner_team_id) if suite.owner_team_id else None,
         "visibility": suite.visibility,
+        "workspace_id": str(suite.workspace_id) if suite.workspace_id else None,
         "check_definition_ids": [str(eid) for eid in (suite.check_definition_ids or [])],
         "created_at": suite.created_at.isoformat() if suite.created_at else None,
         "updated_at": suite.updated_at.isoformat() if suite.updated_at else None,

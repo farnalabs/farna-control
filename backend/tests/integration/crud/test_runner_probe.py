@@ -25,6 +25,7 @@ from farna.db.crud.runner_probe import (
     prune_stale_runner_probe_rows,
     upsert_runner_probe_cache,
 )
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.runner_probe_cache import RunnerProbeCache
 from farna.db.rls import set_rls_org
@@ -225,10 +226,12 @@ class TestApplyTemplateCrossOrg:
         profile_id = uuid.uuid4()
         db_factory = async_sessionmaker(db_engine, expire_on_commit=False)
         async with db_factory() as session, session.begin():
+            workspace = await ensure_default_workspace(session, org_id=org_a, created_by=account_id)
             session.add(
                 EnvironmentProfile(
                     id=profile_id,
                     organisation_id=org_a,
+                    workspace_id=workspace.id,
                     name="Bundled Runner (Docker)",
                     provider_type="runner_docker",
                     image_ref=BUNDLED_RUNNER_IMAGE_REF,

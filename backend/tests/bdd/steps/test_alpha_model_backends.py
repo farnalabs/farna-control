@@ -36,6 +36,7 @@ def _make_mock_backend(name: str = "backend", provider: str = "openai", model_id
     b.default_params = {}
     b.visibility = "org"
     b.owner_team_id = None
+    b.workspace_id = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
     b.tier = "native"
     b.status = "active"
     b.fallback_backend_ids = None
@@ -65,11 +66,13 @@ def configure_openai(model: str, key: str, client, request):
         ),
         patch("farna.api.routes.model_backends.set_rls_org"),
         patch("farna.api.routes.model_backends.set_rls_user_context"),
+        patch("farna.api.routes.model_backends.require_workspace_open", new=AsyncMock()),
     ):
         resp = client.post(
             "/api/v1/model-backends",
             json={
                 "name": f"openai-{model}",
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "display_name": f"openai-{model}",
                 "provider": "openai",
                 "model_id": model,
@@ -94,11 +97,13 @@ def configure_anthropic(model: str, key: str, client, request):
         ),
         patch("farna.api.routes.model_backends.set_rls_org"),
         patch("farna.api.routes.model_backends.set_rls_user_context"),
+        patch("farna.api.routes.model_backends.require_workspace_open", new=AsyncMock()),
     ):
         resp = client.post(
             "/api/v1/model-backends",
             json={
                 "name": f"anthropic-{model}",
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "display_name": f"anthropic-{model}",
                 "provider": "anthropic",
                 "model_id": model,
@@ -118,11 +123,13 @@ def configure_stub(client, request):
         ),
         patch("farna.api.routes.model_backends.set_rls_org"),
         patch("farna.api.routes.model_backends.set_rls_user_context"),
+        patch("farna.api.routes.model_backends.require_workspace_open", new=AsyncMock()),
     ):
         resp = client.post(
             "/api/v1/model-backends",
             json={
                 "name": "stub-backend",
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "display_name": "stub-backend",
                 "provider": "stub",
                 "model_id": "stub",

@@ -23,10 +23,12 @@ from farna.settings import get_settings
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
+    WORKSPACE_ID,
     create_test_engine,
     seed_agent,
     seed_mcp_server,
     seed_secret,
+    seed_workspace,
     session_factory,
 )
 
@@ -77,12 +79,20 @@ async def _seed_agent(session: AsyncSession) -> Any:
 
 
 async def test_snippet_tools_end_to_end(mcp_env: Any, registry: None) -> None:
-    folder = await farna_snippets.create_snippet_folder(name="Guides")
+    folder = await farna_snippets.create_snippet_folder(name="Guides", workspace_id=str(WORKSPACE_ID))
     assert folder["name"] == "Guides"
-    child = await farna_snippets.create_snippet_folder(name="Python", parent_id=folder["id"])
+    assert folder["workspace_id"] == str(WORKSPACE_ID)
+    child = await farna_snippets.create_snippet_folder(name="Python", parent_id=folder["id"], workspace_id=str(WORKSPACE_ID))
     assert child["parent_id"] == folder["id"]
     folders = await farna_snippets.list_snippet_folders()
     assert len(folders["items"]) == 2
+    filtered_folders = await farna_snippets.list_snippet_folders(workspace_id=str(WORKSPACE_ID))
+    assert len(filtered_folders["items"]) == 2
+    assert (await farna_snippets.list_snippet_folders(workspace_id="bad"))["error"] == "invalid_id"
+    missing_folder_workspace = await farna_snippets.create_snippet_folder(name="Missing Workspace")
+    assert missing_folder_workspace["error"] == "workspace_required"
+    bad_folder_workspace = await farna_snippets.create_snippet_folder(name="Bad Workspace", workspace_id="bad")
+    assert bad_folder_workspace["error"] == "invalid_id"
     updated_folder = await farna_snippets.update_snippet_folder(child["id"], name="Python Guides")
     assert updated_folder["name"] == "Python Guides"
     wrong = await farna_snippets.update_snippet_folder("not-a-uuid")
@@ -93,19 +103,34 @@ async def test_snippet_tools_end_to_end(mcp_env: Any, registry: None) -> None:
     assert reparented["parent_id"] == folder["id"]
     missing = await farna_snippets.update_snippet_folder(str(uuid.uuid4()), name="Missing")
     assert missing["error"] == "not_found"
-    bad_parent = await farna_snippets.create_snippet_folder(name="Orphan", parent_id="bad")
+    bad_parent = await farna_snippets.create_snippet_folder(name="Orphan", parent_id="bad", workspace_id=str(WORKSPACE_ID))
     assert bad_parent["error"] == "invalid_id"
+
+    async with mcp_env() as session, session.begin():
+        other_workspace = await seed_workspace(session, name="Second")
+    other_folder = await farna_snippets.create_snippet_folder(name="Guides", workspace_id=str(other_workspace.id))
+    assert other_folder["workspace_id"] == str(other_workspace.id)
+    crossed = await farna_snippets.create_snippet_folder(name="Child", parent_id=other_folder["id"], workspace_id=str(WORKSPACE_ID))
+    assert crossed["error"] == "validation_failed"
+    assert "different workspace" in crossed["detail"]
 
     created = await farna_snippets.create_snippet(
         name="House Style",
         slug="house-style",
         kind="role",
+        workspace_id=str(WORKSPACE_ID),
         folder_id=child["id"],
         snippet_body="Review first.",
         tags=["python"],
     )
     assert created["slug"] == "house-style"
+    assert created["workspace_id"] == str(WORKSPACE_ID)
+    assert created["visibility"] == "org"
     assert created["latest_version"]["version_no"] == 1
+    missing_workspace = await farna_snippets.create_snippet(name="No Workspace", slug="no-workspace-mcp", kind="role")
+    assert missing_workspace["error"] == "workspace_required"
+    bad_workspace = await farna_snippets.create_snippet(name="Bad Workspace", slug="bad-workspace-mcp", kind="role", workspace_id="not-a-uuid")
+    assert bad_workspace["error"] == "invalid_id"
     listed = await farna_snippets.list_snippets(folder_id=child["id"], tag="python", search="house")
     assert listed["total"] == 1
     assert (await farna_snippets.list_snippets(search="x" * 101))["error"] == "validation_failed"
@@ -121,7 +146,7 @@ async def test_snippet_tools_end_to_end(mcp_env: Any, registry: None) -> None:
     assert (await farna_snippets.update_snippet(created["id"], folder_id="bad"))["error"] == "invalid_id"
     second = await farna_snippets.create_snippet_version(created["id"], snippet_body="Second body.")
     assert second["version_no"] == 2
-    other_snippet = await farna_snippets.create_snippet(name="Other", slug="other-mcp", kind="role", snippet_body="Other.")
+    other_snippet = await farna_snippets.create_snippet(name="Other", slug="other-mcp", kind="role", workspace_id=str(WORKSPACE_ID), snippet_body="Other.")
     other_version_id = other_snippet["latest_version"]["id"]
     bad_folder = await farna_snippets.create_snippet(name="Bad", slug="bad-folder", kind="role", folder_id="bad")
     assert bad_folder["error"] == "invalid_id"
@@ -185,21 +210,27 @@ async def test_agent_version_tools_end_to_end(engine: AsyncEngine, mcp_env: Any,
     factory = mcp_env
     async with factory() as session, session.begin():
         await _seed_agent(session)
-    created_agent = await create_agent(name="MCP Harness", prompt_template="Prompt", kind="harness", slug="mcp-harness")
+    created_agent = await create_agent(
+        name="MCP Harness",
+        prompt_template="Prompt",
+        workspace_id=str(WORKSPACE_ID),
+        kind="harness",
+        slug="mcp-harness",
+    )
     assert created_agent["name"] == "MCP Harness"
-    no_slug_agent = await create_agent(name="No Slug MCP", prompt_template="Prompt")
+    no_slug_agent = await create_agent(name="No Slug MCP", prompt_template="Prompt", workspace_id=str(WORKSPACE_ID))
     assert no_slug_agent["name"] == "No Slug MCP"
     all_agents = await list_agents()
     assert all_agents["total"] >= 1
     listed_agents = await list_agents(kind="harness")
     assert any(item["name"] == "MCP Harness" for item in listed_agents["data"])
-    assert (await create_agent(name="Bad", prompt_template="P", kind="bogus"))["error"] == "validation_failed"
-    assert (await create_agent(name="Bad", prompt_template="P", slug="Bad Slug"))["error"] == "validation_failed"
+    assert (await create_agent(name="Bad", prompt_template="P", workspace_id=str(WORKSPACE_ID), kind="bogus"))["error"] == "validation_failed"
+    assert (await create_agent(name="Bad", prompt_template="P", workspace_id=str(WORKSPACE_ID), slug="Bad Slug"))["error"] == "validation_failed"
     assert (await list_agents(kind="bogus"))["error"] == "validation_failed"
     harness_agent = next(item for item in listed_agents["data"] if item["name"] == "MCP Harness")
 
-    snippet = await farna_snippets.create_snippet(name="Role", slug="role-mcp", kind="role", snippet_body="Role body.")
-    no_body = await farna_snippets.create_snippet(name="No Body", slug="no-body-mcp", kind="role")
+    snippet = await farna_snippets.create_snippet(name="Role", slug="role-mcp", kind="role", workspace_id=str(WORKSPACE_ID), snippet_body="Role body.")
+    no_body = await farna_snippets.create_snippet(name="No Body", slug="no-body-mcp", kind="role", workspace_id=str(WORKSPACE_ID))
     assert no_body["latest_version"] is None
     definition = {
         "harness": "opencodev1",
@@ -316,7 +347,7 @@ async def test_mcp_source_rejection_cursor_errors_and_kind_pagination(mcp_env: A
     assert second_page["data"][0]["id"] != first_page["data"][0]["id"]
     assert (await list_agents(kind="harness", cursor="notacursor"))["error"] == "validation_failed"
 
-    all_snippets = await farna_snippets.create_snippet(name="Cursor", slug="cursor-tool", kind="role", snippet_body="Body.")
+    all_snippets = await farna_snippets.create_snippet(name="Cursor", slug="cursor-tool", kind="role", workspace_id=str(WORKSPACE_ID), snippet_body="Body.")
     assert (await farna_snippets.list_snippets(cursor="notacursor"))["error"] == "validation_failed"
     assert (await farna_snippets.list_snippet_versions(all_snippets["id"], cursor="notacursor"))["error"] == "validation_failed"
 
@@ -540,6 +571,7 @@ async def test_mcp_agent_version_and_snippet_secret_use_denied(mcp_env: Any, reg
             name="Secret Snippet",
             slug="secret-snippet",
             kind="guidance",
+            workspace_id=str(WORKSPACE_ID),
             snippet_body="Use {{ secrets.SNIP }}",
         )
         assert denied_snippet["error"] == "secret_use_required"

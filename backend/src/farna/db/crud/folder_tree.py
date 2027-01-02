@@ -5,9 +5,10 @@ self-referencing folder trees (``id``, ``name``, ``parent_id``, ``sort_order``,
 ``account_id`` under ``OrgScoped``), so the folder-tree invariants are enforced
 by one implementation parameterised by the model class:
 
-1. The parent must exist in the caller's organisation (a cross-org parent is
-   rejected — FK referential actions run as the table owner and bypass RLS, so
-   an unvalidated parent would open a tenant-boundary data-loss path).
+1. The parent must exist in the caller's organisation and the same workspace (a
+   cross-org parent is rejected — FK referential actions run as the table owner
+   and bypass RLS, so an unvalidated parent would open a tenant-boundary
+   data-loss path).
 2. A folder cannot be its own parent.
 3. A folder cannot be moved under one of its own descendants (an ancestry
    cycle). A pre-existing cycle in the data never hangs a walk and is never
@@ -83,21 +84,20 @@ async def folder_is_ancestor(
     return False
 
 
-async def parent_exists_in_org(session: AsyncSession, model: type[Any], parent_id: uuid.UUID) -> bool:
-    """Return True if a folder with ``parent_id`` is visible in the current RLS org.
-
-    FK checks run as the table owner and bypass RLS, so a caller who knows
-    another org's folder UUID could otherwise attach a folder under a hidden
-    parent. This explicit org-scoped existence check closes that hole.
-    """
-    result = await session.execute(select(model.id).where(model.id == parent_id))
-    return result.scalar_one_or_none() is not None
-
-
-async def assert_parent_exists(session: AsyncSession, model: type[Any], parent_id: uuid.UUID) -> None:
-    """Reject a ``parent_id`` that does not resolve to a folder in the caller's org."""
-    if not await parent_exists_in_org(session, model, parent_id):
+async def assert_parent_exists(
+    session: AsyncSession,
+    model: type[Any],
+    parent_id: uuid.UUID,
+    *,
+    workspace_id: uuid.UUID | None = None,
+) -> None:
+    """Reject a ``parent_id`` that does not resolve to a folder in the caller's org and workspace."""
+    result = await session.execute(select(model.id, model.workspace_id).where(model.id == parent_id))
+    row = result.first()
+    if row is None:
         raise ValueError(f"Parent folder not found: {parent_id}")
+    if row[1] != workspace_id:
+        raise ValueError(f"Parent folder belongs to a different workspace: {parent_id}")
 
 
 async def check_parent_depth(session: AsyncSession, model: type[Any], parent_id: uuid.UUID) -> None:

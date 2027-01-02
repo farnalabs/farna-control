@@ -39,7 +39,7 @@ def test_revision_continues_the_current_head() -> None:
 
     assert migration.revision == "0422_pipeline_edge_loop_fields"
     assert migration.down_revision == "0421_definition_workspace_scope"
-    assert assert_single_linear_head(script_directory()) == "0422_pipeline_edge_loop_fields"
+    assert assert_single_linear_head(script_directory()) == "0423_definition_workspace_scope_remainder"
 
 
 def test_classifies_as_expand_only_under_the_declared_replacement_acceptance() -> None:

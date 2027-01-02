@@ -103,6 +103,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { buildJsonSchema, parseDefinitionToFields, type SchemaField } from '../utils/schema-definition'
@@ -337,6 +338,7 @@ async function createSchemaWithVersion(definitionJson: Record<string, unknown>):
     body: {
       name: schemaName.value.trim(),
       description: schemaDescription.value.trim() || null,
+      workspace_id: await resolveDefaultWorkspaceId(),
     },
   })
   if (createErr) {

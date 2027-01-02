@@ -39,7 +39,7 @@ def _needed_tables() -> list:
     ``create_all`` is scoped to these five tables because other models use
     Postgres-only column types (e.g. ARRAY) that SQLite cannot render.
     """
-    wanted = {"accounts", "organisations", "schema_folders", "schemas", "schema_versions"}
+    wanted = {"accounts", "organisations", "teams", "workspaces", "schema_folders", "schemas", "schema_versions"}
     return [t for t in Base.metadata.sorted_tables if t.name in wanted]
 
 

@@ -8,7 +8,7 @@ from sqlalchemy.exc import ProgrammingError
 
 from farna.api.mcp_server import create_connector, delete_connector
 from tests.unit.api.mock_session import make_session_scope
-from tests.unit.mcp.helpers import FERNET_KEY, AuthContext, make_session_context
+from tests.unit.mcp.helpers import FERNET_KEY, WORKSPACE_ID, AuthContext, make_session_context
 
 
 class _StubVaultBackend:
@@ -39,7 +39,12 @@ class _StubVaultBackend:
 class TestCreateConnectorErrors(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     async def test_returns_auth_error_on_revoked_token(self, mock_validate_auth: AsyncMock) -> None:
-        result = await create_connector(name="gh", connector_type_id="github", credentials="sk-secret")
+        result = await create_connector(
+            name="gh",
+            connector_type_id="github",
+            credentials="sk-secret",
+            workspace_id=str(WORKSPACE_ID),
+        )
         assert result["error"] == "auth_expired"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -56,7 +61,12 @@ class TestCreateConnectorErrors(AuthContext):
             "farna.api.mcp_server.check_tool_scope",
             side_effect=MCPAuthorizationError("Insufficient scope"),
         ):
-            result = await create_connector(name="gh", connector_type_id="github", credentials="sk-secret")
+            result = await create_connector(
+                name="gh",
+                connector_type_id="github",
+                credentials="sk-secret",
+                workspace_id=str(WORKSPACE_ID),
+            )
         assert result["error"] == "insufficient_scope"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -74,7 +84,12 @@ class TestCreateConnectorErrors(AuthContext):
         settings.fernet_key = FERNET_KEY
 
         with patch("farna.api.mcp_server.get_settings", return_value=settings):
-            result = await create_connector(name="gh", connector_type_id="github", credentials="sk-secret")
+            result = await create_connector(
+                name="gh",
+                connector_type_id="github",
+                credentials="sk-secret",
+                workspace_id=str(WORKSPACE_ID),
+            )
 
         assert result["error"] == "migration_required"
 
@@ -93,7 +108,12 @@ class TestCreateConnectorErrors(AuthContext):
         settings.fernet_key = FERNET_KEY
 
         with patch("farna.api.mcp_server.get_settings", return_value=settings):
-            result = await create_connector(name="gh", connector_type_id="github", credentials="sk-secret")
+            result = await create_connector(
+                name="gh",
+                connector_type_id="github",
+                credentials="sk-secret",
+                workspace_id=str(WORKSPACE_ID),
+            )
 
         assert result["error"] == "server_error"
 
@@ -123,6 +143,7 @@ class TestCreateConnectorSuccess(AuthContext):
                 name="github-primary",
                 connector_type_id="github",
                 credentials="ghp_super_secret_value",
+                workspace_id=str(WORKSPACE_ID),
                 config_json={"repo": "farnalabs/modulo"},
                 allowed_operations=["list_files"],
             )
@@ -175,6 +196,7 @@ class TestCreateConnectorCredentialResolution(AuthContext):
                 name="vault-connector",
                 connector_type_id="rest",
                 credentials="secretref://kv/openai",
+                workspace_id=str(WORKSPACE_ID),
             )
 
         assert result["status"] == "created"
@@ -203,6 +225,7 @@ class TestCreateConnectorCredentialResolution(AuthContext):
                 name="vault-connector",
                 connector_type_id="rest",
                 credentials="secretref://kv/missing",
+                workspace_id=str(WORKSPACE_ID),
             )
 
         assert result["error"] == "validation_error"
@@ -236,6 +259,7 @@ class TestCreateConnectorCredentialResolution(AuthContext):
                 name="literal-connector",
                 connector_type_id="rest",
                 credentials="literal-secret",
+                workspace_id=str(WORKSPACE_ID),
             )
 
         assert result["status"] == "created"
@@ -267,6 +291,7 @@ class TestCreateConnectorCredentialResolution(AuthContext):
                 name="vault-connector",
                 connector_type_id="rest",
                 credentials="secretref://kv/x",
+                workspace_id=str(WORKSPACE_ID),
             )
 
         assert result["error"] == "validation_error"
@@ -366,3 +391,12 @@ class TestDeleteConnectorSuccess(AuthContext):
 
         assert result == {"status": "deleted", "connector_id": connector_id}
         mock_delete.assert_awaited_once()
+
+
+class TestCreateConnectorWorkspaceScoping(AuthContext):
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_create_connector_requires_workspace(self, mock_validate: AsyncMock) -> None:
+        missing = await create_connector(name="gh", connector_type_id="github", credentials="sk-secret")
+        assert missing == {"error": "workspace_required", "detail": "workspace_id is required"}
+        invalid = await create_connector(name="gh", connector_type_id="github", credentials="sk-secret", workspace_id="not-a-uuid")
+        assert invalid["error"] == "invalid_id"

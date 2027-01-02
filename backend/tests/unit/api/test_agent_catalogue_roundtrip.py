@@ -55,6 +55,7 @@ _TABLE_NAMES = {
     "policy_gates",
     "schemas",
     "snapshot_schema_pins",
+    "workspaces",
 }
 
 
@@ -355,6 +356,7 @@ async def test_agent_list_catalogue_only_filters_to_catalogue_copies(
         await create_agent(
             session,
             org_id=_ORG_ID,
+            workspace_id=uuid.uuid4(),
             account_id=_ACCOUNT_ID,
             name="Plain Agent",
             prompt_template="Plain prompt",

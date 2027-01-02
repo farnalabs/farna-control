@@ -83,6 +83,7 @@ async def create_environment_profile(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     account_id: uuid.UUID,
     provider_type: str,
@@ -108,6 +109,7 @@ async def create_environment_profile(
     validate_profile_workspace_network(config_json)
     profile = EnvironmentProfile(
         organisation_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         description=description,
         provider_type=provider_type,
@@ -145,6 +147,7 @@ async def list_environment_profiles(
     include_deleted: bool = False,
     team_id: uuid.UUID | None = None,
     provider_types: Collection[str] | None = None,
+    workspace_id: uuid.UUID | None = None,
 ) -> PageResult[EnvironmentProfile]:
     # FAR-2686: explicit organisation predicate, shared by the COUNT, the item
     # page and the cursor base so every statement is clamped. ``organisation_id``
@@ -157,6 +160,8 @@ async def list_environment_profiles(
     # before the COUNT / page / cursor statements are built, keeps ``total`` and
     # the returned page coherent instead of filtering a fetched page. ``None``
     # means no filter — byte-identical to the pre-air-gap listing.
+    if workspace_id is not None:
+        count_where.append(EnvironmentProfile.workspace_id == workspace_id)
     if provider_types is not None:
         if not provider_types:
             # An empty allowlist admits nothing: answer without a query rather

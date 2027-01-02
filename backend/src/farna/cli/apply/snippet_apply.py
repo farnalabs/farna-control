@@ -12,8 +12,14 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure
-from farna.cli.apply.models import SnippetEntity
+from farna.cli.apply.executor import (
+    ApplyHttpError,
+    _find,
+    _record_entity_failure,
+    resolve_entity_workspace_id,
+    resolve_workspace_declaration,
+)
+from farna.cli.apply.models import ApplyEntityResolutionError, SnippetEntity
 from farna.cli.apply.plan import KIND_SNIPPET, canonical_hash
 
 if TYPE_CHECKING:
@@ -32,13 +38,18 @@ def _resolve_folder_id(entity: SnippetEntity, current_entities: dict[str, Any]) 
     folder_error = current_entities.get("snippet_folders_error")
     if folder_error:
         return None, f"cannot resolve snippet folder {entity.folder!r}: {folder_error}"
-    folders: dict[str, list[Any]] = current_entities.get("snippet_folders") or {}
-    matches = folders.get(entity.folder.lower()) or []
+    try:
+        workspace_id = resolve_workspace_declaration(entity.workspace, current_entities)
+    except ApplyEntityResolutionError as exc:
+        return None, f"cannot resolve snippet workspace: {exc}"
+    folders: dict[str, list[dict[str, Any]]] = current_entities.get("snippet_folders") or {}
+    entries = folders.get(entity.folder.lower()) or []
+    matches = [str(entry["id"]) for entry in entries if entry.get("workspace_id") == workspace_id]
     if not matches:
-        return None, f"snippet folder {entity.folder!r} not found in this organisation (apply never auto-creates snippet folders)"
+        return None, f"snippet folder {entity.folder!r} not found in this workspace (apply never auto-creates snippet folders)"
     if len(matches) > 1:
         return None, f"snippet folder {entity.folder!r} is ambiguous ({len(matches)} matches)"
-    return str(matches[0]), None
+    return matches[0], None
 
 
 def _snippet_block_reason(entity: SnippetEntity, current: dict[str, Any] | None) -> str | None:
@@ -115,6 +126,7 @@ def _apply_one_snippet(  # NOSONAR S3776 - one snippet apply step over create, u
                 "name": entity.name,
                 "slug": entity.slug,
                 "kind": entity.kind,
+                "workspace_id": resolve_entity_workspace_id(entity, current_entities),
                 "folder_id": folder_id,
                 "tags": entity.tags,
             },

@@ -10,8 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 978 of 1168 ticked behaviours (601 node, 150 feature, 227 module strength).
-Weak bindings (module-only): 227. This count is ratcheted shrink-only in the baseline.
+Bound today: 990 of 1179 ticked behaviours (614 node, 150 feature, 226 module strength).
+Weak bindings (module-only): 226. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -399,8 +399,6 @@ Derived status: `partial`
 
 - `pipelines-01` - Pipeline creation supports minimal, LLM-node, manual-node and run_context-default
   - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `pipelines-03` - Folder security model (ADR 038): `PipelineFolder` is org-scoped only – no
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/pipelines/router-hitl-nodes.md
 
@@ -546,7 +544,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 601  Feature: 150  Module (weak): 227
+Node: 614  Feature: 150  Module (weak): 226
 
 ### Weak (module-only) bindings
 
@@ -667,8 +665,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/core/cost_controller/test_cost_components_crud.py
 - `db-abstraction-core-07` - Multi-backend conformance is exercised by the `multi_backend` BDD feature and
   - refs: backend/tests/unit/db/test_multi_backend_bdd.py
-- `environments-01` - A profile is createable with a name, description, provider_type, image_ref,
-  - refs: backend/tests/integration/crud/test_environment_profiles.py
 - `environments-06` - The GraphValidator resolves a snapshot's `environment_profile_id` into the
   - refs: backend/tests/unit/graph_validator/test_environment_capabilities.py
 - `environments-07` - A profile carries a provider wall-clock capability (FAR-1359):

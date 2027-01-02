@@ -33,7 +33,7 @@ import farna.api.mcp_server as ms
 from farna.api.db_error_handling import MSG_SESSION_CONTRACT
 from farna.api.mcp_server import _tool_db_shell, create_schema, list_api_keys
 from tests.unit.api.mock_session import make_session_scope
-from tests.unit.mcp.helpers import USER_ID, AuthContext, make_session_context
+from tests.unit.mcp.helpers import USER_ID, WORKSPACE_ID, AuthContext, make_session_context
 
 #: The exception message a session-contract violation is built from.
 _SESSION_CONTRACT_MSG = "Autobegin is disabled on this Session"
@@ -147,17 +147,17 @@ class TestToolPayloadSessionContract(_McpContext):
 
     async def test_create_schema_reports_internal_error(self) -> None:
         with _tool_env(db_create_schema=InvalidRequestError(_SESSION_CONTRACT_MSG)):
-            result = await create_schema(name="s")
+            result = await create_schema(name="s", workspace_id=str(WORKSPACE_ID))
         _assert_session_contract(result)
 
     async def test_create_schema_transient_stays_database_unavailable(self) -> None:
         with _tool_env(db_create_schema=SQLAlchemyError("down")):
-            result = await create_schema(name="s")
+            result = await create_schema(name="s", workspace_id=str(WORKSPACE_ID))
         assert result["error"] == "database_unavailable", result
 
     async def test_create_schema_pending_rollback_stays_database_unavailable(self) -> None:
         with _tool_env(db_create_schema=PendingRollbackError("poisoned")):
-            result = await create_schema(name="s")
+            result = await create_schema(name="s", workspace_id=str(WORKSPACE_ID))
         assert result["error"] == "database_unavailable", result
 
     async def test_list_api_keys_reports_internal_error(self) -> None:
@@ -178,7 +178,7 @@ class TestToolPayloadSessionContract(_McpContext):
             caplog.at_level(logging.ERROR, logger="farna.api.db_error_handling"),
             _tool_env(db_create_schema=InvalidRequestError(_SESSION_CONTRACT_MSG)),
         ):
-            await create_schema(name="s")
+            await create_schema(name="s", workspace_id=str(WORKSPACE_ID))
 
         assert "mcp.create_schema.session_contract_error" in caplog.text, caplog.text
 

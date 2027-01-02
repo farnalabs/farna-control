@@ -6,6 +6,10 @@ const getMock = vi.hoisted(() => vi.fn())
 const postMock = vi.hoisted(() => vi.fn())
 const getAccessTokenMock = vi.hoisted(() => vi.fn())
 
+vi.mock('../../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('../../lib/api/client', () => ({
   api: {
     GET: (...args: unknown[]) => getMock(...args),

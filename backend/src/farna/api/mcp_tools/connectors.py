@@ -34,6 +34,7 @@ from farna.api.mcp_server import (
     _MSG_TOKEN_REVOKED,
     _RETRY_DB,
     _ctx_team_id_val,
+    _parse_optional_uuid,
     _resource_node_scope_error,
     _team_scope_error,
     _tool_auth_error,
@@ -43,6 +44,7 @@ from farna.api.mcp_server import (
 from farna.api.mcp_tools._patch_surface import (
     _check_agent_tool_scope,
     _ctx_org_id_val,
+    _ctx_role_val,
     _ctx_user_id_val,
     _log,
     _parse_uuid_param,
@@ -113,6 +115,7 @@ async def create_model_backend(
     display_name: str,
     provider: str,
     model_id: str,
+    workspace_id: str | None = None,
     default_params: dict[str, Any] | None = None,
     visibility: str = "org",
 ) -> dict[str, Any]:
@@ -120,6 +123,11 @@ async def create_model_backend(
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("create_model_backend")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
+        if parsed_workspace_id is None:
+            return {"error": "workspace_required", "detail": "workspace_id is required"}
 
         if (err := _assert_create_model_backend_provider(provider)) is not None:
             return err
@@ -131,9 +139,17 @@ async def create_model_backend(
 
         from farna.db.crud.model_backend import get_model_backend_by_name_for_update
         from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+        from farna.db.crud.workspace import require_workspace_open
 
         async with _session(org_id) as s:
             await set_mutation_row_lock_timeout(s)
+            await require_workspace_open(
+                s,
+                workspace_id=parsed_workspace_id,
+                org_id=org_id,
+                account_id=account_id,
+                org_role=_ctx_role_val(),
+            )
             existing = await get_model_backend_by_name_for_update(s, org_id=org_id, name=name)
             if existing is not None:
                 return {
@@ -144,6 +160,7 @@ async def create_model_backend(
             mb = await db_create_model_backend(
                 s,
                 org_id=org_id,
+                workspace_id=parsed_workspace_id,
                 name=name,
                 display_name=display_name,
                 provider=provider,
@@ -174,6 +191,7 @@ async def create_model_backend(
             "model_id": mb.model_id,
             "status": mb.status,
             "visibility": mb.visibility,
+            "workspace_id": str(mb.workspace_id) if mb.workspace_id else None,
             **handoff,
         }
     except MCPAuthorizationError as exc:
@@ -205,6 +223,7 @@ def _model_backend_item(mb: Any) -> dict[str, Any]:
         "default_params": mask_config_json(mb.default_params or {}),
         "visibility": mb.visibility,
         "owner_team_id": str(mb.owner_team_id) if mb.owner_team_id else None,
+        "workspace_id": str(mb.workspace_id) if mb.workspace_id else None,
         "tier": mb.tier,
         "status": mb.status,
         "created_at": mb.created_at.isoformat() if mb.created_at else None,
@@ -220,19 +239,32 @@ def _model_backend_item(mb: Any) -> dict[str, Any]:
 async def list_model_backends(
     cursor: str | None = None,
     limit: int = 20,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("list_model_backends")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
 
         from farna.db.crud.model_backend import list_model_backends as db_list_model_backends
+        from farna.db.crud.workspace import require_workspace_open
 
         org_id = _ctx_org_id_val()
         lim = max(1, min(limit, 100))
 
         async with _session(org_id) as s:
-            result = await db_list_model_backends(s, org_id=org_id, cursor=cursor, page_size=lim, team_id=_ctx_team_id_val())
+            if parsed_workspace_id is not None:
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
+            result = await db_list_model_backends(s, org_id=org_id, cursor=cursor, page_size=lim, team_id=_ctx_team_id_val(), workspace_id=parsed_workspace_id)
 
         return {
             "data": [_model_backend_item(mb) for mb in result.items],
@@ -489,6 +521,7 @@ async def create_connector(
     name: str,
     connector_type_id: str,
     credentials: str,
+    workspace_id: str | None = None,
     config_json: dict[str, Any] | None = None,
     allowed_operations: list[str] | None = None,
     visibility: str = "org",
@@ -497,16 +530,29 @@ async def create_connector(
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("create_connector")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
+        if parsed_workspace_id is None:
+            return {"error": "workspace_required", "detail": "workspace_id is required"}
 
         from cryptography.fernet import Fernet
 
         from farna.db.crud.connector_instance import create_connector_instance
+        from farna.db.crud.workspace import require_workspace_open
 
         org_id = _ctx_org_id_val()
         account_id = _ctx_user_id_val()
         settings = get_settings()
 
         async with _session(org_id) as s:
+            await require_workspace_open(
+                s,
+                workspace_id=parsed_workspace_id,
+                org_id=org_id,
+                account_id=account_id,
+                org_role=_ctx_role_val(),
+            )
             # FAR-1640: a ``secretref://<key>`` credential is resolved
             # SERVER-SIDE under the caller's org RLS context (``_session`` has
             # already set app.organisation_id) before it is encrypted — the
@@ -536,6 +582,7 @@ async def create_connector(
             ci = await create_connector_instance(
                 s,
                 org_id=org_id,
+                workspace_id=parsed_workspace_id,
                 name=name,
                 connector_type_id=connector_type_id,
                 account_id=account_id,
@@ -550,6 +597,7 @@ async def create_connector(
             "name": ci.name,
             "connector_type_id": ci.connector_type_id,
             "visibility": ci.visibility,
+            "workspace_id": str(ci.workspace_id) if ci.workspace_id else None,
             "status": "created",
         }
     except MCPAuthorizationError as exc:
@@ -626,6 +674,7 @@ def _connector_item(ci: Any) -> dict[str, Any]:
         "status": ci.status,
         "visibility": ci.visibility,
         "owner_team_id": str(ci.owner_team_id) if ci.owner_team_id else None,
+        "workspace_id": str(ci.workspace_id) if ci.workspace_id else None,
         "tier": ci.tier,
         "created_at": ci.created_at.isoformat() if ci.created_at else None,
         "updated_at": ci.updated_at.isoformat() if ci.updated_at else None,
@@ -640,24 +689,38 @@ def _connector_item(ci: Any) -> dict[str, Any]:
 async def list_connectors(
     cursor: str | None = None,
     limit: int = 20,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("list_connectors")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
 
         from farna.db.crud.connector_instance import list_connector_instances as db_list_connector_instances
+        from farna.db.crud.workspace import require_workspace_open
 
         org_id = _ctx_org_id_val()
         lim = max(1, min(limit, 100))
 
         async with _session(org_id) as s:
+            if parsed_workspace_id is not None:
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
             result = await db_list_connector_instances(
                 s,
                 organisation_id=org_id,
                 page_size=lim,
                 cursor=cursor,
                 team_id=_ctx_team_id_val(),
+                workspace_id=parsed_workspace_id,
             )
 
         return {

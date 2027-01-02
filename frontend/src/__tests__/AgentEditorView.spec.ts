@@ -19,6 +19,10 @@ vi.mock('../lib/api/client', () => ({
   },
 }))
 
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn().mockResolvedValue('ws-1'),
+}))
+
 import AgentEditorView from '../views/AgentEditorView.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import enUS from '../locales/en-US.js'
@@ -377,6 +381,7 @@ describe('AgentEditorView', () => {
     expect(apiPOST.mock.calls[0][0]).toBe('/api/v1/agents')
     expect(apiPOST.mock.calls[0][1].body).toEqual({
       name: 'My Agent',
+      workspace_id: 'ws-1',
       description: 'Reviews diffs.',
       is_executable: false,
       input_schema_id: 'schema-1',

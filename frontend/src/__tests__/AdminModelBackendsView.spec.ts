@@ -22,6 +22,10 @@ vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
 
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn().mockResolvedValue('ws-1'),
+}))
+
 import AdminModelBackendsView from '../views/AdminModelBackendsView.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import type { ProviderOption } from '../composables/useModelBackendForm'

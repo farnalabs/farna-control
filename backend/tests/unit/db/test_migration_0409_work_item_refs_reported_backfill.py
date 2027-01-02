@@ -39,7 +39,7 @@ def test_revision_continues_the_single_linear_head() -> None:
 
     assert module.revision == "0409_work_item_refs_reported_backfill"
     assert module.down_revision == "0408_runs_reconcile_candidate_page_index"
-    assert assert_single_linear_head(script_directory()) == "0422_pipeline_edge_loop_fields"
+    assert assert_single_linear_head(script_directory()) == "0423_definition_workspace_scope_remainder"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:

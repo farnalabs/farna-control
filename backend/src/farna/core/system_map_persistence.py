@@ -67,6 +67,7 @@ class SystemMapDiscoveryRepository:
         session: AsyncSession,
         *,
         organisation_id: uuid.UUID,
+        workspace_id: uuid.UUID,
         account_id: uuid.UUID,
         name: str,
         description: str | None,
@@ -83,6 +84,7 @@ class SystemMapDiscoveryRepository:
                 return await self.repository.create_map(
                     session,
                     organisation_id=organisation_id,
+                    workspace_id=workspace_id,
                     name=name,
                     description=description,
                     visibility="org",

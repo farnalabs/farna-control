@@ -77,9 +77,7 @@ async def seed_agent(db_engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid
     async with db_engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, "
-                "prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, kind) "
-                "VALUES (:id, :oid, :aid, :name, 'live agent prompt', true, false, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'harness')"
+                "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, kind, workspace_id) VALUES (:id, :oid, :aid, :name, 'live agent prompt', true, false, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'harness', test_default_workspace(:oid))"  # noqa: E501
             ),
             {"id": str(agent_id), "oid": str(org_id), "aid": str(account_id), "name": f"Bundle Agent {agent_id.hex[:6]}"},
         )

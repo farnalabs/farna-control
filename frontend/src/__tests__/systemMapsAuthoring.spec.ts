@@ -22,6 +22,10 @@ vi.mock('../lib/api/client', () => ({
   api: { GET: mockGet, POST: mockPost },
   getAccessToken: mockGetAccessToken,
 }))
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('../stores/planStore', () => ({ usePlanStore: () => mockPlanStore }))
 vi.mock('../composables/useCurrentUser', () => ({
   useCurrentUser: () => ({ isOperator: mockIsOperator, isSystemAdmin: mockIsSystemAdmin }),
@@ -668,7 +672,7 @@ describe('useSystemMapsStore authoring', () => {
     const store = useSystemMapsStore()
     await store.discover('Discovered', 'desc')
 
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', { body: { name: 'Discovered', description: 'desc' } })
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', { body: { name: 'Discovered', description: 'desc', workspace_id: 'ws-1' } })
     expect(store.discovery).toEqual(report)
     expect(store.activeMap?.id).toBe('map-2')
   })
@@ -682,7 +686,7 @@ describe('useSystemMapsStore authoring', () => {
     await store.discover('AI map', 'desc', { modelBackendId: 'backend-1', checkDefinitionId: 'check-1' })
 
     expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', {
-      body: { name: 'AI map', description: 'desc', model_backend_id: 'backend-1', check_definition_id: 'check-1' },
+      body: { name: 'AI map', description: 'desc', model_backend_id: 'backend-1', check_definition_id: 'check-1', workspace_id: 'ws-1' },
     })
   })
 })

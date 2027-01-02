@@ -58,6 +58,7 @@ from farna.db.crud.schema import (
     update_schema,
 )
 from farna.db.crud.schema_folder import move_schema_to_folder
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.schema import Schema
 from farna.db.models.schema import SchemaVersion as SchemaVersionModel
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -98,6 +99,7 @@ async def _assert_owns_schema(session: AsyncSession, schema_id: uuid.UUID, princ
 
 class SchemaCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this schema belongs to (required).")
     description: str | None = Field(None, max_length=2000)
     abstract_name: str | None = None
     definition_json: dict[str, Any] | None = None
@@ -121,6 +123,9 @@ class SchemaResponse(BaseModel):
     updated_at: datetime
     deprecated: bool = False
     deprecated_at: datetime | None = None
+    visibility: str = "org"
+    owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
 
     model_config = {"from_attributes": True, "populate_by_name": True}
 
@@ -183,6 +188,7 @@ async def list_schemas_endpoint(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     folder_id: Annotated[uuid.UUID | None, Query()] = None,
+    workspace_id: Annotated[uuid.UUID | None, Query()] = None,
     # any_credential: declarative apply (FAR-681) lists schemas with mk_ org
     # API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential(_CODE_SCHEMA_LIST),
@@ -192,7 +198,15 @@ async def list_schemas_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_credential_scope_for_principal(session, principal)
-            result = await list_schemas(session, org_id=principal.organisation_id, cursor=None, limit=page_size, folder_id=folder_id)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
+            result = await list_schemas(session, org_id=principal.organisation_id, cursor=None, limit=page_size, folder_id=folder_id, workspace_id=workspace_id)
     except IntegrityError:
         logger.exception("schemas.list_schemas_endpoint")
         raise HTTPException(
@@ -303,13 +317,22 @@ async def create_schema_endpoint(
     # the empty placeholder.
     if req.definition_json is not None:
         _validate_definition_json(req.definition_json)
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_credential_scope_for_principal(session, principal)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             schema = await create_schema(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 account_id=principal.account_id,
                 description=req.description,

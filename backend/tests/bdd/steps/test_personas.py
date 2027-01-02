@@ -244,6 +244,7 @@ def _connector_row(org_id, name, conn_type, status):
     row.status = status
     row.visibility = "org"
     row.owner_team_id = None
+    row.workspace_id = uuid.uuid4()
     row.tier = "native"
     row.created_at = datetime.now(UTC)
     row.updated_at = row.created_at
@@ -505,6 +506,7 @@ def save_backend_configuration(ctx, client, request):
 
     with (
         patch("farna.api.routes.model_backends.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.model_backends.require_workspace_open", new_callable=AsyncMock),
         patch(
             "farna.api.routes.model_backends.create_model_backend",
             return_value=mock_backend,
@@ -514,6 +516,7 @@ def save_backend_configuration(ctx, client, request):
             "/api/v1/model-backends",
             json={
                 "name": ctx["backend_name"],
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "provider": "anthropic",
                 "api_key": ctx["api_key_plaintext"],
             },
@@ -2163,6 +2166,7 @@ def alice_create_connector_instance(request, ctx, client):
     with (
         patch("farna.api.routes.connectors.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.connectors.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.api.routes.connectors.require_workspace_open", new_callable=AsyncMock),
         patch("farna.api.routes.connectors.validate_owner_team_for_create", new_callable=AsyncMock),
         patch(
             "farna.api.routes.connectors.create_connector_instance",
@@ -2176,7 +2180,7 @@ def alice_create_connector_instance(request, ctx, client):
     ):
         resp = client.post(
             "/api/v1/connectors",
-            json={"connector_type_id": "git-host", "name": "GitLab", "credentials": "glpat-plain-token"},
+            json={"connector_type_id": "git-host", "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "GitLab", "credentials": "glpat-plain-token"},
         )
     request.node._resp = resp
     _store_response(request, resp)
@@ -2320,6 +2324,7 @@ def configure_github_connector(request, ctx, client):
     with (
         patch("farna.api.routes.connectors.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.connectors.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.api.routes.connectors.require_workspace_open", new_callable=AsyncMock),
         patch("farna.api.routes.connectors.validate_owner_team_for_create", new_callable=AsyncMock),
         patch("farna.api.routes.connectors._verify_github_credentials", new_callable=AsyncMock, return_value=True),
         patch(
@@ -2334,7 +2339,7 @@ def configure_github_connector(request, ctx, client):
     ):
         resp = client.post(
             "/api/v1/connectors",
-            json={"connector_type_id": "github", "name": "GitHub", "credentials": "ghp-github-pat"},
+            json={"connector_type_id": "github", "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "GitHub", "credentials": "ghp-github-pat"},
         )
     request.node._resp = resp
     _store_response(request, resp)

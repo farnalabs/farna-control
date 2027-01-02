@@ -30,6 +30,7 @@ from farna.db.crud.template import (
     list_templates,
 )
 from farna.db.models.library_primitive import LibraryPrimitive
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -76,6 +77,7 @@ async def test_connector_instance_crud_cursor_and_marker_paths(
 ) -> None:
     first = await create_connector_instance(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"batch2-{uuid.uuid4().hex}",
         connector_type_id="filesystem",
@@ -84,6 +86,7 @@ async def test_connector_instance_crud_cursor_and_marker_paths(
     )
     await create_connector_instance(
         rls_session,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         org_id=test_org,
         name=f"batch2-dev-{uuid.uuid4().hex}",
         connector_type_id="filesystem",

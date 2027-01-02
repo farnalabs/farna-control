@@ -198,6 +198,11 @@ class TestRunsSpecialCase:
             # visibility pair; registered for team-scope parity with DB RLS.
             "parameter_schemas",
             "composite_templates",
+            # FAR-3808: agents, schemas and snippets carry the visibility pair;
+            # registered for team-scope parity with DB RLS.
+            "agents",
+            "schemas",
+            "snippets",
         }
 
     def test_run_model_has_no_visibility_column(self) -> None:

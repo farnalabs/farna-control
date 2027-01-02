@@ -22,6 +22,10 @@ vi.mock('../../lib/api/client', () => ({
   api: { GET: apiGetMock },
 }))
 
+vi.mock('../../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn().mockResolvedValue('ws-1'),
+}))
+
 vi.mock('vue-router', () => ({
   useRoute: vi.fn(() => ({
     path: '/environment-profiles/new',
@@ -202,6 +206,7 @@ describe('EnvironmentProfileForm — create mode', () => {
     expect(path).toBe('/api/v1/environment-profiles')
     expect(payload).toEqual({
       name: 'python-dev',
+      workspace_id: 'ws-1',
       description: 'dev sandbox',
       provider_type: 'local_docker',
       image_ref: 'python:3.12-slim',

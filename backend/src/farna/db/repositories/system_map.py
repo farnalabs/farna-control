@@ -142,6 +142,7 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
         session: AsyncSession,
         *,
         organisation_id: uuid.UUID,
+        workspace_id: uuid.UUID,
         name: str,
         description: str | None = None,
         owner_team_id: uuid.UUID | None = None,
@@ -164,6 +165,7 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
 
         map_obj = SystemMap(
             organisation_id=organisation_id,
+            workspace_id=workspace_id,
             name=name,
             description=description,
             owner_team_id=owner_team_id,
@@ -202,6 +204,7 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
         visibility: str | None = None,
         owner_team_id: uuid.UUID | None = None,
         name: str | None = None,
+        workspace_id: uuid.UUID | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Sequence[SystemMap]:
@@ -214,6 +217,8 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
             stmt = stmt.where(SystemMap.visibility == visibility)
         if owner_team_id:
             stmt = stmt.where(SystemMap.owner_team_id == owner_team_id)
+        if workspace_id is not None:
+            stmt = stmt.where(SystemMap.workspace_id == workspace_id)
         if name:
             stmt = stmt.where(SystemMap.name.ilike(f"%{name}%"))
         stmt = stmt.order_by(SystemMap.created_at.desc()).limit(limit).offset(offset)

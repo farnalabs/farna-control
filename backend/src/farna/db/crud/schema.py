@@ -44,6 +44,7 @@ async def create_schema(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     account_id: uuid.UUID,
     description: str | None = None,
@@ -51,6 +52,8 @@ async def create_schema(
 ) -> Schema:
     schema = Schema(
         organisation_id=org_id,
+        workspace_id=workspace_id,
+        visibility="org",
         name=name,
         account_id=account_id,
         description=description,
@@ -73,6 +76,7 @@ async def list_schemas(
     cursor: str | None = None,
     limit: int = 20,
     folder_id: uuid.UUID | None = None,
+    workspace_id: uuid.UUID | None = None,
 ) -> PageResult[Schema]:
     # FAR-2686: explicit organisation predicate, applied to both the COUNT and
     # the item query so ``total`` and the page agree. ``organisation_id`` is NOT
@@ -84,6 +88,9 @@ async def list_schemas(
     if folder_id is not None:
         q = q.where(Schema.folder_id == folder_id)
         count_q = count_q.where(Schema.folder_id == folder_id)
+    if workspace_id is not None:
+        q = q.where(Schema.workspace_id == workspace_id)
+        count_q = count_q.where(Schema.workspace_id == workspace_id)
 
     try:
         total = (await session.execute(count_q)).scalar_one()

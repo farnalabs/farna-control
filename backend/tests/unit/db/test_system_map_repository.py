@@ -45,6 +45,7 @@ from farna.db.models.system_map import (
 from farna.db.repositories.system_map import SystemMapRepository
 
 _ORG = uuid.UUID("11111111-1111-1111-1111-111111111111")
+_WS = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _MAP = uuid.UUID("22222222-2222-2222-2222-222222222222")
 _REV = uuid.UUID("33333333-3333-3333-3333-333333333333")
 _NODE = uuid.UUID("44444444-4444-4444-4444-444444444444")
@@ -174,11 +175,11 @@ class TestSystemMapCrud:
     async def test_create_map_rejects_second_default(self, repo: SystemMapRepository) -> None:
         db = _session(_result(one=_map()))
         with pytest.raises(ValueError, match="default map already exists"):
-            await repo.create_map(db, organisation_id=_ORG, name="m", default_map=True, account_id=_ACCOUNT)
+            await repo.create_map(db, organisation_id=_ORG, workspace_id=_WS, name="m", default_map=True, account_id=_ACCOUNT)
 
     async def test_create_map_default_when_none(self, repo: SystemMapRepository) -> None:
         db = _session(_result(one=None))
-        created = await repo.create_map(db, organisation_id=_ORG, name="m", default_map=True, account_id=_ACCOUNT)
+        created = await repo.create_map(db, organisation_id=_ORG, workspace_id=_WS, name="m", default_map=True, account_id=_ACCOUNT)
         assert isinstance(created, SystemMap)
         assert created.default_map is True
         db.add.assert_called_once_with(created)
@@ -186,7 +187,7 @@ class TestSystemMapCrud:
 
     async def test_create_map_plain(self, repo: SystemMapRepository) -> None:
         db = _session()
-        created = await repo.create_map(db, organisation_id=_ORG, name="m", account_id=_ACCOUNT)
+        created = await repo.create_map(db, organisation_id=_ORG, workspace_id=_WS, name="m", account_id=_ACCOUNT)
         assert created.default_map is False
         db.flush.assert_awaited_once()
 
@@ -206,6 +207,7 @@ class TestSystemMapCrud:
             visibility="org",
             owner_team_id=_TEAM,
             name="ma",
+            workspace_id=_WS,
             limit=10,
             offset=5,
         )

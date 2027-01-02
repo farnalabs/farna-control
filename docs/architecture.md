@@ -1114,9 +1114,9 @@ When a pipeline runs, the run executes with the **pipeline owner's authority**, 
 
 See ADR 038 (rbac-security-boundary) for the full decision.
 
-### Folder Security Model (ADR 038)
+### Folder Security Model (ADR 038, ADR 077 §5)
 
-`PipelineFolder` is **organization-scoped only**: it has no `owner_team_id`, no `visibility`, and no security cascade. Pipeline ownership is explicit on the pipeline itself (`Pipeline.owner_team_id`), not inherited from a folder. Folders are a UI organization concept, not a security boundary.
+`PipelineFolder`, `SchemaFolder` and `SnippetFolder` are **workspace-contained navigation**: each folder row carries `workspace_id` (NOT NULL, FK ON DELETE RESTRICT) to its workspace, but has no `owner_team_id`, no `visibility`, and no security cascade. The folder is intra-workspace navigation only. A folder's parent must live in the same workspace, an item's `folder_id` must point at a folder in the item's workspace, and live snippet-folder name uniqueness is scoped per workspace so two workspaces may each hold a same-named folder. Ownership is explicit on the pipeline/schema/snippet itself (`owner_team_id`, `workspace_id`), not inherited from a folder. Folders are a UI organization concept, not a security boundary.
 
 This is an explicit decision: any future proposal to add folder-level security (inherited ownership, visibility cascading, team-scoped folder access) must address ADR 038's rationale for rejecting folders-as-security. See ADR 038 for the full reasoning.
 

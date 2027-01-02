@@ -24,15 +24,17 @@ async def create_folder(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
     name: str,
     account_id: uuid.UUID,
     parent_id: uuid.UUID | None = None,
 ) -> PipelineFolder:
     if parent_id is not None:
-        await assert_parent_exists(session, PipelineFolder, parent_id)
+        await assert_parent_exists(session, PipelineFolder, parent_id, workspace_id=workspace_id)
         await check_parent_depth(session, PipelineFolder, parent_id)
     folder = PipelineFolder(
         organisation_id=org_id,
+        workspace_id=workspace_id,
         name=name,
         account_id=account_id,
         parent_id=parent_id,
@@ -42,10 +44,13 @@ async def create_folder(
     return folder
 
 
-async def list_folders(session: AsyncSession, *, org_id: uuid.UUID) -> list[PipelineFolder]:
+async def list_folders(session: AsyncSession, *, org_id: uuid.UUID, workspace_id: uuid.UUID | None = None) -> list[PipelineFolder]:
     # FAR-2686: explicit organisation predicate, never RLS alone. There are no
     # shared/sentinel-org folders; REQUIRED so a caller cannot fall back.
-    result = await session.execute(select(PipelineFolder).where(PipelineFolder.organisation_id == org_id).order_by(PipelineFolder.sort_order, PipelineFolder.name))
+    stmt = select(PipelineFolder).where(PipelineFolder.organisation_id == org_id)
+    if workspace_id is not None:
+        stmt = stmt.where(PipelineFolder.workspace_id == workspace_id)
+    result = await session.execute(stmt.order_by(PipelineFolder.sort_order, PipelineFolder.name))
     return list(result.scalars().all())
 
 
@@ -69,7 +74,7 @@ async def update_folder(
         new_parent_id = updates["parent_id"]
         if new_parent_id == folder_id:
             raise ValueError("A folder cannot be its own parent")
-        await assert_parent_exists(session, PipelineFolder, new_parent_id)
+        await assert_parent_exists(session, PipelineFolder, new_parent_id, workspace_id=folder.workspace_id)
         if await folder_is_ancestor(session, PipelineFolder, new_parent_id, folder_id):
             raise ValueError("A folder cannot be moved under one of its own descendants")
         await check_parent_depth(session, PipelineFolder, new_parent_id)
@@ -110,6 +115,8 @@ async def move_pipeline_to_folder(
         folder = await get_folder(session, folder_id)
         if folder is None:
             raise ValueError(f"Folder not found: {folder_id}")
+        if folder.workspace_id != pipeline.workspace_id:
+            raise ValueError(f"Folder belongs to a different workspace: {folder_id}")
     pipeline.folder_id = folder_id
     await session.flush()
     return pipeline

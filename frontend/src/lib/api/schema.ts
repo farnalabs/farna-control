@@ -13738,6 +13738,11 @@ export interface components {
         AgentCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this agent belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /**
@@ -14139,6 +14144,15 @@ export interface components {
             kind: string;
             /** Slug */
             slug?: string | null;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Current Version Id */
             current_version_id?: string | null;
             /** Current Version No */
@@ -16273,6 +16287,8 @@ export interface components {
              * @default org
              */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Organisation Id
              * Format: uuid
@@ -16411,6 +16427,8 @@ export interface components {
              * @default org
              */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Organisation Id
              * Format: uuid
@@ -17372,6 +17390,11 @@ export interface components {
             owner_team_id?: string | null;
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this connector belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Connector Type Id */
             connector_type_id: string;
             /** Credentials */
@@ -17450,6 +17473,8 @@ export interface components {
             visibility: string;
             /** Owner Team Id */
             owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Tier */
             tier: string;
             /**
@@ -17813,6 +17838,8 @@ export interface components {
         CreateCheckDatasetRequest: {
             /** Name */
             name: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Owner Team Id */
             owner_team_id?: string | null;
             /**
@@ -17864,6 +17891,8 @@ export interface components {
         CreateCheckSuiteRequest: {
             /** Name */
             name: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Owner Team Id */
@@ -19382,6 +19411,11 @@ export interface components {
             name: string;
             /** Parent Id */
             parent_id?: string | null;
+            /**
+             * Workspace Id
+             * @description Workspace this folder belongs to (required).
+             */
+            workspace_id?: string | null;
         };
         /** FolderMove */
         FolderMove: {
@@ -19411,6 +19445,8 @@ export interface components {
              * Format: uuid
              */
             account_id: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -20768,6 +20804,11 @@ export interface components {
             owner_team_id?: string | null;
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this lifecycle map belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /**
@@ -20802,6 +20843,8 @@ export interface components {
             owner_team_id: string | null;
             /** Visibility */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Version */
             version: number;
             /** Current Version */
@@ -20851,6 +20894,37 @@ export interface components {
             /** Trigger Link */
             trigger_link?: string | null;
         };
+        /** LifecycleMapImportRequest */
+        LifecycleMapImportRequest: {
+            /**
+             * Primitive Type
+             * @default lifecycle_map
+             * @constant
+             */
+            primitive_type: "lifecycle_map";
+            /**
+             * Format Version
+             * @default 2
+             */
+            format_version: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
+            /** Content Json */
+            content_json?: {
+                [key: string]: unknown;
+            };
+            /** Versions */
+            versions?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Workspace Id
+             * @description Workspace the imported lifecycle map belongs to (required).
+             */
+            workspace_id?: string | null;
+        };
         /** LifecycleMapListResponse */
         LifecycleMapListResponse: {
             /** Items */
@@ -20882,6 +20956,8 @@ export interface components {
             owner_team_id: string | null;
             /** Visibility */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Version */
             version: number;
             /** Content Json */
@@ -21395,6 +21471,11 @@ export interface components {
             owner_team_id?: string | null;
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this model backend belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Display Name */
             display_name: string;
             /** Provider */
@@ -21503,6 +21584,8 @@ export interface components {
             visibility: string;
             /** Owner Team Id */
             owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Tier */
             tier: string;
             /**
@@ -23865,6 +23948,11 @@ export interface components {
         ProfileCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this environment profile belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /**
@@ -24020,6 +24108,8 @@ export interface components {
             owner_team_id?: string | null;
             /** Visibility */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -27338,6 +27428,8 @@ export interface components {
             name: string;
             /** Slug */
             slug: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Kind
              * @enum {string}
@@ -27360,6 +27452,8 @@ export interface components {
             name: string;
             /** Parent Id */
             parent_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
         };
         /** SnippetFolderResponse */
         SnippetFolderResponse: {
@@ -27377,6 +27471,8 @@ export interface components {
             name: string;
             /** Parent Id */
             parent_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -27429,6 +27525,15 @@ export interface components {
             slug: string;
             /** Kind */
             kind: string;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Tags */
             tags?: string[];
             latest_version?: components["schemas"]["SnippetVersionResponse"] | null;
@@ -27879,6 +27984,11 @@ export interface components {
         SystemMapCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this system map belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Owner Team Id */
@@ -27984,6 +28094,11 @@ export interface components {
              * @default Discovered System Map
              */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace the discovery draft belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Model Backend Id */
@@ -28386,6 +28501,8 @@ export interface components {
             owner_team_id: string | null;
             /** Visibility */
             visibility: string;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Default Map */
             default_map: boolean;
             /** Published Revision Id */
@@ -30426,6 +30543,11 @@ export interface components {
         farna__api__routes__schemas__SchemaCreate: {
             /** Name */
             name: string;
+            /**
+             * Workspace Id
+             * @description Workspace this schema belongs to (required).
+             */
+            workspace_id?: string | null;
             /** Description */
             description?: string | null;
             /** Abstract Name */
@@ -30488,6 +30610,15 @@ export interface components {
             deprecated: boolean;
             /** Deprecated At */
             deprecated_at?: string | null;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
         };
         /** SchemaUpdate */
         farna__api__routes__schemas__SchemaUpdate: {
@@ -38218,6 +38349,7 @@ export interface operations {
     list_folders_endpoint_api_v1_pipeline_folders_get: {
         parameters: {
             query?: {
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -38495,6 +38627,7 @@ export interface operations {
                 page_size?: number;
                 catalogue_only?: boolean;
                 kind?: string | null;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -39260,6 +39393,7 @@ export interface operations {
     list_snippet_folders_endpoint_api_v1_snippet_folders_get: {
         parameters: {
             query?: {
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -39432,6 +39566,7 @@ export interface operations {
                 search?: string | null;
                 cursor?: string | null;
                 limit?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -40770,6 +40905,7 @@ export interface operations {
                 page?: number;
                 page_size?: number;
                 folder_id?: string | null;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -41434,6 +41570,7 @@ export interface operations {
     list_folders_endpoint_api_v1_schema_folders_get: {
         parameters: {
             query?: {
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -41609,6 +41746,7 @@ export interface operations {
                 page_size?: number;
                 /** @description Include in_dev tier items (default excludes them) */
                 include_in_dev?: boolean;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -42743,6 +42881,7 @@ export interface operations {
                 cursor?: string | null;
                 /** @description Include in_dev tier items (default excludes them) */
                 include_in_dev?: boolean;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -47619,6 +47758,7 @@ export interface operations {
                 page_size?: number;
                 owner_team_id?: string | null;
                 include_archived?: boolean;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -47693,7 +47833,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LifecycleMapTransfer"];
+                "application/json": components["schemas"]["LifecycleMapImportRequest"];
             };
         };
         responses: {
@@ -48186,6 +48326,7 @@ export interface operations {
                 name?: string | null;
                 owner_team_id?: string | null;
                 visibility?: string | null;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -51185,6 +51326,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -51354,6 +51496,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -56788,6 +56931,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;

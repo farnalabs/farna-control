@@ -66,6 +66,7 @@ class CheckDataset(SoftDeleteMixin, OrgScoped):
     # purge step (see ``purge_soft_deleted_check_cases``) actually removes
     # soft-deleted rows.
     deleted_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     __table_args__ = (
         CheckConstraint("visibility IN ('org', 'team')", name="ck_check_datasets_visibility"),

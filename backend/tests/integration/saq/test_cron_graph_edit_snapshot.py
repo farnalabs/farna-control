@@ -55,6 +55,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
+from tests.integration._workspace import ensure_workspace_id
 
 from farna.auth.jwt import create_access_token
 from farna.core import cron_helpers as ch
@@ -116,6 +117,7 @@ async def _seed_schema(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uuid.
         )
         schema = await create_schema(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"CronSnapshotSchema-{uuid.uuid4().hex[:6]}",
             account_id=user_id,

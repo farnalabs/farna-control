@@ -37,6 +37,9 @@ def _make_mock_schema(name: str = "test-schema", **kwargs) -> MagicMock:
     s.updated_at = _NOW
     s.deprecated = False
     s.deprecated_at = None
+    s.visibility = "org"
+    s.owner_team_id = None
+    s.workspace_id = kwargs.get("workspace_id", uuid.UUID("00000000-0000-0000-0000-0000000000c1"))
     return s
 
 
@@ -77,7 +80,7 @@ def create_schema(name: str, client, request):
     ):
         resp = client.post(
             "/api/v1/schemas",
-            json={"name": name, "description": "Schema created via BDD"},
+            json={"name": name, "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "description": "Schema created via BDD"},
         )
     request.node._resp = resp
 
@@ -127,7 +130,7 @@ def create_schema_simple(name: str, client, request):
         ),
         patch("farna.api.routes.schemas.set_rls_org"),
     ):
-        resp = client.post("/api/v1/schemas", json={"name": name})
+        resp = client.post("/api/v1/schemas", json={"name": name, "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"})
     request.node._resp = resp
 
 
@@ -146,7 +149,7 @@ def create_invalid_schema(name: str, client, request):
     ):
         resp = client.post(
             "/api/v1/schemas",
-            json={"name": name, "definition_json": invalid_definition},
+            json={"name": name, "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "definition_json": invalid_definition},
         )
     request.node._resp = resp
 

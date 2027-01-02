@@ -18,6 +18,7 @@ from farna.db.models.agent_version import AgentVersion
 from farna.db.models.base import Base
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
 _TABLES = [Agent.__table__, AgentVersion.__table__]
 
@@ -64,6 +65,7 @@ async def test_create_agent_retries_slug_collision_and_appends_next_suffix(sessi
         agent = await create_agent(
             session,
             org_id=_ORG_ID,
+            workspace_id=_WORKSPACE_ID,
             name="Race",
             account_id=_ACCOUNT_ID,
             prompt_template="prompt",
@@ -84,6 +86,7 @@ async def test_create_agent_exhausts_slug_retries_and_reraises(session: AsyncSes
         await create_agent(
             session,
             org_id=_ORG_ID,
+            workspace_id=_WORKSPACE_ID,
             name="Dup",
             account_id=_ACCOUNT_ID,
             prompt_template="prompt",
@@ -103,6 +106,7 @@ async def test_create_agent_does_not_retry_non_slug_integrity_error(session: Asy
         await create_agent(
             session,
             org_id=_ORG_ID,
+            workspace_id=_WORKSPACE_ID,
             name="Blocked",
             account_id=_ACCOUNT_ID,
             prompt_template="prompt",

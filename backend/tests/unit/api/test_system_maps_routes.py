@@ -8,7 +8,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Self
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import Depends, HTTPException
@@ -28,6 +28,7 @@ _MAP_ID = uuid.UUID("33333333-3333-3333-3333-333333333333")
 _REV_ID = uuid.UUID("44444444-4444-4444-4444-444444444444")
 _TEAM_ID = uuid.UUID("55555555-5555-5555-5555-555555555555")
 _OTHER_TEAM_ID = uuid.UUID("66666666-6666-6666-6666-666666666666")
+_WS = uuid.UUID("77777777-7777-7777-7777-777777777777")
 
 _BASE = "/api/v1/system-maps"
 
@@ -72,6 +73,7 @@ def _map_row(
     row.description = description
     row.owner_team_id = owner_team_id
     row.visibility = visibility
+    row.workspace_id = _WS
     row.default_map = default_map
     row.published_revision_id = published_revision_id
     row.account_id = _USER_ID
@@ -672,7 +674,7 @@ def test_create_system_map_returns_201(client: tuple[TestClient, _Harness]) -> N
     http, harness = client
     harness.stub("create_map", AsyncMock(return_value=_map_row()))
 
-    resp = http.post(_BASE, json={"name": "New Map", "visibility": "org"})
+    resp = http.post(_BASE, json={"name": "New Map", "workspace_id": str(_WS), "visibility": "org"})
 
     assert resp.status_code == 201, resp.text
     body = resp.json()
@@ -686,7 +688,7 @@ def test_create_system_map_runs_owner_team_validation(client: tuple[TestClient, 
     monkeypatch.setattr("farna.api.routes.system_maps.validate_owner_team_for_create", validate_owner_team)
     harness.stub("create_map", AsyncMock(return_value=_map_row()))
 
-    response = http.post(_BASE, json={"name": "Map", "owner_team_id": str(_TEAM_ID)})
+    response = http.post(_BASE, json={"name": "Map", "workspace_id": str(_WS), "owner_team_id": str(_TEAM_ID)})
 
     assert response.status_code == 404
     validate_owner_team.assert_awaited_once()
@@ -713,7 +715,7 @@ def test_create_system_map_value_error_maps_to_409(client: tuple[TestClient, _Ha
     http, harness = client
     harness.stub("create_map", AsyncMock(side_effect=ValueError("default map exists")))
 
-    resp = http.post(_BASE, json={"name": "Map", "default_map": True})
+    resp = http.post(_BASE, json={"name": "Map", "workspace_id": str(_WS), "default_map": True})
 
     assert resp.status_code == 409
 
@@ -722,7 +724,7 @@ def test_create_system_map_integrity_error_maps_to_409(client: tuple[TestClient,
     http, harness = client
     harness.stub("create_map", AsyncMock(side_effect=IntegrityError("s", {}, Exception())))
 
-    resp = http.post(_BASE, json={"name": "Map"})
+    resp = http.post(_BASE, json={"name": "Map", "workspace_id": str(_WS)})
 
     assert resp.status_code == 409
 
@@ -731,7 +733,7 @@ def test_create_system_map_unexpected_error_maps_to_500(client: tuple[TestClient
     http, harness = client
     harness.stub("create_map", AsyncMock(side_effect=RuntimeError("kaboom")))
 
-    resp = http.post(_BASE, json={"name": "Map"})
+    resp = http.post(_BASE, json={"name": "Map", "workspace_id": str(_WS)})
 
     assert resp.status_code == 500
 
@@ -1856,7 +1858,7 @@ _INTEGRITY = IntegrityError("s", {}, Exception())
 
 _ENDPOINT_PAYLOADS = {
     "list": ("GET", _BASE, None, "list_maps_by_org"),
-    "create": ("POST", _BASE, {"name": "Map", "visibility": "org"}, "create_map"),
+    "create": ("POST", _BASE, {"name": "Map", "workspace_id": str(_WS), "visibility": "org"}, "create_map"),
     "get": ("GET", f"{_BASE}/{_MAP_ID}", None, "get_map_by_id"),
     "update": ("PUT", f"{_BASE}/{_MAP_ID}", {"name": "Map"}, "get_map_by_id"),
     "delete": ("DELETE", f"{_BASE}/{_MAP_ID}", None, "soft_delete_map"),
@@ -3339,7 +3341,7 @@ def test_viewer_cannot_create_a_map(viewer_client: tuple[TestClient, _Harness]) 
     """The authoring surface remains closed to a viewer."""
     http, _harness = viewer_client
 
-    resp = http.post(_BASE, json={"name": "Viewer map", "visibility": "org", "default_map": False})
+    resp = http.post(_BASE, json={"name": "Viewer map", "workspace_id": str(_WS), "visibility": "org", "default_map": False})
 
     assert resp.status_code == 403
 
@@ -3348,7 +3350,7 @@ def test_viewer_cannot_run_discovery(viewer_client: tuple[TestClient, _Harness])
     """Discovery writes a draft, so it stays on the internal operator gate."""
     http, _harness = viewer_client
 
-    resp = http.post(f"{_BASE}/discover", json={"name": "Viewer discovery"})
+    resp = http.post(f"{_BASE}/discover", json={"name": "Viewer discovery", "workspace_id": str(_WS)})
 
     assert resp.status_code == 403
 
@@ -3379,7 +3381,7 @@ def test_operator_with_internal_access_still_authors() -> None:
     _install_overrides(harness, org_role="operator", dev_mode=True)
     with harness:
         harness.stub("create_map", AsyncMock(return_value=_map_row(name="Authored map")))
-        resp = TestClient(app).post(_BASE, json={"name": "Authored map", "visibility": "org", "default_map": False})
+        resp = TestClient(app).post(_BASE, json={"name": "Authored map", "workspace_id": str(_WS), "visibility": "org", "default_map": False})
 
     assert resp.status_code == 201, resp.text
     assert resp.json()["name"] == "Authored map"
@@ -3421,7 +3423,7 @@ def test_demo_viewer_still_cannot_mutate() -> None:
     _install_viewer_overrides(harness, org_role=DEMO_ORG_ROLE)
     try:
         with harness:
-            resp = TestClient(app).post(_BASE, json={"name": "Demo mutation", "visibility": "org", "default_map": False})
+            resp = TestClient(app).post(_BASE, json={"name": "Demo mutation", "workspace_id": str(_WS), "visibility": "org", "default_map": False})
     finally:
         app.dependency_overrides.clear()
 
@@ -3648,3 +3650,52 @@ def test_viewer_rejects_a_malformed_revision_id(viewer_client: tuple[TestClient,
 
     assert resp.status_code == 422
     assert not harness.repository.get_revision_by_id.called
+
+
+# ---------------------------------------------------------------------------
+# FAR-3808: workspace containment on system maps
+# ---------------------------------------------------------------------------
+
+
+def test_create_system_map_requires_workspace_id(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    create_mock = AsyncMock(return_value=_map_row())
+    harness.stub("create_map", create_mock)
+
+    resp = http.post(_BASE, json={"name": "No Workspace", "visibility": "org"})
+
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create_mock.assert_not_awaited()
+
+
+def test_create_system_map_forwards_workspace_and_validates_open(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    create_mock = AsyncMock(return_value=_map_row())
+    harness.stub("create_map", create_mock)
+    open_mock = AsyncMock()
+
+    with patch("farna.api.routes.system_maps.require_workspace_open", new=open_mock):
+        resp = http.post(_BASE, json={"name": "New Map", "workspace_id": str(_WS), "visibility": "org"})
+
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WS)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+    assert create_mock.await_args.kwargs["workspace_id"] == _WS
+
+
+def test_list_system_maps_workspace_filter_validates_open_and_forwards(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    list_mock = AsyncMock(return_value=[_map_row()])
+    harness.stub("list_maps_by_org", list_mock)
+    open_mock = AsyncMock()
+
+    with patch("farna.api.routes.system_maps.require_workspace_open", new=open_mock):
+        resp = http.get(_BASE, params={"workspace_id": str(_WS)})
+
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WS
+    assert list_mock.await_args.kwargs["workspace_id"] == _WS
+    assert resp.json()["items"][0]["workspace_id"] == str(_WS)

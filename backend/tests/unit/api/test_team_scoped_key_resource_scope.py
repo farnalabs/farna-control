@@ -350,6 +350,7 @@ async def test_model_backend_list_hides_another_teams_private_backend(
             page=1,
             page_size=20,
             include_in_dev=False,
+            workspace_id=None,
             session=model_backend_session,
             principal=_team_a_key(),
         )

@@ -36,19 +36,13 @@ _INSERT_ACCOUNT_SQL = text("INSERT INTO accounts (id, email, display_name, passw
 _INSERT_MEMBERSHIP_SQL = text("INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'admin')")
 
 _INSERT_AGENT_SQL = text(
-    "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, "
-    "is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, "
-    "required_environment_capabilities, retry_policy) "
-    "VALUES (:id, :oid, :n, 't', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json)"
+    "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, workspace_id) VALUES (:id, :oid, :n, 't', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, test_default_workspace(:oid))"  # noqa: E501
 )
 
 # Plain INSERT (ciphertext placeholder): the PUT path validates the var shape
 # BEFORE any hub/secret involvement — the 422 must fire with no decryption.
 _INSERT_MODEL_BACKEND_SQL = text(
-    "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
-    "credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier) "
-    "VALUES (:id, :oid, :n, 'd', 'anthropic', 'm', decode('636970686572','hex'), :uid, "
-    "'{}'::json, 'enabled', 'org', 'native')"
+    "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier, workspace_id) VALUES (:id, :oid, :n, 'd', 'anthropic', 'm', decode('636970686572','hex'), :uid, '{}'::json, 'enabled', 'org', 'native', test_default_workspace(:oid))"  # noqa: E501
 )
 
 _INSERT_BINDING_SQL = text("INSERT INTO agent_runner_bindings (id, organisation_id, agent_id, model_backend_id, target_env_var, source_field, account_id) VALUES (:id, :oid, :aid, :bid, :target, :source, :uid)")

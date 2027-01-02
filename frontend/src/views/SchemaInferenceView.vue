@@ -189,6 +189,7 @@ import { ChevronRight } from '@lucide/vue'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import JsonViewer from '../components/shared/JsonViewer.vue'
@@ -307,6 +308,7 @@ async function publishSchema() {
       body: {
         name: draftSchema.value.name,
         description: draftSchema.value.description,
+        workspace_id: await resolveDefaultWorkspaceId(),
       },
     })
     if (schemaErr) {

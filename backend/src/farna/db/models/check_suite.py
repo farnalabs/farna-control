@@ -71,6 +71,7 @@ class CheckSuite(OrgScoped):
     # for suites that have never been edited since versioning).
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
     pre_version_raw: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     # ------------------------------------------------------------------ #
     # Regression alerting config (FAR-379) — org-scoped via OrgScoped.   #

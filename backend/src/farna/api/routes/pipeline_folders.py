@@ -4,7 +4,7 @@ import logging
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,7 @@ from farna.db.crud.pipeline_folder import (
     list_folders,
     update_folder,
 )
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.rls import set_rls_org, set_rls_user_context
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ router = APIRouter(prefix="/api/v1/pipeline-folders", tags=["pipeline-folders"])
 class FolderCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     parent_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this folder belongs to (required).")
 
 
 class FolderUpdate(BaseModel):
@@ -49,6 +51,7 @@ class FolderResponse(BaseModel):
     parent_id: uuid.UUID | None
     sort_order: int
     account_id: uuid.UUID
+    workspace_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -58,6 +61,7 @@ class FolderResponse(BaseModel):
 @router.get("")
 @handle_db_errors("pipeline_folders.list")
 async def list_folders_endpoint(
+    workspace_id: uuid.UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("pipeline_folder.list"),
 ) -> list[FolderResponse]:
@@ -65,7 +69,15 @@ async def list_folders_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            folders = await list_folders(session, org_id=principal.organisation_id)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
+            folders = await list_folders(session, org_id=principal.organisation_id, workspace_id=workspace_id)
     except ProgrammingError:
         logger.exception("pipeline_folders.list")
         raise HTTPException(
@@ -86,13 +98,22 @@ async def create_folder_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("pipeline_folder.create"),
 ) -> FolderResponse:
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             folder = await create_folder(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 account_id=principal.account_id,
                 parent_id=req.parent_id,

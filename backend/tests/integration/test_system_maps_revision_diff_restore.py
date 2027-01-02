@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.pipeline import Pipeline
@@ -33,6 +34,7 @@ from farna.db.models.team import Team
 from farna.db.models.workspace import Workspace
 from farna.db.repositories.system_map import SystemMapRepository
 from farna.db.rls import set_rls_user_context
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -107,9 +109,11 @@ async def _create_pipeline(session: AsyncSession, org_id: uuid.UUID, account_id:
 
 
 async def _create_connector_instance(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    workspace = await ensure_default_workspace(session, org_id=org_id, created_by=account_id)
     instance = ConnectorInstance(
         id=uuid.uuid4(),
         organisation_id=org_id,
+        workspace_id=workspace.id,
         name=f"Connector {uuid.uuid4().hex[:8]}",
         connector_type_id="github",
         account_id=account_id,
@@ -286,6 +290,7 @@ async def _seed_graph(repo: SystemMapRepository, session: AsyncSession, org_id: 
     map_obj = await repo.create_map(
         session,
         organisation_id=org_id,
+        workspace_id=await ensure_workspace_id(session, org_id),
         name=f"Diff {uuid.uuid4().hex[:8]}",
         account_id=account_id,
     )
@@ -568,6 +573,7 @@ async def test_restore_rejects_a_source_from_another_map(
     other_map = await repo.create_map(
         rls_session,
         organisation_id=test_org,
+        workspace_id=await ensure_workspace_id(rls_session, test_org),
         name=f"Other {uuid.uuid4().hex[:8]}",
         account_id=test_user,
     )

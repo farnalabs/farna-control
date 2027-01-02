@@ -14,10 +14,12 @@ from farna.db.models.agent import Agent
 from farna.db.models.audit_event import AuditEvent
 from farna.db.models.mcp_server import McpServer
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.workspace import Workspace
 
 _TABLES: tuple[str, ...] = (
     "organisations",
     "accounts",
+    "workspaces",
     "agents",
     "agent_versions",
     "agent_version_snippets",
@@ -44,6 +46,7 @@ _TABLES: tuple[str, ...] = (
 
 ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 
 
 async def create_test_engine() -> AsyncEngine:
@@ -54,6 +57,7 @@ async def create_test_engine() -> AsyncEngine:
         await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
     org = Base.metadata.tables["organisations"]
     account = Base.metadata.tables["accounts"]
+    workspace = Base.metadata.tables["workspaces"]
     async with engine.begin() as conn:
         await conn.execute(
             org.insert().values(
@@ -76,12 +80,36 @@ async def create_test_engine() -> AsyncEngine:
                 updated_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
         )
+        await conn.execute(
+            workspace.insert().values(
+                id=WORKSPACE_ID,
+                organisation_id=ORG_ID,
+                name="Default",
+                visibility="org",
+                created_by=ACCOUNT_ID,
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                updated_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
     return engine
 
 
 def session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     """Return an async session factory bound to the test engine."""
     return async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def seed_workspace(session: AsyncSession, *, name: str = "Second", org_id: uuid.UUID = ORG_ID) -> Workspace:
+    workspace = Workspace(
+        id=uuid.uuid4(),
+        organisation_id=org_id,
+        name=name,
+        visibility="org",
+        created_by=ACCOUNT_ID,
+    )
+    session.add(workspace)
+    await session.flush()
+    return workspace
 
 
 async def seed_agent(
@@ -96,6 +124,8 @@ async def seed_agent(
     """Insert one agent identity row."""
     agent = Agent(
         organisation_id=org_id,
+        workspace_id=WORKSPACE_ID,
+        visibility="org",
         account_id=ACCOUNT_ID,
         name=name,
         description=description,
@@ -116,6 +146,7 @@ async def seed_model_backend(session: AsyncSession, *, org_id: uuid.UUID = ORG_I
     """Insert a model backend row for agent create/update tests."""
     backend = ModelBackend(
         organisation_id=org_id,
+        workspace_id=WORKSPACE_ID,
         name="stub-backend",
         display_name="Stub Backend",
         provider="openai",
@@ -136,6 +167,8 @@ async def seed_schema(session: AsyncSession, *, org_id: uuid.UUID = ORG_ID, name
 
     schema = Schema(
         organisation_id=org_id,
+        workspace_id=WORKSPACE_ID,
+        visibility="org",
         name=name,
         description="test schema",
         account_id=ACCOUNT_ID,

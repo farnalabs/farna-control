@@ -86,11 +86,7 @@ async def seeded_env(
         )
         await conn.execute(
             text(
-                "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, "
-                "is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, "
-                "required_environment_capabilities, retry_policy) "
-                "VALUES (:id, :oid, :uid, :name, :prompt, true, false, '[]'::json, '[]'::json, "
-                "'[]'::json, '{}'::json) ON CONFLICT DO NOTHING"
+                "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, workspace_id) VALUES (:id, :oid, :uid, :name, :prompt, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, test_default_workspace(:oid)) ON CONFLICT DO NOTHING"  # noqa: E501
             ),
             {
                 "id": str(_AGENT_ROW_ID),
@@ -102,7 +98,7 @@ async def seeded_env(
         )
         await conn.execute(
             text(
-                "INSERT INTO connector_instances (id, organisation_id, account_id, name, connector_type_id, credentials_ciphertext, config_json, allowed_operations, status, visibility) VALUES (:id, :oid, :uid, :name, 'github', :cred, '{}'::json, '[]'::json, 'active', 'org') ON CONFLICT DO NOTHING"
+                "INSERT INTO connector_instances (id, organisation_id, account_id, name, connector_type_id, credentials_ciphertext, config_json, allowed_operations, status, visibility, workspace_id) VALUES (:id, :oid, :uid, :name, 'github', :cred, '{}'::json, '[]'::json, 'active', 'org', test_default_workspace(:oid)) ON CONFLICT DO NOTHING"  # noqa: E501
             ),
             {
                 "id": str(_CONNECTOR_INSTANCE_ID),

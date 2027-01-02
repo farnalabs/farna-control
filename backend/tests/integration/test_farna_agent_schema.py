@@ -56,9 +56,7 @@ async def _agent(conn: AsyncConnection, org_id: uuid.UUID, account_id: uuid.UUID
     agent_id = uuid.uuid4()
     await conn.execute(
         text(
-            "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, "
-            "prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, slug) "
-            "VALUES (:id, :oid, :aid, :name, 'prompt', true, false, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, :slug)"
+            "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, slug, workspace_id) VALUES (:id, :oid, :aid, :name, 'prompt', true, false, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, :slug, test_default_workspace(:oid))"  # noqa: E501
         ),
         {"id": str(agent_id), "oid": str(org_id), "aid": str(account_id), "name": f"Agent {agent_id.hex[:6]}", "slug": slug},
     )
@@ -68,7 +66,7 @@ async def _agent(conn: AsyncConnection, org_id: uuid.UUID, account_id: uuid.UUID
 async def _snippet(conn: AsyncConnection, org_id: uuid.UUID, slug: str, *, deleted: bool = False) -> uuid.UUID:
     snippet_id = uuid.uuid4()
     await conn.execute(
-        text("INSERT INTO snippets (id, organisation_id, name, slug, kind, deleted_at) VALUES (:id, :oid, :name, :slug, 'guidance', CASE WHEN :deleted THEN CURRENT_TIMESTAMP ELSE NULL END)"),
+        text("INSERT INTO snippets (id, organisation_id, name, slug, kind, deleted_at, workspace_id) VALUES (:id, :oid, :name, :slug, 'guidance', CASE WHEN :deleted THEN CURRENT_TIMESTAMP ELSE NULL END, test_default_workspace(:oid))"),
         {"id": str(snippet_id), "oid": str(org_id), "name": f"Snippet {snippet_id.hex[:6]}", "slug": slug, "deleted": deleted},
     )
     return snippet_id
@@ -99,7 +97,7 @@ async def _snippet_version(
 async def _model_backend(conn: AsyncConnection, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
     backend_id = uuid.uuid4()
     await conn.execute(
-        text("INSERT INTO model_backends (id, organisation_id, account_id, name, display_name, provider, model_id, credentials_ciphertext, default_params) VALUES (:id, :oid, :aid, :name, 'Display', 'openai', 'gpt', :cipher, '{}'::jsonb)"),
+        text("INSERT INTO model_backends (id, organisation_id, account_id, name, display_name, provider, model_id, credentials_ciphertext, default_params, workspace_id) VALUES (:id, :oid, :aid, :name, 'Display', 'openai', 'gpt', :cipher, '{}'::jsonb, test_default_workspace(:oid))"),
         {
             "id": str(backend_id),
             "oid": str(org_id),
@@ -133,7 +131,7 @@ async def _schema_version(conn: AsyncConnection, org_id: uuid.UUID, account_id: 
     schema_id = uuid.uuid4()
     version = "1"
     await conn.execute(
-        text("INSERT INTO schemas (id, organisation_id, account_id, name) VALUES (:id, :oid, :aid, :name)"),
+        text("INSERT INTO schemas (id, organisation_id, account_id, name, workspace_id) VALUES (:id, :oid, :aid, :name, test_default_workspace(:oid))"),
         {"id": str(schema_id), "oid": str(org_id), "aid": str(account_id), "name": f"jsonschema-{schema_id.hex[:6]}"},
     )
     await conn.execute(
@@ -438,15 +436,15 @@ async def test_snippet_folder_cycle_and_self_parent_are_rejected(db_engine: Asyn
         grandchild_id = uuid.uuid4()
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Root', NULL)"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Root', NULL)"),
                 {"id": str(root_id), "oid": str(org_a)},
             )
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Child', :pid)"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Child', :pid)"),
                 {"id": str(child_id), "oid": str(org_a), "pid": str(root_id)},
             )
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Grandchild', :pid)"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, parent_id) VALUES (:id, :oid, test_default_workspace(:oid), 'Grandchild', :pid)"),
                 {"id": str(grandchild_id), "oid": str(org_a), "pid": str(child_id)},
             )
         with pytest.raises(DBAPIError):
@@ -467,11 +465,11 @@ async def test_live_folder_name_and_case_insensitive_file_path_are_unique(db_eng
     async with _two_orgs(db_engine) as (org_a, _org_b, account_id):
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name, deleted_at) VALUES (:id, :oid, 'Docs', CURRENT_TIMESTAMP)"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name, deleted_at) VALUES (:id, :oid, test_default_workspace(:oid), 'Docs', CURRENT_TIMESTAMP)"),
                 {"id": str(uuid.uuid4()), "oid": str(org_a)},
             )
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Docs')"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Docs')"),
                 {"id": str(uuid.uuid4()), "oid": str(org_a)},
             )
             agent_id = await _agent(conn, org_a, account_id, "agent-a")
@@ -483,7 +481,7 @@ async def test_live_folder_name_and_case_insensitive_file_path_are_unique(db_eng
         with pytest.raises(IntegrityError):
             async with db_engine.begin() as conn:
                 await conn.execute(
-                    text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'docs')"),
+                    text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'docs')"),
                     {"id": str(uuid.uuid4()), "oid": str(org_a)},
                 )
         with pytest.raises(IntegrityError):
@@ -559,7 +557,7 @@ async def test_rls_isolates_new_tables_across_organisations(
             await conn.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_a)})
             with pytest.raises(DBAPIError):
                 await conn.execute(
-                    text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Cross')"),
+                    text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Cross')"),
                     {"id": str(uuid.uuid4()), "oid": str(org_b)},
                 )
             await transaction.rollback()
@@ -580,12 +578,12 @@ async def test_cross_org_tenant_guards_reject_foreign_folder_backend_and_schema(
         async with db_engine.begin() as conn:
             folder_b = uuid.uuid4()
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Foreign')"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Foreign')"),
                 {"id": str(folder_b), "oid": str(org_b)},
             )
             folder_a = uuid.uuid4()
             await conn.execute(
-                text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Local')"),
+                text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Local')"),
                 {"id": str(folder_a), "oid": str(org_a)},
             )
             backend_b = await _model_backend(conn, org_b, account_id)
@@ -596,7 +594,7 @@ async def test_cross_org_tenant_guards_reject_foreign_folder_backend_and_schema(
         with pytest.raises(DBAPIError):
             async with db_engine.begin() as conn:
                 await conn.execute(
-                    text("INSERT INTO snippets (id, organisation_id, folder_id, name, slug, kind) VALUES (:id, :oid, :fid, 'Cross', 'cross', 'guidance')"),
+                    text("INSERT INTO snippets (id, organisation_id, folder_id, name, slug, kind, workspace_id) VALUES (:id, :oid, :fid, 'Cross', 'cross', 'guidance', test_default_workspace(:oid))"),
                     {"id": str(uuid.uuid4()), "oid": str(org_a), "fid": str(folder_b)},
                 )
         with pytest.raises(DBAPIError):
@@ -613,7 +611,7 @@ async def test_cross_org_tenant_guards_reject_foreign_folder_backend_and_schema(
                 )
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("INSERT INTO snippets (id, organisation_id, folder_id, name, slug, kind) VALUES (:id, :oid, :fid, 'Local', 'local', 'guidance')"),
+                text("INSERT INTO snippets (id, organisation_id, folder_id, name, slug, kind, workspace_id) VALUES (:id, :oid, :fid, 'Local', 'local', 'guidance', test_default_workspace(:oid))"),
                 {"id": str(uuid.uuid4()), "oid": str(org_a), "fid": str(folder_a)},
             )
             await conn.execute(
@@ -738,7 +736,7 @@ async def test_rls_isolates_all_new_tables_across_organisations(db_engine: Async
             for org_id in (org_a, org_b):
                 folder_id = uuid.uuid4()
                 await conn.execute(
-                    text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Folder')"),
+                    text("INSERT INTO snippet_folders (id, organisation_id, workspace_id, name) VALUES (:id, :oid, test_default_workspace(:oid), 'Folder')"),
                     {"id": str(folder_id), "oid": str(org_id)},
                 )
                 snippet_id = await _snippet(conn, org_id, f"snippet-{org_id.hex[:8]}")
@@ -842,11 +840,7 @@ async def test_agents_current_version_composite_fk_rejects_foreign_and_missing(d
 
 async def test_agent_kind_checks_on_postgres(db_engine: AsyncEngine) -> None:
     async with _two_orgs(db_engine) as (org_a, _org_b, account_id):
-        statement = (
-            "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, "
-            "prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, kind) "
-            "VALUES (:id, :oid, :aid, 'Bad kind', 'prompt', true, false, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, :kind)"
-        )
+        statement = "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, kind, workspace_id) VALUES (:id, :oid, :aid, 'Bad kind', 'prompt', true, false, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, :kind, test_default_workspace(:oid))"  # noqa: E501
         for kind in (None, "other"):
             with pytest.raises(IntegrityError):
                 async with db_engine.begin() as conn:

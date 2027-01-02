@@ -201,11 +201,7 @@ async def _seed_environment_profile(
     async with engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO environment_profiles (id, organisation_id, account_id, name, "
-                "provider_type, capabilities_json, config_json, network_policy, "
-                "initialisation_strategy, secret_refs_json, persistence_policy, status) "
-                "VALUES (:id, :oid, :uid, :name, 'e2b', CAST(:caps AS json), '{}'::json, "
-                "'outbound', 'git_clone', '[]'::json, 'ephemeral', :status)"
+                "INSERT INTO environment_profiles (id, organisation_id, account_id, name, provider_type, capabilities_json, config_json, network_policy, initialisation_strategy, secret_refs_json, persistence_policy, status, workspace_id) VALUES (:id, :oid, :uid, :name, 'e2b', CAST(:caps AS json), '{}'::json, 'outbound', 'git_clone', '[]'::json, 'ephemeral', :status, test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(profile_id),

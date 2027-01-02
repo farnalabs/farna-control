@@ -6,6 +6,7 @@ code:
   - backend/src/farna/api/routes/schemas.py
   - backend/src/farna/api/routes/parameter_schemas.py
   - backend/src/farna/db/migrations/versions/0421_definition_workspace_scope.py
+  - backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py
   - backend/src/farna/core/schema_registry
 unit-tests:
   - backend/tests/unit/api/test_schemas_endpoint.py
@@ -46,6 +47,14 @@ applied migration between versions (`core/schema_registry/*`).
 
 ## Behaviors
 
+- [x] Schemas are workspace-scoped: create requires an open `workspace_id`
+      (missing gives 422 `workspace_required`), list accepts an optional
+      `workspace_id` filter, and schema responses carry `workspace_id`
+      (`backend/src/farna/api/routes/schemas.py`,
+      `backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py`)
+      <!-- behaviour: schemas-11 | tests: backend/tests/unit/api/test_schemas_endpoint.py::test_create_schema_requires_workspace_id, backend/tests/unit/api/test_schemas_endpoint.py::test_create_schema_forwards_workspace_and_validates_open, backend/tests/unit/api/test_schemas_endpoint.py::test_list_schemas_workspace_filter_validates_open_and_forwards -->
+- [x] Schema folders are workspace-scoped: folder create requires an explicit open `workspace_id` (missing gives 422 `workspace_required`), list accepts an optional `workspace_id` filter, responses carry `workspace_id`, a folder parent must live in the same workspace and organisation, and assigning a schema to a folder in another workspace is refused (`backend/src/farna/api/routes/schema_folders.py`, `backend/src/farna/db/crud/schema_folder.py`, `backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py`)
+      <!-- behaviour: schemas-12 | tests: backend/tests/unit/test_schema_folders.py::test_schema_folder_create_requires_workspace_id, backend/tests/unit/test_schema_folders.py::test_schema_folder_create_forwards_workspace_and_validates_open, backend/tests/unit/test_schema_folders.py::test_schema_folder_list_workspace_filter_validates_open_and_forwards, backend/tests/unit/test_schema_folders.py::test_schema_folder_create_cross_workspace_parent_returns_422, backend/tests/unit/test_schema_folders.py::test_update_folder_rejects_cross_workspace_parent, backend/tests/unit/db/crud/test_database_crud_coverage_batch8_unit.py::test_schema_folder_crud_all_paths -->
 - [x] A schema is created with a name that must be unique within the org – duplicate
       name is 409, cross-org read is 404 (`create.feature`)
       <!-- behaviour: schemas-01 | tests: backend/tests/bdd/features/schemas/create.feature -->

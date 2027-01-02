@@ -3,6 +3,7 @@ import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import type { components } from '../lib/api/client'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import type { AgentEditorFormState } from '../lib/agentEditorForm'
 import {
   agentCreateBody,
@@ -60,7 +61,7 @@ export function useAgentEditorSave(ctx: AgentEditorSaveContext) {
       return id
     }
     const { data, error: err } = await api.POST('/api/v1/agents', {
-      body: agentCreateBody(ctx.payloadContext()),
+      body: { ...agentCreateBody(ctx.payloadContext()), workspace_id: await resolveDefaultWorkspaceId() },
     })
     if (err) {
       ctx.submitError.value = formatApiError(err)

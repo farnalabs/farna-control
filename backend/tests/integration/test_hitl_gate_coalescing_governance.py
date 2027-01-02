@@ -247,11 +247,7 @@ async def _seed_mintable_pipeline(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, "
-                "prompt_always_visible, prompt_version_history, connector_type_refs, "
-                "required_environment_capabilities, retry_policy, kind) "
-                "VALUES (:id, :oid, :aid, :name, 'legacy agent prompt', true, false, '[]'::jsonb, "
-                "'[]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'inline_llm')"
+                "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, kind, workspace_id) VALUES (:id, :oid, :aid, :name, 'legacy agent prompt', true, false, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'inline_llm', test_default_workspace(:oid))"  # noqa: E501
             ),
             {"id": str(agent_id), "oid": str(org_id), "aid": str(account_id), "name": f"Agent {agent_id.hex[:6]}"},
         )

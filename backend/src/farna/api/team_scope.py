@@ -66,6 +66,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.run_scope import team_boundary_blocked
+from farna.db.models.agent import Agent
 from farna.db.models.check_dataset import CheckDataset
 from farna.db.models.check_suite import CheckSuite
 from farna.db.models.composite_template import CompositeTemplate
@@ -78,6 +79,8 @@ from farna.db.models.mcp_server import McpServer
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.pipeline import Pipeline
+from farna.db.models.schema import Schema
+from farna.db.models.snippet import Snippet
 from farna.db.models.system_map import SystemMap
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
@@ -381,6 +384,9 @@ resolve_composite_template_team_scope = team_scope_resolver(CompositeTemplate, p
 # FAR-3678: Workspace grouping container (ADR 077 §1). Resolver registered for
 # registry completeness and wired on the workspace get/update/delete routes.
 resolve_workspace_team_scope = team_scope_resolver(Workspace, path_param="workspace_id")
+resolve_agent_team_scope = team_scope_resolver(Agent, path_param="agent_id")
+resolve_schema_team_scope = team_scope_resolver(Schema, path_param="schema_id")
+resolve_snippet_team_scope = team_scope_resolver(Snippet, path_param="snippet_id")
 
 
 async def resolve_trigger_run_team_scope(
@@ -490,6 +496,9 @@ TEAM_SCOPED_RESOLVERS: dict[str, TeamScopeProvider] = {
     "mcp_servers": resolve_mcp_server_team_scope,
     "system_maps": resolve_system_map_team_scope,
     "workspaces": resolve_workspace_team_scope,
+    "agents": resolve_agent_team_scope,
+    "schemas": resolve_schema_team_scope,
+    "snippets": resolve_snippet_team_scope,
     "parameter_schemas": resolve_parameter_schema_team_scope,
     "composite_templates": resolve_composite_template_team_scope,
 }

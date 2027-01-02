@@ -33,6 +33,7 @@ from tests.unit.api.mock_session import configure_mock_session
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _RUN_ID = uuid.UUID("00000000-0000-0000-0000-000000000020")
 _AGENT_ID = uuid.UUID("00000000-0000-0000-0000-000000000030")
@@ -363,7 +364,7 @@ SESSION_CASES: list[tuple[str, str, str, type, int, dict | None, str | None]] = 
         "/api/v1/environment-profiles",
         ProgrammingError,
         501,
-        {"name": "test", "image_ref": "python:3.12-slim", "provider_type": "local_docker"},
+        {"name": "test", "workspace_id": str(_WORKSPACE_ID), "image_ref": "python:3.12-slim", "provider_type": "local_docker"},
         "database",
     ),
     (
@@ -372,7 +373,7 @@ SESSION_CASES: list[tuple[str, str, str, type, int, dict | None, str | None]] = 
         "/api/v1/environment-profiles",
         SQLAlchemyError,
         503,
-        {"name": "test", "image_ref": "python:3.12-slim", "provider_type": "local_docker"},
+        {"name": "test", "workspace_id": str(_WORKSPACE_ID), "image_ref": "python:3.12-slim", "provider_type": "local_docker"},
         "database",
     ),
     (
@@ -381,7 +382,7 @@ SESSION_CASES: list[tuple[str, str, str, type, int, dict | None, str | None]] = 
         "/api/v1/environment-profiles",
         IntegrityError,
         409,
-        {"name": "test", "image_ref": "python:3.12-slim", "provider_type": "local_docker"},
+        {"name": "test", "workspace_id": str(_WORKSPACE_ID), "image_ref": "python:3.12-slim", "provider_type": "local_docker"},
         "already exists",
     ),
     ("env_get_prog", "GET", f"/api/v1/environment-profiles/{_PROFILE_ID}", ProgrammingError, 501, None, "database"),
@@ -612,7 +613,7 @@ PATCH_CASES: list[tuple[str, str, str, type, int, dict | None, str | None, str |
         "/api/v1/schemas",
         ProgrammingError,
         501,
-        {"name": "Test", "description": "test"},
+        {"name": "Test", "workspace_id": str(_WORKSPACE_ID), "description": "test"},
         "database",
         "farna.api.routes.schemas.create_schema",
     ),
@@ -622,7 +623,7 @@ PATCH_CASES: list[tuple[str, str, str, type, int, dict | None, str | None, str |
         "/api/v1/schemas",
         SQLAlchemyError,
         503,
-        {"name": "Test", "description": "test"},
+        {"name": "Test", "workspace_id": str(_WORKSPACE_ID), "description": "test"},
         None,
         "farna.api.routes.schemas.create_schema",
     ),
@@ -632,7 +633,7 @@ PATCH_CASES: list[tuple[str, str, str, type, int, dict | None, str | None, str |
         "/api/v1/schemas",
         IntegrityError,
         409,
-        {"name": "Test", "description": "test"},
+        {"name": "Test", "workspace_id": str(_WORKSPACE_ID), "description": "test"},
         "already exists",
         "farna.api.routes.schemas.create_schema",
     ),
@@ -760,6 +761,7 @@ class TestPatchLevelErrors:
         with ExitStack() as stack:
             stack.enter_context(patch(mock_target, mock_fn))
             stack.enter_context(patch("farna.api.routes.schemas.set_rls_org"))
+            stack.enter_context(patch("farna.api.routes.schemas.require_workspace_open", new=AsyncMock()))
             if mock_target != "farna.api.routes.schemas.get_schema":
                 stack.enter_context(patch("farna.api.routes.schemas.get_schema", return_value=_make_owned_schema()))
 
@@ -800,6 +802,9 @@ def test_update_schema_patch_can_clear_nullable_field(client: TestClient) -> Non
     schema.updated_at = MagicMock()
     schema.deprecated = False
     schema.deprecated_at = None
+    schema.visibility = "org"
+    schema.owner_team_id = None
+    schema.workspace_id = _WORKSPACE_ID
 
     with (
         patch("farna.api.routes.schemas.set_rls_org"),
@@ -1141,6 +1146,7 @@ def test_model_backend_create_persists_health_check_on_save(client: TestClient) 
         patch("farna.api.routes.model_backends.create_model_backend", return_value=mb),
         patch("farna.api.routes.model_backends.set_rls_org"),
         patch("farna.api.routes.model_backends.set_rls_user_context"),
+        patch("farna.api.routes.model_backends.require_workspace_open", new=AsyncMock()),
         patch("farna.api.routes.model_backends.create_secrets_backend", return_value=AsyncMock()),
         patch(
             "farna.api.routes.model_backends._run_health_check_on_save",
@@ -1153,6 +1159,7 @@ def test_model_backend_create_persists_health_check_on_save(client: TestClient) 
             "/api/v1/model-backends",
             json={
                 "name": "test-backend",
+                "workspace_id": str(_WORKSPACE_ID),
                 "display_name": "Test Backend",
                 "provider": "openai",
                 "model_id": "gpt-4o",

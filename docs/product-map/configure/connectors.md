@@ -10,6 +10,8 @@ code:
   - backend/src/farna/core/connector_hub
   - backend/src/farna/core/team_visibility.py
   - backend/src/farna/db/crud/team_scope.py
+  - backend/src/farna/db/models/connector_instance.py
+  - backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py
   - backend/src/farna/connectors/base.py
   - backend/src/farna/connectors/rest
   - backend/src/farna/core/guardrails/conformance.py
@@ -279,6 +281,12 @@ and per-destination rate limiting.
       surfaces (`swappable_binding.feature`,
       `steps/test_pipeline_connector_binding.py`)
       <!-- behaviour: connectors-24 | tests: backend/tests/bdd/features/connectors/swappable_binding.feature, backend/tests/bdd/steps/test_pipeline_connector_binding.py -->
+- [x] Connector instances are workspace-scoped: create requires an open
+      `workspace_id` (missing gives 422 `workspace_required`), list accepts an
+      optional `workspace_id` filter, and connector responses carry `workspace_id`
+      (`backend/src/farna/api/routes/connectors.py`,
+      `backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py`)
+      <!-- behaviour: connectors-31 | tests: backend/tests/unit/api/test_connectors_endpoint.py::test_create_connector_requires_workspace_id, backend/tests/unit/api/test_connectors_endpoint.py::test_create_connector_forwards_workspace_and_validates_open, backend/tests/unit/api/test_connectors_endpoint.py::test_list_connectors_workspace_filter_validates_open_and_forwards -->
 - [x] The connector instance CRUD lifecycle is BDD-exercised against the real
       admin API: create (201) Fernet-encrypts credentials at rest and never
       echoes them, malformed REST credentials / config are rejected at the

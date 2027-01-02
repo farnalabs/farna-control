@@ -671,6 +671,7 @@ class TestCliCommands:
         monkeypatch.setenv("FARNA_CONTROL_API_KEY", "key")
         _write_files(tmp_path, _tree_files())
         respx.get(f"{_BASE}/api/v1/schemas", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
+        respx.get(f"{_BASE}/api/v1/workspaces", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/model-backends", params={"page": "1", "page_size": str(PAGE_SIZE), "include_in_dev": "true"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/agents", params={"page": "1", "page_size": str(PAGE_SIZE)}).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/snippets", params={"limit": str(PAGE_SIZE)}).respond(json={"items": [], "total": 0, "next_cursor": None, "has_more": False})

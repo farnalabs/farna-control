@@ -289,6 +289,7 @@ class TestModelBackendCreateBoundary:
     def _request(owner_team_id: uuid.UUID | None) -> ModelBackendCreate:
         return ModelBackendCreate(
             name="team-a-backend",
+            workspace_id=uuid.uuid4(),
             display_name="Team A Backend",
             provider="openai",
             model_id="gpt-4",
@@ -312,6 +313,7 @@ class TestModelBackendCreateBoundary:
             patch.object(model_backends_module, "_resolve_credential_or_422", new=resolve_credential),
             patch.object(model_backends_module, "_encrypt", new=MagicMock(return_value=b"cipher")),
             patch.object(model_backends_module, "create_model_backend", new=create_backend),
+            patch.object(model_backends_module, "require_workspace_open", new=AsyncMock()),
             patch("farna.api.team_scope.team_membership_exists", new=AsyncMock(return_value=True)),
         ):
             await model_backends_module._create_backend_in_transaction(
@@ -333,6 +335,7 @@ class TestModelBackendCreateBoundary:
             patch.object(model_backends_module, "set_rls_user_context", new=AsyncMock()),
             patch.object(model_backends_module, "_resolve_credential_or_422", new=resolve_credential),
             patch.object(model_backends_module, "create_model_backend", new=create_backend),
+            patch.object(model_backends_module, "require_workspace_open", new=AsyncMock()),
             pytest.raises(HTTPException) as exc_info,
         ):
             await model_backends_module._create_backend_in_transaction(

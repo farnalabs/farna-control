@@ -7,6 +7,10 @@ const postMock = vi.hoisted(() => vi.fn())
 const patchMock = vi.hoisted(() => vi.fn())
 const deleteMock = vi.hoisted(() => vi.fn())
 
+vi.mock('@/lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('@/lib/api/client', () => ({
   api: {
     GET: (...args: unknown[]) => getMock(...args),
@@ -161,6 +165,9 @@ interface ApiOptions {
 
 function mockApi(options: ApiOptions = {}) {
   getMock.mockImplementation(async (url: string) => {
+    if (url === '/api/v1/workspaces') {
+      return ok({ items: [{ id: 'ws-1', name: 'Default', description: null, visibility: 'org', owner_team_id: null }], total: 1, page: 1, page_size: 100 })
+    }
     if (url === '/api/v1/connectors') {
       return options.connectors ?? ok({ items: [], total: 0, page: 1, page_size: 100 })
     }
@@ -238,6 +245,7 @@ describe('OnboardingSourceStep', () => {
         connector_type_id: 'github',
         credentials: SECRET_TOKEN,
         config_json: { base_url: 'https://ghe.example.com/api/v3' },
+        workspace_id: 'ws-1',
         allowed_operations: [],
         visibility: 'org',
         tier: 'native',
@@ -356,6 +364,7 @@ describe('OnboardingSourceStep', () => {
         connector_type_id: 'azure_repos',
         credentials: SECRET_TOKEN,
         config_json: { organization: 'my-org' },
+        workspace_id: 'ws-1',
         allowed_operations: [],
         visibility: 'org',
         tier: 'native',
@@ -1167,6 +1176,7 @@ describe('OnboardingSourceStep', () => {
         connector_type_id: 'gitlab',
         credentials: 'glpat-corrected',
         config_json: {},
+        workspace_id: 'ws-1',
         allowed_operations: [],
         visibility: 'org',
         tier: 'native',

@@ -13,6 +13,10 @@ vi.mock('vue-router', () => ({
   useRouter: vi.fn(() => ({ push: routerPushMock })),
 }))
 
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 vi.mock('../lib/api/auth', () => ({
   getAuthHeaders: vi.fn(() => ({ Authorization: 'Bearer token-1' })),
   attemptTokenRefresh: vi.fn(async () => true),

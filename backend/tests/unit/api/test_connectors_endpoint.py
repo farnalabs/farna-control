@@ -59,6 +59,7 @@ _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _CONNECTOR_ID = uuid.uuid4()
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _CRUD_PATCH_PREFIX = "farna.api.routes.connectors."
@@ -71,6 +72,12 @@ def _make_settings() -> Settings:
         fernet_key=_FERNET_KEY,
         admin_password="testpass",
     )
+
+
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Generator[None, None, None]:
+    with patch(f"{_CRUD_PATCH_PREFIX}require_workspace_open", new_callable=AsyncMock):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -99,6 +106,7 @@ def _make_connector(credentials_ciphertext: bytes = b"encrypted", tier: str = "n
     ci.status = "active"
     ci.visibility = "org"
     ci.owner_team_id = None
+    ci.workspace_id = _WORKSPACE_ID
     ci.tier = tier
     ci.created_at = _NOW
     ci.updated_at = _NOW
@@ -171,6 +179,7 @@ def viewer_client() -> Generator[TestClient, None, None]:
 
 _CREATE_BODY = {
     "name": "Test Connector",
+    "workspace_id": str(_WORKSPACE_ID),
     "connector_type_id": "filesystem",
     "credentials": '{"token": "secret123"}',
 }
@@ -302,6 +311,7 @@ def test_create_connector_does_not_expose_credentials(client: TestClient) -> Non
 def _make_github_body(token: str, config_json: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         "name": "GitHub Connector",
+        "workspace_id": str(_WORKSPACE_ID),
         "connector_type_id": "github",
         "credentials": token,
         "config_json": config_json if config_json is not None else {},
@@ -1411,6 +1421,7 @@ def test_create_rest_bearer_without_token_rejected(client: TestClient) -> None:
     time."""
     body = {
         "name": "REST Connector",
+        "workspace_id": str(_WORKSPACE_ID),
         "connector_type_id": "rest",
         "credentials": json.dumps({"auth_mode": "bearer"}),
         "config_json": {},
@@ -1430,6 +1441,7 @@ def test_create_rest_bearer_with_token_succeeds(client: TestClient) -> None:
     """POST a REST connector with a complete bearer credential succeeds (201)."""
     body = {
         "name": "REST Connector",
+        "workspace_id": str(_WORKSPACE_ID),
         "connector_type_id": "rest",
         "credentials": json.dumps({"auth_mode": "bearer", "token": "t"}),
         "config_json": {},
@@ -1498,6 +1510,7 @@ def test_create_rest_invalid_on_unknown_config_rejected(client: TestClient) -> N
     time (RestConnector.__init__ raises on a bad mode)."""
     body = {
         "name": "REST Connector",
+        "workspace_id": str(_WORKSPACE_ID),
         "connector_type_id": "rest",
         "credentials": json.dumps({"auth_mode": "bearer", "token": "t"}),
         "config_json": {"base_url": "https://api.example.com", "on_unknown": "bogus"},
@@ -1924,6 +1937,7 @@ def test_create_and_health_check_github_actions_ci_connector(client: TestClient)
             "/api/v1/connectors",
             json={
                 "name": "GH Actions CI",
+                "workspace_id": str(_WORKSPACE_ID),
                 "connector_type_id": "github_actions_ci",
                 "credentials": "ghp_ci_token",
             },
@@ -2440,6 +2454,7 @@ def test_create_rest_non_json_credentials_rejected(client: TestClient) -> None:
     """POST a REST connector with non-JSON credentials returns 422."""
     body = {
         "name": "REST Connector",
+        "workspace_id": str(_WORKSPACE_ID),
         "connector_type_id": "rest",
         "credentials": "not-a-json-string",
         "config_json": {},
@@ -2458,6 +2473,7 @@ def test_rest_invalid_config_json_on_unknown_rejects(client: TestClient) -> None
     """POST a REST connector with invalid on_unknown in config_json returns 422."""
     body = {
         "name": "REST Connector",
+        "workspace_id": str(_WORKSPACE_ID),
         "connector_type_id": "rest",
         "credentials": json.dumps({"auth_mode": "bearer", "token": "t"}),
         "config_json": {"on_unknown": "bogus_mode"},
@@ -2509,6 +2525,7 @@ def test_create_connector_resolves_secretref_credential(client: TestClient) -> N
             "/api/v1/connectors",
             json={
                 "name": "Vault Connector",
+                "workspace_id": str(_WORKSPACE_ID),
                 "connector_type_id": "filesystem",
                 "credentials": "secretref://vault/gh",
             },
@@ -2531,6 +2548,7 @@ def test_create_connector_missing_vault_key_fails_closed(client: TestClient) -> 
             "/api/v1/connectors",
             json={
                 "name": "Vault Connector",
+                "workspace_id": str(_WORKSPACE_ID),
                 "connector_type_id": "filesystem",
                 "credentials": "secretref://vault/missing",
             },
@@ -3045,3 +3063,59 @@ def test_create_github_app_config_without_private_key_returns_422(client: TestCl
     assert resp.status_code == 422
     assert "Invalid GitHub App credentials" in resp.json()["detail"]
     create_mock.assert_not_called()
+
+
+def _connector_create_body(*, include_workspace: bool = True) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "name": "Test Connector",
+        "connector_type_id": "filesystem",
+        "credentials": "test-credentials",
+        "config_json": {},
+        "allowed_operations": [],
+    }
+    if include_workspace:
+        body["workspace_id"] = str(_WORKSPACE_ID)
+    return body
+
+
+def test_create_connector_requires_workspace_id(client: TestClient) -> None:
+    body = _connector_create_body(include_workspace=False)
+    with patch("farna.api.routes.connectors.create_connector_instance", new_callable=AsyncMock) as create:
+        resp = client.post("/api/v1/connectors", json=body)
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create.assert_not_awaited()
+
+
+def test_create_connector_forwards_workspace_and_validates_open(client: TestClient) -> None:
+    connector = _make_connector()
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.connectors.require_workspace_open", new=open_mock),
+        patch("farna.api.routes.connectors.create_connector_instance", new_callable=AsyncMock, return_value=connector) as create,
+        patch("farna.api.routes.connectors._encrypt", return_value=b"encrypted"),
+        patch("farna.api.routes.connectors.set_rls_org"),
+        patch("farna.api.routes.connectors.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/connectors", json=_connector_create_body())
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_connectors_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    page_result = MagicMock(items=[_make_connector()], total=1, page=1, page_size=20, next_cursor=None)
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.connectors.require_workspace_open", new=open_mock),
+        patch("farna.api.routes.connectors.list_connector_instances", new=AsyncMock(return_value=page_result)) as list_mock,
+        patch("farna.api.routes.connectors.set_rls_org"),
+        patch("farna.api.routes.connectors.set_rls_user_context"),
+    ):
+        resp = client.get("/api/v1/connectors", params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID

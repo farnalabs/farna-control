@@ -15,8 +15,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
+from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
+
 
 os.environ.setdefault("REDIS_URL", "")
 
@@ -26,10 +28,7 @@ _INSERT_ORG_SQL = text("INSERT INTO organisations (id, name, slug, settings_json
 _INSERT_ACCOUNT_SQL = text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :e, :n, 'h', 'local', true)")
 _INSERT_MEMBERSHIP_SQL = text("INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'admin')")
 _INSERT_AGENT_SQL = text(
-    "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, "
-    "is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, "
-    "required_environment_capabilities, retry_policy, kind, slug) "
-    "VALUES (:id, :oid, :n, '', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, 'harness', :slug)"
+    "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, kind, slug, workspace_id) VALUES (:id, :oid, :n, '', :uid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, 'harness', :slug, test_default_workspace(:oid))"  # noqa: E501
 )
 
 
@@ -207,10 +206,11 @@ async def test_snippet_delete_guard_and_soft_delete_on_postgres(
 ) -> None:
     payload = agents_org
     headers = _headers(payload)
+    workspace_id = await default_workspace_id(db_engine, payload["org_id"])
     snippet = await agents_client.post(
         "/api/v1/snippets",
         headers=headers,
-        json={"name": "Guard snippet", "slug": f"guard-{uuid.uuid4().hex[:8]}", "kind": "role", "body": "Body text."},
+        json={"name": "Guard snippet", "slug": f"guard-{uuid.uuid4().hex[:8]}", "kind": "role", "body": "Body text.", "workspace_id": str(workspace_id)},
     )
     assert snippet.status_code == 201, snippet.text
     snippet_body = snippet.json()
@@ -232,7 +232,7 @@ async def test_snippet_delete_guard_and_soft_delete_on_postgres(
     free = await agents_client.post(
         "/api/v1/snippets",
         headers=headers,
-        json={"name": "Free snippet", "slug": f"free-{uuid.uuid4().hex[:8]}", "kind": "role"},
+        json={"name": "Free snippet", "slug": f"free-{uuid.uuid4().hex[:8]}", "kind": "role", "workspace_id": str(workspace_id)},
     )
     assert free.status_code == 201
     deleted = await agents_client.delete(f"/api/v1/snippets/{free.json()['id']}", headers=headers)

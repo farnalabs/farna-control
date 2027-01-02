@@ -23,6 +23,10 @@ vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
 
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn().mockResolvedValue('ws-1'),
+}))
+
 import AdminConnectorsView from '../views/AdminConnectorsView.vue'
 
 // Message-rendering stub: the default `ErrorAlert: true` stub drops the
@@ -713,6 +717,7 @@ describe('AdminConnectorsView — FAR-617 add/delete/error-state coverage', () =
     expect(url).toBe('/api/v1/connectors')
     expect(options.body).toEqual({
       name: 'Postgres Prod',
+      workspace_id: 'ws-1',
       connector_type_id: '',
       credentials: '{ "password": "s3cret" }',
       config_json: { host: 'db.local', port: 5432, description: 'Primary DB' },

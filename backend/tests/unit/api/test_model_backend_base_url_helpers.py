@@ -189,6 +189,7 @@ def _backend_row(provider: str, default_params: dict[str, Any]) -> SimpleNamespa
         visibility="org",
         status="active",
         owner_team_id=None,
+        workspace_id=uuid.uuid4(),
         tier="native",
         fallback_backend_ids=None,
         account_id=uuid.uuid4(),

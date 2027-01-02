@@ -28,6 +28,7 @@ from farna.core.pipeline_engine import node_runner
 from farna.core.runtime_config.store import RuntimeConfigStore
 from farna.core.runtime_provider import build_hub
 from farna.ports import SLOT_EXECUTION_ENVIRONMENT, UNBOUND_SLOT_ERROR_CODE, UnboundSlotError
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -68,6 +69,7 @@ async def _seed_profile(
         await session.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
         profile = await create_environment_profile(
             session,
+            workspace_id=await ensure_workspace_id(session, org_id),
             org_id=org_id,
             name=f"mint-{provider_type}-{uuid.uuid4().hex[:6]}",
             account_id=account_id,

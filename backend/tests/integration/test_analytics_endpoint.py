@@ -401,7 +401,7 @@ class TestDimensionedQuery:
         async with db_engine.connect() as conn, conn.begin():
             await conn.execute(
                 text(
-                    "INSERT INTO pipeline_folders (id, organisation_id, name, account_id) VALUES (:fid, :oid, 'QA Folder', :aid)",
+                    "INSERT INTO pipeline_folders (id, organisation_id, workspace_id, name, account_id) VALUES (:fid, :oid, test_default_workspace(:oid), 'QA Folder', :aid)",
                 ),
                 {"fid": str(folder), "oid": str(org_a), "aid": str(user_a)},
             )

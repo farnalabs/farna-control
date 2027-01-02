@@ -22,9 +22,12 @@ from farna.cli.apply.executor import (
     PAGE_SIZE,
     ApplyExecutor,
     ApplyHttpError,
+    resolve_entity_workspace_id,
     resolve_secret_refs,
+    resolve_workspace_declaration,
 )
 from farna.cli.apply.loader import parse_apply_documents
+from farna.cli.apply.models import ApplyEntityResolutionError
 
 CONFIG_TEXT = """
 api_version: farna.dev/v1
@@ -45,6 +48,16 @@ entities:
 """
 
 _BACKENDS_LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE), "include_in_dev": "true"}
+
+
+@pytest.fixture(autouse=True)
+def _stub_workspace_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace_id = "00000000-0000-0000-0000-0000000000a0"
+    monkeypatch.setattr(
+        ApplyExecutor,
+        "_fetch_workspace_lookup",
+        lambda self, *, enabled: ({"default": workspace_id}, {workspace_id.lower(): workspace_id}, {}, {}, None) if enabled else ({}, {}, {}, {}, None),
+    )
 
 
 def _schema_item(name: str, description: str | None, schema_id: str | None = None) -> dict:
@@ -117,6 +130,7 @@ def _mock_current(
         )
     )
     routes["health_post"] = respx.post(re.compile(r"https://api\.test/api/v1/model-backends/[^/]+/health-check")).mock(return_value=httpx.Response(200, json={"status": "ok", "detail": None, "checked_at": "2026-01-01T00:00:00Z"}))
+    routes["workspaces_get"] = respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
     return routes
 
 
@@ -899,3 +913,69 @@ class TestSystemMapFetch:
         assert route.called
         assert not current["system_map"]
         assert current["ambiguous_system_map_names"] == {"alpha": 2}
+
+
+_WKS_ID = "00000000-0000-0000-0000-0000000000a0"
+_WKS_OTHER_ID = "00000000-0000-0000-0000-0000000000b0"
+
+
+def _workspace_lookup_state(
+    *,
+    by_name: dict[str, str] | None = None,
+    by_id: dict[str, str] | None = None,
+    ambiguous_names: dict[str, int] | None = None,
+    ambiguous_ids: dict[str, int] | None = None,
+    error: str | None = None,
+) -> dict[str, object]:
+    return {
+        "workspace_ids_by_name": by_name if by_name is not None else {"default": _WKS_ID},
+        "workspace_ids_by_id": by_id if by_id is not None else {_WKS_ID.lower(): _WKS_ID},
+        "ambiguous_workspace_names": ambiguous_names or {},
+        "ambiguous_workspace_ids": ambiguous_ids or {},
+        "workspaces_error": error,
+    }
+
+
+def test_resolve_workspace_declaration_defaults_when_missing_or_blank() -> None:
+    assert resolve_workspace_declaration(None, _workspace_lookup_state()) == _WKS_ID
+    assert resolve_workspace_declaration("   ", _workspace_lookup_state()) == _WKS_ID
+
+
+def test_resolve_workspace_declaration_matches_name_case_insensitively_and_strips() -> None:
+    state = _workspace_lookup_state(by_name={"default": _WKS_ID, "beta": _WKS_OTHER_ID})
+    assert resolve_workspace_declaration("  Beta  ", state) == _WKS_OTHER_ID
+
+
+def test_resolve_workspace_declaration_matches_uuid_by_id() -> None:
+    state = _workspace_lookup_state(by_id={_WKS_OTHER_ID.lower(): _WKS_OTHER_ID})
+    assert resolve_workspace_declaration(_WKS_OTHER_ID, state) == _WKS_OTHER_ID
+
+
+def test_resolve_workspace_declaration_raises_on_lookup_failure_and_ambiguity() -> None:
+    with pytest.raises(ApplyEntityResolutionError, match="workspaces unavailable"):
+        resolve_workspace_declaration("Default", _workspace_lookup_state(error="workspaces unavailable"))
+    ambiguous_name = _workspace_lookup_state(ambiguous_names={"beta": 2}, by_name={"beta": _WKS_OTHER_ID})
+    with pytest.raises(ApplyEntityResolutionError, match="ambiguous name, 2 matches"):
+        resolve_workspace_declaration("beta", ambiguous_name)
+    ambiguous_id = _workspace_lookup_state(ambiguous_ids={_WKS_OTHER_ID.lower(): 2})
+    with pytest.raises(ApplyEntityResolutionError, match="ambiguous id, 2 matches"):
+        resolve_workspace_declaration(_WKS_OTHER_ID, ambiguous_id)
+    conflict = _workspace_lookup_state(
+        by_name={_WKS_OTHER_ID.lower(): _WKS_ID},
+        by_id={_WKS_OTHER_ID.lower(): _WKS_OTHER_ID},
+    )
+    with pytest.raises(ApplyEntityResolutionError, match="is ambiguous"):
+        resolve_workspace_declaration(_WKS_OTHER_ID, conflict)
+
+
+def test_resolve_workspace_declaration_raises_when_unknown() -> None:
+    with pytest.raises(ApplyEntityResolutionError, match="does not resolve to a workspace"):
+        resolve_workspace_declaration("nope", _workspace_lookup_state())
+
+
+def test_resolve_entity_workspace_id_reads_the_declared_workspace_attribute() -> None:
+    class _Entity:
+        workspace = "Beta"
+
+    state = _workspace_lookup_state(by_name={"beta": _WKS_OTHER_ID})
+    assert resolve_entity_workspace_id(_Entity(), state) == _WKS_OTHER_ID

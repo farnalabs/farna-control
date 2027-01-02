@@ -35,6 +35,7 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _DATASET_ID = uuid.uuid4()
 _SUITE_ID = uuid.uuid4()
+_WS = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -54,6 +55,7 @@ def _make_dataset(**overrides: Any) -> MagicMock:
     d.name = overrides.get("name", "Test Dataset")
     d.visibility = overrides.get("visibility", "team")
     d.owner_team_id = overrides.get("owner_team_id", _TEAM_ID)
+    d.workspace_id = _WS
     d.version = 1
     d.deleted_at = None
     d.created_at = _NOW
@@ -68,6 +70,7 @@ def _make_suite(**overrides: Any) -> MagicMock:
     s.name = overrides.get("name", "Test Suite")
     s.visibility = overrides.get("visibility", "team")
     s.owner_team_id = overrides.get("owner_team_id", _TEAM_ID)
+    s.workspace_id = _WS
     s.version = 1
     s.description = None
     s.check_definition_ids = []

@@ -23,6 +23,7 @@ with contextlib.suppress(FileNotFoundError, OSError):
     scenarios("../features/lifecycle_maps/journeys.feature")
 
 ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+WORKSPACE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 
 
@@ -45,6 +46,7 @@ def _make_lifecycle_map(**kwargs: Any) -> MagicMock:
     m.description = kwargs.get("description")
     m.owner_team_id = kwargs.get("owner_team_id")
     m.visibility = kwargs.get("visibility", "org")
+    m.workspace_id = kwargs.get("workspace_id", uuid.UUID("00000000-0000-0000-0000-0000000000c1"))
     m.version = kwargs.get("version", 1)
     m.content_json = kwargs.get("content_json", {})
     m.archived_at = kwargs.get("archived_at")
@@ -95,7 +97,7 @@ def lifecycle_map_exists_with_version_and_manual_stage(name: str, version: int, 
 
 @when(parsers.parse('I create a lifecycle map named "{name}" with visibility "{visibility}"'))
 def post_create_lifecycle_map(name: str, visibility: str, ctx: dict[str, Any], request: Any, client: Any) -> None:
-    payload = {"name": name, "visibility": visibility}
+    payload = {"name": name, "visibility": visibility, "workspace_id": WORKSPACE_ID}
     with patch("farna.api.routes.lifecycle_maps.create_lifecycle_map", new=AsyncMock()) as mock_create:
         mock_lm = _make_lifecycle_map(name=name, visibility=visibility)
         mock_create.return_value = mock_lm
@@ -146,6 +148,7 @@ def post_import_lifecycle_map_v1(name: str, ctx: dict[str, Any], request: Any, c
         "primitive_type": "lifecycle_map",
         "format_version": "1",
         "name": name,
+        "workspace_id": WORKSPACE_ID,
         "content_json": {"stages": [{"id": "s1", "name": "Inbox", "type": "manual"}], "edges": []},
     }
     with patch("farna.api.routes.lifecycle_maps.import_lifecycle_map_envelope", new=AsyncMock()) as mock_import:
@@ -163,6 +166,7 @@ def post_import_lifecycle_map_with_versions(name: str, ctx: dict[str, Any], requ
         "primitive_type": "lifecycle_map",
         "format_version": "2",
         "name": name,
+        "workspace_id": WORKSPACE_ID,
         "content_json": {"stages": [{"id": "s1", "name": "Inbox", "type": "manual"}], "edges": []},
         "versions": [
             {"version": 1, "stages": [{"id": "s1", "name": "Inbox", "type": "manual"}], "edges": []},
@@ -191,6 +195,7 @@ def post_import_lifecycle_map_malformed_versions(request: Any, client: Any) -> N
         "primitive_type": "lifecycle_map",
         "format_version": "2",
         "name": "Broken",
+        "workspace_id": WORKSPACE_ID,
         "content_json": {"stages": [{"id": "s1", "name": "Inbox", "type": "manual"}], "edges": []},
         "versions": [{"version": "nope", "stages": [], "edges": []}],
     }
@@ -211,6 +216,7 @@ def post_import_lifecycle_map(name: str, ctx: dict[str, Any], request: Any, clie
         "primitive_type": "lifecycle_map",
         "format_version": "1",
         "name": name,
+        "workspace_id": WORKSPACE_ID,
         "content_json": {"stages": [{"id": "s1", "name": "Inbox", "type": "manual"}], "edges": []},
     }
     with patch("farna.api.routes.lifecycle_maps.import_lifecycle_map_envelope", new=AsyncMock()) as mock_import:
@@ -248,7 +254,7 @@ def post_create_lifecycle_map_from_primitive(ctx: dict[str, Any], request: Any, 
     from farna.core.lifecycle_map.import_export import LifecycleMapBundleError
     from farna.core.lifecycle_map.validation import LifecycleMapContentError
 
-    async def _fake_materialize(session, *, org_id, account_id, primitive, owner_team_id=None, visibility="org"):
+    async def _fake_materialize(session, *, org_id, workspace_id, account_id, primitive, owner_team_id=None, visibility="org"):
         if prim.primitive_type != "lifecycle_map":
             raise LifecycleMapBundleError(f"Primitive type '{prim.primitive_type}' is not 'lifecycle_map'")
         if not isinstance(prim.content_json, dict) or "stages" not in prim.content_json:
@@ -269,7 +275,7 @@ def post_create_lifecycle_map_from_conflicting_primitive(ctx: dict[str, Any], re
     prim = ctx.get("primitive") or MagicMock(id=uuid.uuid4(), primitive_type="lifecycle_map", name="SDLC Workflow")
     from farna.core.lifecycle_map.validation import LifecycleMapPipelineConflictError
 
-    async def _fake_materialize(session, *, org_id, account_id, primitive, owner_team_id=None, visibility="org"):
+    async def _fake_materialize(session, *, org_id, workspace_id, account_id, primitive, owner_team_id=None, visibility="org"):
         raise LifecycleMapPipelineConflictError("pipeline(s) already a stage of another active lifecycle map")
 
     with (
@@ -294,6 +300,7 @@ def post_import_lifecycle_map_conflict(request: Any, client: Any) -> None:
         "primitive_type": "lifecycle_map",
         "format_version": "1",
         "name": "Conflicting",
+        "workspace_id": WORKSPACE_ID,
         "content_json": {
             "stages": [{"id": "s1", "name": "Inbox", "type": "farna_control", "pipeline_id": str(uuid.uuid4())}],
             "edges": [],
@@ -316,6 +323,7 @@ def post_import_lifecycle_map_invalid(ctx: dict[str, Any], request: Any, client:
         "primitive_type": "lifecycle_map",
         "format_version": "1",
         "name": "Broken",
+        "workspace_id": WORKSPACE_ID,
         "content_json": {"stages": "not-an-array"},
     }
     from farna.core.lifecycle_map.validation import LifecycleMapContentError

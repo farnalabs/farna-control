@@ -32,6 +32,7 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _AGENT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a2")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 
 _PREFIX = "farna.api.routes.agent_catalogue."
 
@@ -82,6 +83,7 @@ def _locked_pipeline(config_json: dict[str, object] | None = None) -> SimpleName
     return SimpleNamespace(
         owner_team_id=None,
         environment_profile_id=None,
+        workspace_id=_WORKSPACE_ID,
         run_context_defaults={},
         config_json=config_json if config_json is not None else {},
     )
@@ -139,6 +141,9 @@ def _agent_row() -> SimpleNamespace:
         agent_commands=None,
         schema_profile=None,
         parameter_schema_id=None,
+        visibility="org",
+        owner_team_id=None,
+        workspace_id=_WORKSPACE_ID,
         catalogue_source={
             "identifier": "persona-specification-implementer",
             "version": "1.0.0",
@@ -334,8 +339,15 @@ def test_copy_selects_and_pins_the_requested_version(
     assert current_response.status_code == 409, current_response.text
     assert "typescript-pnpm-vitest" in current_response.json()["detail"]
 
-    def create_for_bundle(session: object, *, org_id: uuid.UUID, account_id: uuid.UUID, bundle: AgentCatalogueBundle) -> SimpleNamespace:
-        del session, org_id, account_id
+    def create_for_bundle(
+        session: object,
+        *,
+        org_id: uuid.UUID,
+        workspace_id: object,
+        account_id: uuid.UUID,
+        bundle: AgentCatalogueBundle,
+    ) -> SimpleNamespace:
+        del session, org_id, workspace_id, account_id
         return _created_row_for_bundle(bundle)
 
     with (
@@ -363,8 +375,15 @@ def test_add_selects_the_requested_version(
     identifier = "persona-specification-implementer"
     old_digest, old_description = _register_historical_version(monkeypatch, identifier)
 
-    def create_for_bundle(session: object, *, org_id: uuid.UUID, account_id: uuid.UUID, bundle: AgentCatalogueBundle) -> SimpleNamespace:
-        del session, org_id, account_id
+    def create_for_bundle(
+        session: object,
+        *,
+        org_id: uuid.UUID,
+        workspace_id: object,
+        account_id: uuid.UUID,
+        bundle: AgentCatalogueBundle,
+    ) -> SimpleNamespace:
+        del session, org_id, workspace_id, account_id
         return _created_row_for_bundle(bundle)
 
     with (

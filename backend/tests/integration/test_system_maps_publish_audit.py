@@ -32,8 +32,10 @@ from farna.core.system_map_persistence import SystemMapDiscoveryRepository
 from farna.db.models.system_map import SystemMap, SystemMapRevision
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings, get_settings
+from tests.integration._workspace import ensure_workspace_id
 
 pytestmark = pytest.mark.integration
+
 
 _DISCOVERY_REPO = SystemMapDiscoveryRepository()
 
@@ -132,9 +134,11 @@ async def _setup_draft_with_revision(
     async with rls_session.begin():
         await set_rls_org(rls_session, test_org)
         await set_rls_user_context(rls_session, test_user, "admin")
+        workspace_id = await ensure_workspace_id(rls_session, test_org, test_user)
         draft = await _DISCOVERY_REPO.get_or_create_draft(
             rls_session,
             organisation_id=test_org,
+            workspace_id=workspace_id,
             account_id=test_user,
             name=map_name,
             description="draft for publish audit test",
@@ -181,6 +185,7 @@ async def _setup_draft_with_revision(
     draft_obj = SystemMap(
         id=draft.id,
         organisation_id=test_org,
+        workspace_id=workspace_id,
         name=draft.name,
         description=draft.description,
         owner_team_id=None,
@@ -215,9 +220,11 @@ async def _setup_draft_with_valid_revision(
     async with rls_session.begin():
         await set_rls_org(rls_session, test_org)
         await set_rls_user_context(rls_session, test_user, "admin")
+        workspace_id = await ensure_workspace_id(rls_session, test_org, test_user)
         draft = await _DISCOVERY_REPO.get_or_create_draft(
             rls_session,
             organisation_id=test_org,
+            workspace_id=workspace_id,
             account_id=test_user,
             name=map_name,
             description="draft for valid publish audit test",
@@ -261,6 +268,7 @@ async def _setup_draft_with_valid_revision(
     draft_obj = SystemMap(
         id=draft.id,
         organisation_id=test_org,
+        workspace_id=workspace_id,
         name=draft.name,
         description=draft.description,
         owner_team_id=None,

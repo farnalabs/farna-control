@@ -1296,6 +1296,7 @@ def _make_lifecycle_map_mock() -> MagicMock:
     lm.description = None
     lm.owner_team_id = None
     lm.visibility = "org"
+    lm.workspace_id = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
     lm.version = 1
     lm.content_json = {"stages": []}
     lm.archived_at = None
@@ -2134,3 +2135,20 @@ def test_confirm_import_threads_effective_secret_use_permission(client: TestClie
         denied = client.post("/api/v1/libraries/import/confirm", json={"bundle_json": "{}"})
     assert denied.status_code == 403
     assert "secret.use" in denied.json()["detail"]
+
+
+def test_create_lifecycle_map_forwards_default_workspace(client: TestClient) -> None:
+    prim = _make_listable_primitive(primitive_type="lifecycle_map", name="Map Template")
+    lifecycle_map = _make_lifecycle_map_mock()
+    workspace_id = uuid.uuid4()
+    materialize = AsyncMock(return_value=lifecycle_map)
+    with (
+        patch("farna.api.routes.library.get_primitive", new_callable=AsyncMock, return_value=prim),
+        patch("farna.api.routes.library.ensure_default_workspace", new_callable=AsyncMock, return_value=MagicMock(id=workspace_id)),
+        patch("farna.api.routes.library.materialize_map_from_primitive", new=materialize),
+        patch("farna.api.routes.library.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.library.set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = client.post(f"/api/v1/libraries/{prim.id}/create-lifecycle-map")
+    assert resp.status_code == 201, resp.text
+    assert materialize.await_args.kwargs["workspace_id"] == workspace_id

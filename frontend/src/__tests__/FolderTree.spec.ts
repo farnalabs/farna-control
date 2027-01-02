@@ -18,7 +18,12 @@ vi.mock('../composables/useApi', () => ({
   }),
 }))
 
+vi.mock('../lib/api/workspaces', () => ({
+  resolveDefaultWorkspaceId: vi.fn(async () => 'ws-1'),
+}))
+
 import FolderTree from '../components/pipelines/FolderTree.vue'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 
 interface FolderItem {
   id: string
@@ -298,7 +303,7 @@ describe('FolderTree create flow', () => {
     const saveBtn = dialog.findAll('button').find(b => b.text() === 'Save')
     await saveBtn!.trigger('click')
     await flushPromises()
-    expect(postMock).toHaveBeenCalledWith('/api/v1/pipeline-folders', { name: 'My New Folder' })
+    expect(postMock).toHaveBeenCalledWith('/api/v1/pipeline-folders', { name: 'My New Folder', workspace_id: 'ws-1' })
     expect(wrapper.emitted('folders-changed')).toHaveLength(1)
     expect(wrapper.find('[data-testid="dialog-stub"]').exists()).toBe(false)
   })
@@ -312,7 +317,7 @@ describe('FolderTree create flow', () => {
     const saveBtn = dialog.findAll('button').find(b => b.text() === 'Save')
     await saveBtn!.trigger('click')
     await flushPromises()
-    expect(postMock).toHaveBeenCalledWith('/api/v1/pipeline-folders', { name: 'Nested', parent_id: 'f1' })
+    expect(postMock).toHaveBeenCalledWith('/api/v1/pipeline-folders', { name: 'Nested', parent_id: 'f1', workspace_id: 'ws-1' })
   })
 
   it('shows a create error inline and keeps the dialog open', async () => {
@@ -336,6 +341,20 @@ describe('FolderTree create flow', () => {
     // Dense sidebar dialog: the shared alert renders in its compact density.
     expect(alert.props('compact')).toBe(true)
     expect(wrapper.find('[data-testid="error-alert-retry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="dialog-stub"]').exists()).toBe(true)
+  })
+
+  it('does not post and shows an error when the default workspace cannot be resolved', async () => {
+    vi.mocked(resolveDefaultWorkspaceId).mockRejectedValueOnce(new Error('no default workspace'))
+    const wrapper = await mountTreeWithFolders([])
+    await wrapper.find('[data-testid="folder-tree-new"]').trigger('click')
+    const dialog = wrapper.find('[data-testid="dialog-stub"]')
+    await dialog.find('input').setValue('Blocked Folder')
+    const saveBtn = dialog.findAll('button').find(b => b.text() === 'Save')
+    await saveBtn!.trigger('click')
+    await flushPromises()
+    expect(postMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('no default workspace')
     expect(wrapper.find('[data-testid="dialog-stub"]').exists()).toBe(true)
   })
 

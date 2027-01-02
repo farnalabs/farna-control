@@ -39,6 +39,7 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _MAP_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _REVISION_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
 _BACKEND_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
+_WS = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _CHECK_ID = uuid.UUID("00000000-0000-0000-0000-000000000006")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000007")
 
@@ -144,6 +145,12 @@ class _CheckEngine:
         return SimpleNamespace(outcome=self._outcome)
 
 
+@pytest.fixture(autouse=True)
+def _allow_workspace_open() -> Iterator[None]:
+    with patch.object(routes, "require_workspace_open", new_callable=AsyncMock):
+        yield
+
+
 @contextmanager
 def _persistable() -> Iterator[None]:
     with patch.object(
@@ -162,6 +169,7 @@ async def _call(
 ) -> Any:
     request = SystemMapDiscoveryRequest(
         name="ai draft",
+        workspace_id=_WS,
         model_backend_id=model_backend_id,
         check_definition_id=check_definition_id,
     )
@@ -396,7 +404,7 @@ async def test_discover_reraises_and_closes_hub_when_initialise_fails() -> None:
     session = _inventory_session(backend_rows=[backend])
     hub = _Hub(backend_ids={_BACKEND_ID})
     hub.initialise = AsyncMock(side_effect=RuntimeError("hub init failed"))
-    request = SystemMapDiscoveryRequest(name="ai draft", model_backend_id=_BACKEND_ID)
+    request = SystemMapDiscoveryRequest(name="ai draft", workspace_id=_WS, model_backend_id=_BACKEND_ID)
 
     with (
         patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),

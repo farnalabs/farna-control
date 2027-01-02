@@ -92,11 +92,7 @@ async def _seed_pipeline_profile_snapshot(
         )
         await conn.execute(
             text(
-                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, "
-                "capabilities_json, config_json, network_policy, initialisation_strategy, secret_refs_json, "
-                "persistence_policy, status, account_id, visibility) VALUES (:id, :oid, :name, 'local', "
-                "'python:3.12-slim', '[]'::json, '{}'::json, 'outbound', 'git_clone', '[]'::json, "
-                "'ephemeral', 'active', :aid, 'org')"
+                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, capabilities_json, config_json, network_policy, initialisation_strategy, secret_refs_json, persistence_policy, status, account_id, visibility, workspace_id) VALUES (:id, :oid, :name, 'local', 'python:3.12-slim', '[]'::json, '{}'::json, 'outbound', 'git_clone', '[]'::json, 'ephemeral', 'active', :aid, 'org', test_default_workspace(:oid))"  # noqa: E501
             ),
             {"id": str(profile_id), "oid": str(org_id), "aid": str(account_id), "name": f"CatalogueProfile {profile_id.hex[:6]}"},
         )
@@ -131,11 +127,7 @@ async def _seed_catalogue_agent(
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, "
-                "prompt_always_visible, prompt_version_history, connector_type_refs, "
-                "required_environment_capabilities, retry_policy, catalogue_source) "
-                "VALUES (:id, :oid, :name, 't', :aid, true, false, '[]'::json, '[]'::json, "
-                "'[]'::json, '{}'::json, CAST(:source AS json))"
+                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, prompt_always_visible, prompt_version_history, connector_type_refs, required_environment_capabilities, retry_policy, catalogue_source, workspace_id) VALUES (:id, :oid, :name, 't', :aid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json, CAST(:source AS json), test_default_workspace(:oid))"  # noqa: E501
             ),
             {
                 "id": str(agent_id),

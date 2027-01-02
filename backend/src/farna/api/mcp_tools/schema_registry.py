@@ -35,6 +35,7 @@ from farna.api.mcp_server import (
     _RETRY_DB,
     _check_node_allowed_tools,
     _ctx_team_id_val,
+    _parse_optional_uuid,
     _resource_node_scope_error,
     _tool_auth_error,
     _tool_error,
@@ -45,6 +46,7 @@ from farna.api.mcp_server import (
 from farna.api.mcp_tools._patch_surface import (
     _check_agent_tool_scope,
     _ctx_org_id_val,
+    _ctx_role_val,
     _ctx_user_id_val,
     _log,
     _parse_uuid_param,
@@ -138,6 +140,7 @@ async def get_schema_versions(
 @_RETRY_DB
 async def create_schema(
     name: str,
+    workspace_id: str | None = None,
     description: str | None = None,
     abstract_name: str | None = None,
 ) -> dict[str, Any]:
@@ -145,14 +148,29 @@ async def create_schema(
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("create_schema")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
+        if parsed_workspace_id is None:
+            return {"error": "workspace_required", "detail": "workspace_id is required"}
+
+        from farna.db.crud.workspace import require_workspace_open
 
         org_id = _ctx_org_id_val()
         account_id = _ctx_user_id_val()
 
         async with _session(org_id) as s:
+            await require_workspace_open(
+                s,
+                workspace_id=parsed_workspace_id,
+                org_id=org_id,
+                account_id=account_id,
+                org_role=_ctx_role_val(),
+            )
             schema = await db_create_schema(
                 s,
                 org_id=org_id,
+                workspace_id=parsed_workspace_id,
                 name=name,
                 account_id=account_id,
                 description=description,
@@ -177,6 +195,9 @@ async def create_schema(
             "name": schema.name,
             "description": schema.description,
             "abstract_name": schema.abstract_name,
+            "visibility": schema.visibility,
+            "owner_team_id": str(schema.owner_team_id) if schema.owner_team_id else None,
+            "workspace_id": str(schema.workspace_id) if schema.workspace_id else None,
             "created_at": schema.created_at.isoformat() if schema.created_at else None,
         }
     except MCPAuthorizationError as exc:
@@ -204,6 +225,7 @@ async def create_schema(
 async def list_schemas(
     cursor: str | None = None,
     limit: int = 20,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
@@ -211,11 +233,24 @@ async def list_schemas(
         # FAR-1976: this tool bypasses the full chokepoint, so it must still
         # enforce the node allowed_tools narrowing leg explicitly.
         _check_node_allowed_tools("list_schemas")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
+        from farna.db.crud.workspace import require_workspace_open
+
         org_id = _ctx_org_id_val()
         lim = max(1, min(limit, 100))
 
         async with _session(org_id) as s:
-            result = await db_list_schemas(s, org_id=org_id, cursor=cursor, limit=lim)
+            if parsed_workspace_id is not None:
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
+            result = await db_list_schemas(s, org_id=org_id, cursor=cursor, limit=lim, workspace_id=parsed_workspace_id)
 
         return {
             "data": [
@@ -224,6 +259,7 @@ async def list_schemas(
                     "name": sc.name,
                     "description": sc.description,
                     "version": sc.abstract_name,
+                    "workspace_id": str(sc.workspace_id) if sc.workspace_id else None,
                     "created_at": sc.created_at.isoformat() if sc.created_at else None,
                 }
                 for sc in result.items
@@ -250,11 +286,15 @@ async def list_schemas(
 async def list_environment_profiles(
     cursor: str | None = None,
     limit: int = 20,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("list_environment_profiles")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
 
         from farna.db.crud.environment_profile import list_environment_profiles as db_list_environment_profiles
 
@@ -269,8 +309,18 @@ async def list_environment_profiles(
 
         lim = max(1, min(limit, 100))
 
+        from farna.db.crud.workspace import require_workspace_open
+
         async with _session(org_id) as s:
-            result = await db_list_environment_profiles(s, org_id=org_id, cursor=cursor, page_size=lim, team_id=_ctx_team_id_val())
+            if parsed_workspace_id is not None:
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
+            result = await db_list_environment_profiles(s, org_id=org_id, cursor=cursor, page_size=lim, team_id=_ctx_team_id_val(), workspace_id=parsed_workspace_id)
 
         return {
             "data": [
@@ -289,6 +339,7 @@ async def list_environment_profiles(
                     "status": p.status,
                     "visibility": p.visibility,
                     "owner_team_id": str(p.owner_team_id) if p.owner_team_id else None,
+                    "workspace_id": str(p.workspace_id) if p.workspace_id else None,
                     "created_at": p.created_at.isoformat() if p.created_at else None,
                 }
                 for p in result.items
