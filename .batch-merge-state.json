@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "bb87bfd75dd9d7f0b4ceb8d5c882a9946d4d692e",
-  "batch_head_sha": "bb87bfd75dd9d7f0b4ceb8d5c882a9946d4d692e",
+  "batch_head_sha": "6902bc4942f8057c0bee8be63b859bbd380ad294",
   "batch_id": "1798890206-91f00ec5",
   "branch": "batch/1798890206-91f00ec5",
-  "checkpointed_at": "2027-01-02T11:43:39Z",
+  "checkpointed_at": "2027-01-02T11:43:45Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2027-01-02T11:43:45Z",
+      "head_sha": "6902bc4942f8057c0bee8be63b859bbd380ad294",
+      "included_count": 1,
+      "pending_count": 3,
+      "pr_number": 4964
+    }
+  ],
   "created_at": "2027-01-02T11:43:26Z",
   "dispatched_at": null,
   "excluded": [
@@ -107,12 +115,7 @@
       "title": "feat(FAR-3808): workspace scoping for the remaining ten definition tables and three folder tables"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-1626-requeue-policy",
       "head_sha": "65c2c836c4b0e8796dc2c6cfc750867b5919922b",
@@ -127,7 +130,13 @@
       ],
       "number": 4964,
       "title": "feat(FAR-1626): per-pipeline lost-run requeue policy with truthful worker-loss failure code"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3849-review-nits",
       "head_sha": "ba72f974277bafc9acc9bebe17272a3a78d752f8",
@@ -168,6 +177,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-02T11:43:39Z",
+  "updated_at": "2027-01-02T11:43:45Z",
   "version": 1
 }
