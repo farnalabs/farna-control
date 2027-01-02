@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "5790b4452f21cf28597bdb8ea30bc580891eb43a",
-  "batch_head_sha": "61402bcc0002fb5c988ae90f50086613371d14b5",
+  "batch_head_sha": "be440ece5d086ac4caef6e5715251d392e753bc0",
   "batch_id": "1798882289-522c21ef",
   "branch": "batch/1798882289-522c21ef",
-  "checkpointed_at": "2027-01-02T09:31:53Z",
+  "checkpointed_at": "2027-01-02T09:31:56Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 3,
       "pr_number": 5091
+    },
+    {
+      "checkpointed_at": "2027-01-02T09:31:56Z",
+      "head_sha": "be440ece5d086ac4caef6e5715251d392e753bc0",
+      "included_count": 3,
+      "pending_count": 2,
+      "pr_number": 5094
     }
   ],
   "created_at": "2027-01-02T09:31:29Z",
@@ -145,13 +152,7 @@
       ],
       "number": 5091,
       "title": "chore(deps): update javascript dependencies"
-    }
-  ],
-  "options": {
-    "batch_size": 5,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3815-unattributed-ui",
       "head_sha": "19279110cc541496a8ddbc3205013f7eb5dab526",
@@ -163,7 +164,13 @@
       ],
       "number": 5094,
       "title": "feat(FAR-3815): surface unattributed pre-auth errors in the admin error viewer"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 5,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "docs/far-3848-upgrade-backup-ack-refresh",
       "head_sha": "f9bf297edd76be6e0349b85212586510bc05fae0",
@@ -192,6 +199,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-02T09:31:53Z",
+  "updated_at": "2027-01-02T09:31:56Z",
   "version": 1
 }
