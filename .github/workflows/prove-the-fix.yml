@@ -33,7 +33,8 @@
 # as any PR.
 on:
   pull_request:
-    branches: [main]
+    # No base-branch filter (FAR-3843): a stacked PR whose base is a feature
+    # branch must run the same PR gates as a main-based PR.
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
