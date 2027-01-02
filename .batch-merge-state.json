@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "62d076c5ac3beccbe4ed9efa665cc0fb50f73a4f",
   "batch_head_sha": "bb87bfd75dd9d7f0b4ceb8d5c882a9946d4d692e",
   "batch_id": "1798884210-d6728e30",
@@ -15,7 +15,6 @@
       "pr_number": 5099
     }
   ],
-  "continuation_run_id": "da9576a5-5f18-4c75-8176-578c04bfaa12",
   "created_at": "2027-01-02T10:03:30Z",
   "deterministic_repair": {
     "at": "2027-01-02T11:08:04Z",
@@ -29,7 +28,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2027-01-02T10:38:18Z",
+  "dispatched_at": "2027-01-02T11:12:36Z",
   "excluded": [
     {
       "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
@@ -134,37 +133,6 @@
       "title": "chore(FAR-3849): FAR-3831 review nits for backup gate docs, tests and wording"
     }
   ],
-  "failed_at": "2027-01-02T11:07:31Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 165027886994,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 165027930853,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 165027886994,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 165027930853,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 53285736098
-  },
   "included": [
     {
       "head_ref": "deliver/far-3563-review-pr-final",
@@ -185,9 +153,10 @@
     "batch_size": 1,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    53282132295
+    53282132295,
+    53285736098
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -238,25 +207,8 @@
     }
   ],
   "repair_commit": "bb87bfd75dd9d7f0b4ceb8d5c882a9946d4d692e",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 53285736098
-  },
-  "run_id": 53285736098,
-  "updated_at": "2027-01-02T11:12:33Z",
-  "validation_conclusion": "failure",
+  "run_id": 53289308769,
+  "updated_at": "2027-01-02T11:13:07Z",
   "validation_pr_number": 5101,
   "version": 1
 }
