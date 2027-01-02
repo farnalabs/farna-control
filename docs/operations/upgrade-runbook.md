@@ -689,7 +689,10 @@ own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 
 The Kubernetes reference topology is rehearsed by the kind failure-injection
 harness ([failure-injection-rehearsal.md](failure-injection-rehearsal.md),
-FAR-3140). Measured on 2026-12-19 on the chart default shape (two backend
+FAR-3140). These measurements predate FAR-1626: current code records a hard
+worker kill as `harness.worker_lost` and applies the pipeline's
+`lost_run_policy` (`fail` by default, or a bounded `requeue`). Measured on
+2026-12-19 on the chart default shape (two backend
 pods spread across two nodes, PDB `minAvailable: 1`, `maxSurge: 1` /
 `maxUnavailable: 0`, backend grace 60s, worker grace 180s, shared evidence-key
 Secret; the fixture runs single-instance Postgres 16 and Redis 8

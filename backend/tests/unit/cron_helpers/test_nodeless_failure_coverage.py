@@ -43,6 +43,8 @@ def _row(claim_count: int, retry_policy: Any = None, *, checkpoints_absent: bool
         # counter equals the claim count.
         execution_attempt_count=claim_count,
         retry_policy=retry_policy,
+        lost_run_policy="requeue",
+        lost_run_requeue_limit=4,
         node_token_usage=None,
         outputs_absent=True,
         checkpoints_absent=checkpoints_absent,
@@ -52,15 +54,13 @@ def _row(claim_count: int, retry_policy: Any = None, *, checkpoints_absent: bool
     )
 
 
-def _settings(saq_nodeless_redispatch_budget: int = 4) -> MagicMock:
-    settings = MagicMock()
-    settings.saq_nodeless_redispatch_budget = saq_nodeless_redispatch_budget
-    return settings
+def _settings() -> MagicMock:
+    return MagicMock()
 
 
 @pytest.fixture
 def budget_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The SAQ_NODELESS_REDISPATCH_BUDGET default path (4)."""
+    """The settings double path for the lost-run-policy tests."""
     monkeypatch.setattr(ch, "get_settings", lambda: _settings())
 
 
@@ -79,10 +79,9 @@ class TestFailureCoverageCarveOut:
         assert ch._should_redispatch_nodeless(_row(4, FAILURE_POLICY)) is False
 
     def test_bounded_by_policy_budget_not_config_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Even with the configurable budget raised well above the policy, the
-        carve-out stops at the policy's own max_retries (no aggregate cap is
-        introduced; the setting stays a per-run default for policy-less runs)."""
-        monkeypatch.setattr(ch, "get_settings", lambda: _settings(saq_nodeless_redispatch_budget=10))
+        """The carve-out stops at the policy's own max_retries (no aggregate
+        cap is introduced; policy-less rows use the pipeline lost-run policy)."""
+        monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(_row(4, FAILURE_POLICY)) is False
 
     def test_zero_max_retries_terminal_fails(self, budget_default: None) -> None:
@@ -136,16 +135,16 @@ class TestPreservedBehaviour:
 
     def test_missing_on_uses_shared_matcher_not_budget_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """FAR-649: an absent `on` with a valid budget is ALL-events coverage —
-        the POLICY budget (3) is the binding bound, not the configurable
-        budget-default: with the default raised to 10, execution 4 still
-        terminal-fails (4 > 3) where the budget-default would allow it."""
-        monkeypatch.setattr(ch, "get_settings", lambda: _settings(saq_nodeless_redispatch_budget=10))
+        the POLICY budget (3) is the binding bound, not the lost-run policy
+        bound: execution 4 terminal-fails (4 > 3) while the fixture
+        lost_run_requeue_limit 4 would allow claim_count 4."""
+        monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         policy = {"max_retries": 3}
         assert ch._should_redispatch_nodeless(_row(3, policy)) is True
         assert ch._should_redispatch_nodeless(_row(4, policy)) is False
 
     def test_policy_less_uses_budget_default(self, budget_default: None) -> None:
-        """No policy at all: the configurable budget path is untouched."""
+        """No retry policy: the fixture lost-run policy (requeue limit 4) applies."""
         assert ch._should_redispatch_nodeless(_row(4)) is True
         assert ch._should_redispatch_nodeless(_row(5)) is False
 

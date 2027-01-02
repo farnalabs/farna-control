@@ -48,6 +48,10 @@ Two gates decide which path a run takes, and neither is optional:
   run is left untouched and falls back to the heartbeat-TTL sweeps, so the
   failure mode is always "wait for the backstop", never "re-dispatch against
   a live predecessor".
+* LOST-RUN POLICY. The default ``fail`` terminal-fails the run in
+  place with ``harness.worker_lost``; ``requeue`` permits a re-run only while
+  ``claim_count <= lost_run_requeue_limit`` (hard bounded 1..5) and never
+  bypasses the gates below.
 * IDEMPOTENCY + RETRY POLICY (the requeue gate). The reset puts the row on
   ``dispatcher_reconcile``'s capacity-deferred leg (``pending`` +
   ``dispatched_at IS NULL``), which re-dispatches as ``execute_run`` — a
@@ -60,9 +64,10 @@ Two gates decide which path a run takes, and neither is optional:
   is terminal-failed in place. A genuinely pre-node run (the shared
   ``cron_helpers._is_nodeless_zombie_row`` zero-node premise, re-checked row
   side — checkpoints / ``__final__`` output / live dispatch marker) keeps the
-  exact sibling decision ``_should_redispatch_nodeless``: budget-default
-  repair within ``SAQ_NODELESS_REDISPATCH_BUDGET``, terminal-fail when an
-  explicit policy covers neither the stall nor the failure class. Both
+  exact sibling decision ``_should_redispatch_nodeless``: the pipeline's
+  explicit ``lost_run_policy`` decides whether the lost run is requeued or
+  terminal-failed, and an explicit ``retry_policy`` covering neither the stall
+  nor the failure class terminal-fails it. Both
   terminal outcomes are the same terminal state the age backstop would
   eventually reach (~2 hours later, as a misattributed ``no_progress``),
   reached promptly and truthfully instead.
@@ -71,7 +76,11 @@ Re-queueing a node-started run re-runs the interrupted node (E2B sandbox work
 already done is lost unless re-attached) — the ticket's sanctioned outcome
 ("re-dispatched within the ~1-minute window if loss is unavoidable"). Per-
 pipeline control of that requeue (default ``fail``) is FAR-1626's safety net,
-not this module's; the handback itself must happen promptly regardless.
+applied here as the FIRST gate of the decision: the pipeline's
+``lost_run_policy`` must be ``requeue`` and ``claim_count`` must be within
+``lost_run_requeue_limit`` (1..5); otherwise the run terminal-fails in place
+with ``harness.worker_lost``. The handback itself must happen promptly
+regardless.
 
 Never raises into the shutdown path (except ``CancelledError``): a failed
 handback is logged loudly and the run falls back to the pre-existing
@@ -332,15 +341,19 @@ async def _load_handback_row(
             Run.dispatch_phase,
             Run.node_attempt_count,
             # FAR-2076: the ONE execution measure. The handback's retry budget
-            # compares against this, never against claim_count (which grows on
-            # capacity-demoted and resume claims — and is not selected at all,
-            # because no reader consumes it).
+            # compares against this for the retry_policy budget; the FAR-1626
+            # lost-run bound compares claim_count against the pipeline limit.
             Run.execution_attempt_count,
+            Run.claim_count,
+            Run.dispatcher,
+            Run.saq_job_id,
             Run.node_token_usage,
             Run.started_at,
             Run.dispatched_at,
             Run.sandbox_dispatch_state,
             Pipeline.retry_policy,
+            Pipeline.lost_run_policy,
+            Pipeline.lost_run_requeue_limit,
             PipelineSnapshot.graph_json,
             observed_activity,
             _final_row_absent_expr().label("outputs_absent"),
@@ -358,11 +371,16 @@ async def _load_handback_row(
         dispatch_phase=values["dispatch_phase"],
         node_attempt_count=values["node_attempt_count"],
         execution_attempt_count=values["execution_attempt_count"],
+        claim_count=values["claim_count"],
+        dispatcher=values["dispatcher"],
+        saq_job_id=values["saq_job_id"],
         node_token_usage=values["node_token_usage"],
         started_at=values["started_at"],
         dispatched_at=values["dispatched_at"],
         sandbox_dispatch_state=values["sandbox_dispatch_state"],
         retry_policy=values["retry_policy"],
+        lost_run_policy=values["lost_run_policy"],
+        lost_run_requeue_limit=values["lost_run_requeue_limit"],
         observed_activity=bool(values["observed_activity"]),
         outputs_absent=bool(values["outputs_absent"]),
         checkpoints_absent=bool(values["checkpoints_absent"]),
@@ -376,8 +394,8 @@ def _node_started_budget_allows(row: Any) -> tuple[bool, str]:
     Never-retry veto, matching the sibling legs' vocabulary (FAR-733/1088):
     an absent/malformed policy, or the empty ``{}`` column default (no
     policy object at all), is NOT a never-retry decision — it falls through
-    to the handback's sanctioned default requeue (FAR-1626's per-pipeline
-    control is not implemented yet). ANY non-empty policy — including an
+    to the pipeline's lost_run_policy decision, which is now the first gate
+    (default ``fail``, FAR-1626). ANY non-empty policy — including an
     explicit empty ``on`` (the FAR-525 GUI's inert no-op panel save) and one
     with no ``max_retries`` key at all — is a budget: it is bounded by the
     shared ``1 + max_retries`` ceiling (an absent budget reads as ``0``, one
@@ -435,37 +453,23 @@ def _node_started_budget_allows(row: Any) -> tuple[bool, str]:
     return True, ""
 
 
-def _worker_lost_attempt_cap_reached(row: Any) -> tuple[bool, str]:
-    """Whether the worker-loss class's registry execution cap refuses a re-run."""
-    from farna.core.cron_helpers import _spent_class_attempt_cap
-    from farna.core.retry_budget import retry_executions_consumed
-
-    consumed = retry_executions_consumed(
-        execution_attempt_count=getattr(row, "execution_attempt_count", 0),
-    )
-    cap = _spent_class_attempt_cap(WORKER_LOST_ERROR_CODE, consumed)
-    if cap is None:
-        return False, ""
-    return True, f"error class attempt cap reached (attempt {consumed} >= cap {cap} for {WORKER_LOST_ERROR_CODE})"
-
-
 def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
-    """Does the retry policy and the worker-loss class cap allow a re-run (M1)?
+    """Does the pipeline ``retry_policy`` budget allow a re-run (M1)?"""
+    return _node_started_budget_allows(row)
 
-    The pipeline ``retry_policy`` budget gates the re-run
-    (:func:`_node_started_budget_allows`), and the ``harness.worker_lost``
-    registry execution cap bounds it independently: the cap counts executions
-    STARTED, so once ``execution_attempt_count`` has reached the class
-    ``max_attempts`` no further re-execution is granted, whatever policy budget
-    remains.
-    """
-    budget_ok, budget_reason = _node_started_budget_allows(row)
-    if not budget_ok:
-        return False, budget_reason
-    cap_reached, cap_reason = _worker_lost_attempt_cap_reached(row)
-    if cap_reached:
-        return False, cap_reason
-    return True, ""
+
+def _lost_run_policy_refusal(row: Any) -> str:
+    """The reason a lost run is not requeued under the pipeline's lost-run policy."""
+    from farna.lost_run_policy import LOST_RUN_POLICY_REQUEUE, resolve_lost_run_policy
+
+    policy, limit = resolve_lost_run_policy(
+        getattr(row, "lost_run_policy", None),
+        getattr(row, "lost_run_requeue_limit", None),
+    )
+    if policy != LOST_RUN_POLICY_REQUEUE:
+        return "the pipeline lost-run policy is 'fail' (the default); a lost run is not re-executed unless the pipeline opts in with lost_run_policy='requeue'"
+    claim_count = getattr(row, "claim_count", None)
+    return f"lost-run requeue limit reached (claim_count={claim_count} > lost_run_requeue_limit={limit})"
 
 
 def _handback_decision(row: Any, graph_json: Any) -> _HandbackDecision:
@@ -484,16 +488,32 @@ def _handback_decision(row: Any, graph_json: Any) -> _HandbackDecision:
        re-queue only when the graph is idempotent (FAR-295) AND the retry
        policy allows the re-run; otherwise terminal-fail in place.
 
-    The ``harness.worker_lost`` registry execution cap refuses the re-run on
-    both arms once the execution attempt count has reached the cap.
+    FAR-1626's per-pipeline lost-run policy is evaluated first: default
+    ``fail`` refuses both arms, and ``requeue`` refuses once ``claim_count``
+    exceeds ``lost_run_requeue_limit``.
     """
     from farna.core.cron_helpers import _is_nodeless_zombie_row, _should_redispatch_nodeless
     from farna.core.pipeline_engine.executor import _graph_is_idempotent
+    from farna.lost_run_policy import lost_run_should_requeue
 
     graph = graph_json if isinstance(graph_json, dict) else None
     graph_idempotent = _graph_is_idempotent(graph)
     policy_ok, policy_reason = _node_started_policy_allows(row)
     node_start_safe = graph_idempotent and policy_ok
+
+    # FAR-1626: the pipeline's explicit lost-run policy is the first gate. The
+    # default 'fail' never re-executes; 'requeue' re-dispatches only while
+    # claim_count is within the hard-bounded lost_run_requeue_limit.
+    if not lost_run_should_requeue(
+        getattr(row, "lost_run_policy", None),
+        getattr(row, "lost_run_requeue_limit", None),
+        getattr(row, "claim_count", None),
+    ):
+        return _HandbackDecision(
+            may_requeue=False,
+            node_start_safe=False,
+            reason=_lost_run_policy_refusal(row),
+        )
 
     # Durable evidence wins before every requeue arm, including a row that
     # otherwise satisfies the zero-node premise. Re-running after any observed
@@ -504,10 +524,6 @@ def _handback_decision(row: Any, graph_json: Any) -> _HandbackDecision:
             node_start_safe=False,
             reason="durable sandbox activity was observed; terminalisation is safer than re-execution",
         )
-
-    cap_reached, cap_reason = _worker_lost_attempt_cap_reached(row)
-    if cap_reached:
-        return _HandbackDecision(may_requeue=False, node_start_safe=False, reason=cap_reason)
 
     # age_minutes=0 disables ONLY the age leg (a shutdown hands back runs of
     # ANY age); the in-flight shield leg inside _is_nodeless_zombie_row stays
@@ -659,6 +675,72 @@ async def _handback_org(
     return handed_back, skipped, terminals, handed_back_entries
 
 
+async def _record_handback_lost_event(
+    async_engine: AsyncEngine,
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+    *,
+    action: str,
+    error_detail: str,
+) -> None:
+    """Record the FAR-1626 loss / requeue audit events for one handed-back run (fail-open)."""
+    from farna.core.audit_logger.background import append_background_audit_event
+    from farna.core.pipeline_execution import engine_session_factory
+    from farna.db.models.pipeline import Pipeline
+    from farna.db.models.run import Run
+    from farna.lost_run_policy import RUN_REQUEUED_EVENT, RUN_WORKER_LOST_EVENT, lost_run_event_payload
+
+    try:
+        from farna.db.rls import set_rls_org
+
+        factory = engine_session_factory(async_engine)
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            row = (
+                await session.execute(
+                    select(
+                        Run.id,
+                        Run.pipeline_id,
+                        Run.claim_count,
+                        Pipeline.lost_run_policy,
+                        Pipeline.lost_run_requeue_limit,
+                    )
+                    .join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
+                    .where(Run.id == run_id)
+                )
+            ).one_or_none()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("worker_handoff.lost_run_audit_read_failed run=%s", run_id, exc_info=True)
+        return
+    if row is None:
+        return
+    payload = lost_run_event_payload(
+        run_id=run_id,
+        pipeline_id=row.pipeline_id,
+        policy=getattr(row, "lost_run_policy", None),
+        requeue_limit=getattr(row, "lost_run_requeue_limit", None),
+        claim_count=row.claim_count,
+        action=action,
+        error_code=WORKER_LOST_ERROR_CODE,
+        error_detail=error_detail,
+        actor_source="worker_handoff",
+    )
+    event_types = (RUN_WORKER_LOST_EVENT, RUN_REQUEUED_EVENT) if action == "requeued" else (RUN_WORKER_LOST_EVENT,)
+    for event_type in event_types:
+        await append_background_audit_event(
+            factory,
+            org_id=org_id,
+            event_type=event_type,
+            resource_type="run",
+            resource_id=run_id,
+            actor_source="worker_handoff",
+            payload_json=payload,
+            log_key="worker_handoff.lost_run_audit_failed",
+        )
+
+
 async def _close_handed_back_attempts(
     async_engine: AsyncEngine,
     entries: list[InFlightRun],
@@ -685,6 +767,7 @@ async def _close_handed_back_attempts(
             terminal_reason=ATTEMPT_TERMINAL_REASON_WORKER_LOST,
             error_code=WORKER_LOST_ERROR_CODE,
         )
+        await _record_handback_lost_event(async_engine, entry.run_id, entry.org_id, action="requeued", error_detail=WORKER_LOST_DETAIL)
 
 
 async def _terminalise_entry(
@@ -744,6 +827,13 @@ async def _terminalise_entry(
             str(entry.run_id),
             str(entry.org_id),
             error_code=WORKER_LOST_ERROR_CODE,
+            error_detail=f"{WORKER_LOST_NOT_REQUEUED_DETAIL}{reason}.",
+        )
+        await _record_handback_lost_event(
+            async_engine,
+            entry.run_id,
+            entry.org_id,
+            action="failed",
             error_detail=f"{WORKER_LOST_NOT_REQUEUED_DETAIL}{reason}.",
         )
         return 1, 0

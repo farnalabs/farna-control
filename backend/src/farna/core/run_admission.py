@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import DateTime, Integer, and_, bindparam, func, or_, select, text
+from sqlalchemy import DateTime, and_, bindparam, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
@@ -260,42 +260,19 @@ async def evaluate_gate_claim_admission(
     return GateClaimAdmission(allowed=used < limit, used=used, limit=int(limit))
 
 
-# heartbeat_stale is the FAR-604 P1 code for the heartbeat-stale slot
-# force-release: DISTINCT from worker_lost (which maps to
-# harness.dispatch_failed — "never dispatched") so analytics can tell a run
-# that never started from one that was dispatched and then went silent. The
-# raw spelling is canonicalized via LEGACY_ALIASES in error_codes.py to the
-# registered ``harness.heartbeat_stale`` entry (never harness.unknown). The
-# synthetic error_detail is safe: the daily-watcher hang-death detector keys
-# on error_code == 'node_cancelled' ONLY (FAR-164), so a string detail here
-# can never be miscounted as a hang.
-_SLOT_RELEASE_DETAIL = "Slot reconciliation: heartbeat stale past threshold; pipeline slot force-released (FAR-604)."
-
-_HEARTBEAT_STALE_ERROR_CODE = "harness.heartbeat_stale"
-
-# FAR-779 / FAR-812: heartbeat-stale auto-retry budget for this sweep lives in
-# settings as HEARTBEAT_STALE_RETRY_BUDGET (default 3 since FAR-812, was 1).
-# A ``running`` run swept as heartbeat-stale is RESET to ``pending`` for
-# re-dispatch (clearing ``dispatched_at``/``dispatcher``/``heartbeat_at``) so
-# ``dispatcher_reconcile`` re-dispatches it on its next 60s tick — while its
-# claim_count is within budget. The budget is checked against
-# ``runs.claim_count``: each SAQ dequeue+claim increments it, so a run claimed
-# N times that still goes heartbeat-stale is genuinely stuck and is
-# terminal-failed once claim_count EXCEEDS the budget. A zero-node run is
-# always safe to re-dispatch (nothing can double-execute); the budget absorbs a
-# transient dispatch wobble so a task that never started is not lost.
-# FAR-1649 qa iteration 2 (finding 5): the "zero-node run is always safe"
-# premise does NOT hold for a durably node-STARTED run
-# (``dispatch_phase='first_node_dispatched'``) — re-dispatching it re-executes
-# the started node. The sweep's UPDATE therefore excludes that class from the
-# RETRY-RESET arm only: such a row is never reset to ``pending`` (which would
-# admit it to the reconcile re-dispatch legs). The TERMINAL-FAIL arm still
-# collects it once its claim budget is exhausted — terminal-fail re-executes
-# nothing, and excluding it there too would only delay the pipeline-slot
-# release by the age gate's window (~105 min under shipped defaults) while
-# proving nothing extra. Until the budget exhausts, the row stays ``running``
-# for the in-process watchdogs and, once dead, the reconcile age gate's
-# truthful ``run.no_progress`` (whose detail carries the phase).
+# FAR-1626: a heartbeat-stale ``running`` run is a LOST run. Its terminal code
+# is the truthful ``harness.worker_lost`` (the same canonical code the FAR-1627
+# worker-shutdown handback stamps), and the detail names the lost worker
+# (dispatcher / saq_job_id). Whether it is reset to ``pending`` for re-dispatch
+# or terminal-failed is the PIPELINE's explicit policy:
+# ``lost_run_policy='requeue'`` resets it while
+# ``claim_count <= lost_run_requeue_limit`` (node-started rows excepted —
+# re-dispatching a started node re-executes it, FAR-1649), and the default
+# ``fail`` terminal-fails it immediately. The global
+# HEARTBEAT_STALE_RETRY_BUDGET knob is retired; the pipeline policy is the bound.
+_WORKER_LOST_ERROR_CODE = "harness.worker_lost"
+_LOST_RUN_DETAIL_PREFIX = "Worker lost: the worker executing this run was lost"
+_REQUEUE_DECISION_SQL = "(COALESCE(p.lost_run_policy, 'fail') = 'requeue' AND r.claim_count >= 1 AND COALESCE(p.lost_run_requeue_limit, 0) >= r.claim_count AND (r.dispatch_phase IS NULL OR r.dispatch_phase <> :first_node_phase))"
 
 
 async def _advance_released_run(async_engine: AsyncEngine, run_id: uuid.UUID, org_id: uuid.UUID) -> None:
@@ -412,32 +389,31 @@ _PARK_RUNS_SQL = text(
 )
 
 _RECONCILE_RUNS_SQL = text(
-    "UPDATE runs SET "
-    "status = CASE "
-    "  WHEN claim_count <= :retry_budget AND (:attempt_cap IS NULL OR COALESCE(execution_attempt_count, 0) < :attempt_cap) THEN 'pending' "
-    "  ELSE 'failed' "
-    "END, "
-    "error_code = 'harness.heartbeat_stale', "
-    "error_detail = :detail, "
-    "completed_at = CASE "
-    "  WHEN claim_count <= :retry_budget AND (:attempt_cap IS NULL OR COALESCE(execution_attempt_count, 0) < :attempt_cap) THEN NULL "
-    "  ELSE now() "
-    "END, "
-    "dispatched_at = NULL, "
-    "dispatcher = NULL, "
-    "heartbeat_at = NULL "
-    "WHERE status = 'running' "
-    "AND organisation_id = :oid "
-    "AND cancellation_requested = false "
-    "AND COALESCE(heartbeat_at, started_at, created_at) "
-    "    < now() - (:stale_seconds * interval '1 second') "
-    "AND (claim_count > :retry_budget "
-    "     OR (:attempt_cap IS NOT NULL AND COALESCE(execution_attempt_count, 0) >= :attempt_cap) "
-    "     OR dispatch_phase IS NULL "
-    "     OR dispatch_phase <> :first_node_phase) "
-    "RETURNING id, organisation_id, pipeline_id, claim_count, execution_attempt_count"
-).bindparams(
-    bindparam("attempt_cap", type_=Integer),
+    (
+        "UPDATE runs AS r SET "  # nosec B608 - concatenates module constants only (never caller data)
+        "status = CASE WHEN __REQUEUE_DECISION__ THEN 'pending' ELSE 'failed' END, "
+        "error_code = 'harness.worker_lost', "
+        "error_detail = :detail_prefix "
+        "  || ' (heartbeat stale past ' || :stale_seconds_text || 's; dispatcher=' || COALESCE(r.dispatcher, 'not recorded') "
+        "  || ', saq_job_id=' || COALESCE(r.saq_job_id, 'not recorded') || '); ' "
+        "  || CASE WHEN __REQUEUE_DECISION__ THEN 'requeued for re-dispatch' ELSE 'terminal-failed without re-dispatch' END "
+        "  || ' (lost_run_policy=' || COALESCE(p.lost_run_policy, 'fail') "
+        "  || ', lost_run_requeue_limit=' || CAST(COALESCE(p.lost_run_requeue_limit, 1) AS text) "
+        "  || ', claim_count=' || CAST(r.claim_count AS text) || ').', "
+        "completed_at = CASE WHEN __REQUEUE_DECISION__ THEN NULL ELSE now() END, "
+        "dispatched_at = NULL, "
+        "dispatcher = NULL, "
+        "heartbeat_at = NULL "
+        "FROM pipelines AS p "
+        "WHERE r.pipeline_id = p.id "
+        "AND r.status = 'running' "
+        "AND r.organisation_id = :oid "
+        "AND r.cancellation_requested = false "
+        "AND COALESCE(r.heartbeat_at, r.started_at, r.created_at) "
+        "    < now() - (:stale_seconds * interval '1 second') "
+        "RETURNING r.id, r.organisation_id, r.pipeline_id, r.claim_count, r.error_detail AS lost_detail, r.status AS new_status, "
+        "p.lost_run_policy AS lost_run_policy, p.lost_run_requeue_limit AS lost_run_requeue_limit"
+    ).replace("__REQUEUE_DECISION__", _REQUEUE_DECISION_SQL)
 )
 
 #: FAR-2005: the floor (seconds) of the terminal-fail-only dead-heartbeat
@@ -462,12 +438,11 @@ DEAD_HEARTBEAT_REAP_MIN_MISSED_BEATS = 5
 #: ``run_admission`` is reachable from the API layer).
 _DEFAULT_RUN_HEARTBEAT_SECONDS = 30
 
-#: Synthetic detail stamped on a dead-heartbeat reap. Names BOTH the evidence
-#: (the executor stopped heartbeating) and the deliberate absence of a
-#: re-dispatch (a started node may already have executed side effects —
-#: FAR-1649), so an operator reading the row alone cannot mistake it for a
-#: pipeline code failure.
-_DEAD_HEARTBEAT_REAP_DETAIL = "Slot reconciliation: node started (dispatch_phase=first_node_dispatched) but its executor stopped heartbeating past the dead-heartbeat bound; run terminal-failed without re-dispatch (a started node may already have executed side effects — FAR-1649; FAR-2005)."
+#: Prefix of the synthetic detail stamped on a dead-heartbeat reap. The SQL
+#: appends the lost worker identity (dispatcher / saq_job_id), the short bound
+#: and the deliberate absence of a re-dispatch, so an operator reading the row
+#: alone cannot mistake it for a pipeline code failure.
+_DEAD_HEARTBEAT_REAP_DETAIL_PREFIX = "Worker lost: the worker executing this run was lost"
 
 # FAR-2005 — the terminal-fail-ONLY arm split out of ``_RECONCILE_RUNS_SQL``.
 #
@@ -517,15 +492,8 @@ _DEAD_HEARTBEAT_REAP_DETAIL = "Slot reconciliation: node started (dispatch_phase
 # * ``cancellation_requested = false`` — parity with the sibling arm; the
 #   cancel path owns a cancellation-requested row.
 #
-# The recorded code is the registered canonical ``harness.heartbeat_stale``
-# (the sibling arm writes the same canonical value; the legacy raw
-# ``heartbeat_stale`` alias still resolves to it at the read boundary,
-# guidance: "Heartbeat stale past threshold; concurrency slot force-released by
-# reconciliation"). That is the established ``harness.*`` vocabulary for this
-# outcome: it names a harness/executor failure, NOT a pipeline code failure, and
-# is distinct from ``harness.dispatch_failed`` ("never dispatched") and
-# ``harness.worker_lost`` ("worker shut down, handed back for re-dispatch" —
-# wrong for a terminal reap). No new vocabulary value is introduced.
+# The recorded code is ``harness.worker_lost`` — the truthful lost-worker
+# class, distinct from ``harness.dispatch_failed`` ("never dispatched").
 #
 # The cutoff and completion time are bound datetimes (not ``now()`` arithmetic)
 # so the predicate is executable under the in-memory SQLite fixture, which is
@@ -534,8 +502,11 @@ _DEAD_HEARTBEAT_REAP_DETAIL = "Slot reconciliation: node started (dispatch_phase
 _REAP_DEAD_HEARTBEAT_NODE_STARTED_SQL = text(
     "UPDATE runs SET "
     "status = 'failed', "
-    "error_code = 'harness.heartbeat_stale', "
-    "error_detail = :detail, "
+    "error_code = 'harness.worker_lost', "
+    "error_detail = :detail_prefix "
+    "  || ' (node started, executor stopped heartbeating past ' || :dead_heartbeat_seconds_text || 's; dispatcher=' "
+    "  || COALESCE(dispatcher, 'not recorded') || ', saq_job_id=' || COALESCE(saq_job_id, 'not recorded') || '); ' "
+    "  || 'terminal-failed without re-dispatch (a started node may already have executed side effects — FAR-1649; FAR-2005; FAR-1626).', "
     "completed_at = :completed_at, "
     "dispatched_at = NULL, "
     "dispatcher = NULL, "
@@ -547,12 +518,8 @@ _REAP_DEAD_HEARTBEAT_NODE_STARTED_SQL = text(
     "AND dispatch_phase = :first_node_phase "
     "AND guardrail_override_resume_pending = false "
     "AND COALESCE(heartbeat_at, started_at, created_at) < :dead_heartbeat_cutoff "
-    "RETURNING id, organisation_id, pipeline_id, claim_count, dispatch_phase"
+    "RETURNING id, organisation_id, pipeline_id, claim_count, dispatch_phase, error_detail AS lost_detail, status AS new_status"
 ).bindparams(
-    # Explicit DateTime types: the parameters are datetimes, and an untyped
-    # bind on the SQLite test dialect falls through to sqlite3's deprecated
-    # default datetime adapter (an error under the suite's `filterwarnings`).
-    # The production dialects are unaffected.
     bindparam("dead_heartbeat_cutoff", type_=DateTime(timezone=True)),
     bindparam("completed_at", type_=DateTime(timezone=True)),
 )
@@ -839,7 +806,6 @@ async def _reconcile_one_org(
     org_id: uuid.UUID,
     *,
     window: int,
-    retry_budget: int,
     dead_heartbeat_seconds: int,
     released: list[Any],
     retried: list[Any],
@@ -847,26 +813,23 @@ async def _reconcile_one_org(
 ) -> None:
     """Sweep one org's stale ``running`` runs inside its bounded transaction.
 
-    FAR-2005: the terminal-fail-only dead-heartbeat reap runs FIRST, so the
-    shorter (stronger) evidence wins over the legacy 30-min arm — a
-    node-started row past the short bound is terminal-failed rather than
-    waiting for the legacy window (or, when in-budget, the node deadline).
+    FAR-2005: the dead-heartbeat reap runs FIRST, so the shorter (stronger)
+    evidence wins over the legacy 30-min arm — a node-started row past the
+    short bound is terminal-failed rather than waiting for the legacy window.
     Both statements run in the SAME org transaction, so a row touched by the
     reap is already ``failed`` when the legacy UPDATE evaluates it.
 
-    The heartbeat-stale reset is bounded by both ``claim_count <= retry_budget``
-    and the heartbeat-stale class's registry execution cap: the UPDATE binds
-    the resolved cap and a row at or above it is terminal-failed, matching the
-    same predicate the row classification applies.
+    FAR-1626: the legacy arm joins each run's pipeline policy. A row is reset
+    to ``pending`` for re-dispatch only when its pipeline sets
+    ``lost_run_policy='requeue'`` with ``claim_count <= lost_run_requeue_limit``
+    and the row is not node-started; every other stale row terminal-fails with
+    ``harness.worker_lost``. The UPDATE's own ``RETURNING r.status`` is the
+    classification (``pending`` = retried, ``failed`` = released).
 
     A bounded-wait expiry (SQLSTATE 55P03) is SKIPPED with a WARNING (the org
     transaction rolled back whole); every other failure re-raises into the
     ``SlotReconciliationError`` contract.
     """
-    from farna.core.cron_helpers import _class_attempt_cap, _spent_class_attempt_cap
-    from farna.core.retry_budget import retry_executions_consumed
-
-    heartbeat_attempt_cap = _class_attempt_cap(_HEARTBEAT_STALE_ERROR_CODE)
     now = datetime.now(UTC)
     try:
         async with _org_lock_bounded_conn(async_engine, org_id) as conn:
@@ -883,7 +846,8 @@ async def _reconcile_one_org(
                     "first_node_phase": PHASE_FIRST_NODE_DISPATCHED,
                     "dead_heartbeat_cutoff": now - timedelta(seconds=dead_heartbeat_seconds),
                     "completed_at": now,
-                    "detail": _DEAD_HEARTBEAT_REAP_DETAIL,
+                    "detail_prefix": _DEAD_HEARTBEAT_REAP_DETAIL_PREFIX,
+                    "dead_heartbeat_seconds_text": str(dead_heartbeat_seconds),
                 },
             )
             # RETURNING only ever yields node-started rows; this re-check
@@ -895,16 +859,13 @@ async def _reconcile_one_org(
                 {
                     "oid": str(org_id),
                     "stale_seconds": window,
-                    "detail": _SLOT_RELEASE_DETAIL,
-                    "retry_budget": retry_budget,
-                    "attempt_cap": heartbeat_attempt_cap,
+                    "stale_seconds_text": str(window),
+                    "detail_prefix": _LOST_RUN_DETAIL_PREFIX,
                     "first_node_phase": PHASE_FIRST_NODE_DISPATCHED,
                 },
             )
             for row in result.all():
-                consumed = retry_executions_consumed(execution_attempt_count=getattr(row, "execution_attempt_count", 0))
-                cap_spent = _spent_class_attempt_cap(_HEARTBEAT_STALE_ERROR_CODE, consumed)
-                if getattr(row, "claim_count", 0) <= retry_budget and cap_spent is None:
+                if getattr(row, "new_status", None) == "pending":
                     retried.append(row)
                 else:
                     released.append(row)
@@ -922,12 +883,90 @@ async def _reconcile_one_org(
         # never a silent no-op. Other SQLSTATEs are not lock timeouts and
         # re-raise into the failure contract above.
         _log.warning(
-            "slot_reconciliation.org_lock_timeout org=%s stale_seconds=%d retry_budget=%d (SQLSTATE 55P03 from the bounded mutation_row_lock_timeout_ms wait) — org transaction rolled back with NO rows swept; the heartbeat-stale runs stay ``running`` and are re-processed by the next sweep tick",
+            "slot_reconciliation.org_lock_timeout org=%s stale_seconds=%d (SQLSTATE 55P03 from the bounded mutation_row_lock_timeout_ms wait) — org transaction rolled back with NO rows swept; the heartbeat-stale runs stay ``running`` and are re-processed by the next sweep tick",
             org_id,
             window,
-            retry_budget,
             exc_info=True,
         )
+
+
+async def _resolve_lost_run_policy(
+    factory: Any,
+    policy_cache: dict[uuid.UUID, tuple[Any, Any]],
+    row: Any,
+) -> tuple[Any, Any]:
+    policy = getattr(row, "lost_run_policy", None)
+    limit = getattr(row, "lost_run_requeue_limit", None)
+    pipeline_id = getattr(row, "pipeline_id", None)
+    if hasattr(row, "lost_run_policy") or pipeline_id is None:
+        return policy, limit
+    if pipeline_id not in policy_cache:
+        from farna.db.models.pipeline import Pipeline
+
+        try:
+            async with factory() as audit_session, audit_session.begin():
+                from farna.db.rls import set_rls_org
+
+                await set_rls_org(audit_session, row.organisation_id)
+                found = (await audit_session.execute(select(Pipeline.lost_run_policy, Pipeline.lost_run_requeue_limit).where(Pipeline.id == pipeline_id))).one_or_none()
+            policy_cache[pipeline_id] = (found[0], found[1]) if found is not None else (None, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            policy_cache[pipeline_id] = (None, None)
+    return policy_cache[pipeline_id]
+
+
+async def _append_lost_run_audit_for_row(
+    factory: Any,
+    row: Any,
+    action: str,
+    policy: Any,
+    limit: Any,
+) -> None:
+    from farna.core.audit_logger.background import append_background_audit_event
+    from farna.lost_run_policy import RUN_REQUEUED_EVENT, RUN_WORKER_LOST_EVENT, lost_run_event_payload
+
+    detail = getattr(row, "lost_detail", None) or "Worker lost."
+    payload = lost_run_event_payload(
+        run_id=row.id,
+        pipeline_id=getattr(row, "pipeline_id", None),
+        policy=policy,
+        requeue_limit=limit,
+        claim_count=getattr(row, "claim_count", 0),
+        action=action,
+        error_code=_WORKER_LOST_ERROR_CODE,
+        error_detail=detail,
+        actor_source="slot_reconciliation",
+    )
+    event_types = (RUN_WORKER_LOST_EVENT, RUN_REQUEUED_EVENT) if action == "requeued" else (RUN_WORKER_LOST_EVENT,)
+    for event_type in event_types:
+        await append_background_audit_event(
+            factory,
+            org_id=row.organisation_id,
+            event_type=event_type,
+            resource_type="run",
+            resource_id=row.id,
+            actor_source="slot_reconciliation",
+            payload_json=payload,
+            log_key="run_admission.lost_run_audit_failed",
+        )
+
+
+async def _record_lost_run_audits(
+    async_engine: AsyncEngine,
+    *,
+    released: list[Any],
+    retried: list[Any],
+    reaped: list[Any],
+) -> None:
+    """Record the FAR-1626 loss and requeue audit events (fail-open per run)."""
+    factory = async_sessionmaker(async_engine, expire_on_commit=False, autocommit=False)
+    policy_cache: dict[uuid.UUID, tuple[Any, Any]] = {}
+    for action, rows in (("failed", released), ("requeued", retried), ("failed", reaped)):
+        for row in rows:
+            policy, limit = await _resolve_lost_run_policy(factory, policy_cache, row)
+            await _append_lost_run_audit_for_row(factory, row, action, policy, limit)
 
 
 async def _finalise_reconciled_runs(
@@ -937,11 +976,10 @@ async def _finalise_reconciled_runs(
     reaped: list[Any],
     *,
     window: int,
-    retry_budget: int,
     dead_heartbeat_seconds: int,
     per_pipeline: Counter[str],
 ) -> None:
-    """Emit the per-run events and advance journeys for terminalised runs."""
+    """Emit the per-run events, audit records and advance journeys for terminalised runs."""
     # Post-release advance — only for terminal-failed runs (FAR-779): retried
     # runs (reset to pending) are NOT terminal and must NOT get their journeys
     # + daily facts advanced — they will be re-dispatched by
@@ -949,14 +987,13 @@ async def _finalise_reconciled_runs(
     for row in released:
         per_pipeline[str(row.pipeline_id)] += 1
         _log.info(
-            "slot_reconciliation.released run=%s pipeline=%s org=%s (heartbeat stale past %ss, claim_count=%d, execution_attempt_count=%s — terminalised: claim_count exceeded budget %d or error-class attempt cap spent)",
+            "slot_reconciliation.released run=%s pipeline=%s org=%s (heartbeat stale past %ss, claim_count=%d — terminalised as %s)",
             row.id,
             row.pipeline_id,
             row.organisation_id,
             window,
             getattr(row, "claim_count", 0),
-            getattr(row, "execution_attempt_count", 0),
-            retry_budget,
+            _WORKER_LOST_ERROR_CODE,
         )
         await _advance_released_run(async_engine, row.id, row.organisation_id)
     # FAR-2005: a node-started run whose executor heartbeat stopped is
@@ -966,25 +1003,26 @@ async def _finalise_reconciled_runs(
     for row in reaped:
         per_pipeline[str(row.pipeline_id)] += 1
         _log.info(
-            "slot_reconciliation.dead_heartbeat_reaped run=%s pipeline=%s org=%s (node-started run, heartbeat stale past %ss, claim_count=%d — terminal-failed without re-dispatch)",
+            "slot_reconciliation.dead_heartbeat_reaped run=%s pipeline=%s org=%s (node-started run, heartbeat stale past %ss, claim_count=%d — terminal-failed as %s without re-dispatch)",
             row.id,
             row.pipeline_id,
             row.organisation_id,
             dead_heartbeat_seconds,
             getattr(row, "claim_count", 0),
+            _WORKER_LOST_ERROR_CODE,
         )
         await _advance_released_run(async_engine, row.id, row.organisation_id)
     for row in retried:
         per_pipeline[str(row.pipeline_id)] += 1
         _log.warning(
-            "slot_reconciliation.retried run=%s pipeline=%s org=%s (heartbeat stale past %ss, claim_count=%d <= budget %d — reset to pending for re-dispatch)",
+            "slot_reconciliation.retried run=%s pipeline=%s org=%s (heartbeat stale past %ss, claim_count=%d — reset to pending for re-dispatch by the pipeline lost_run_policy)",
             row.id,
             row.pipeline_id,
             row.organisation_id,
             window,
             getattr(row, "claim_count", 0),
-            retry_budget,
         )
+    await _record_lost_run_audits(async_engine, released=released, retried=retried, reaped=reaped)
     total_swept = len(released) + len(retried) + len(reaped)
     if total_swept:
         _log.info(
@@ -1010,14 +1048,17 @@ async def reconcile_pipeline_slots(
     a ``max_concurrent_runs`` slot that admission can never reclaim — the
     leaked-slot half of the FAR-604 wedge.
 
-    Per org (RLS-scoped), stale ``running`` rows are terminalised with the
-    FAR-604 P1 code ``heartbeat_stale`` (canonicalized to
-    ``harness.heartbeat_stale`` — distinct from the legacy ``worker_lost``
-    "never dispatched" class); each release is logged with the pipeline id,
-    and journeys + daily facts are advanced post-commit exactly
-    like the legacy stale-run sweep's terminalised rows (fail-open per run).
-    ``awaiting_human`` runs are deliberately NOT swept (a human decision may
-    legitimately take days) and fresh-heartbeat runs are never swept.
+    Per org (RLS-scoped), a stale ``running`` run is a LOST run.
+    Its pipeline's explicit ``lost_run_policy`` decides the outcome: default
+    ``fail`` terminal-fails it with the truthful ``harness.worker_lost`` code
+    and a detail naming the lost worker; ``requeue`` resets it to ``pending``
+    for re-dispatch (clearing ``dispatched_at`` / ``dispatcher`` /
+    ``heartbeat_at``) while ``claim_count <= lost_run_requeue_limit`` (hard
+    bounded 1..5) and the row is not node-started, and terminal-fails it at
+    the bound. Every release is logged with the pipeline id and gets its
+    journey, daily fact and audit events; ``awaiting_human`` runs are
+    deliberately NOT swept (a human decision may legitimately take days) and
+    fresh-heartbeat runs are never swept.
 
     FAR-2005: a node-STARTED run (``dispatch_phase='first_node_dispatched'``,
     ``dispatcher='saq'``) is terminal-failed at a much shorter bound
@@ -1027,9 +1068,6 @@ async def reconcile_pipeline_slots(
     executor is dead (the beat fires regardless of node progress), and
     terminal-failing re-executes nothing, so the FAR-1649 "never re-execute a
     started node" concern does not apply — the arm NEVER resets to ``pending``.
-    The legacy retry-reset/over-budget arm and its node-started exclusion are
-    unchanged; the two arms run in the same per-org transaction with this one
-    first.
 
     Failure contract (FAR-604 F6): the sweep RAISES
     :class:`SlotReconciliationError` on failure (so the SAQ cron's
@@ -1053,16 +1091,15 @@ async def reconcile_pipeline_slots(
 
     Returns ``{"released": int, "retried": int, "reaped": int,
     "per_pipeline": {pipeline_id: count}}``: ``released`` counts heartbeat-stale
-    runs terminal-failed as ``heartbeat_stale`` (``claim_count`` over budget or
-    the heartbeat-stale class execution cap spent), ``retried`` counts those
-    reset to ``pending`` for re-dispatch (``claim_count`` within budget and the
-    class cap not spent), ``reaped`` counts node-started runs terminal-failed at the
-    FAR-2005 short dead-heartbeat bound (never re-dispatched), and
-    ``per_pipeline`` totals all three classes per pipeline.
+    runs terminal-failed as ``harness.worker_lost`` (policy ``fail`` or the
+    requeue limit exceeded), ``retried`` counts those reset to ``pending`` for
+    re-dispatch under the pipeline's ``requeue`` policy, ``reaped`` counts
+    node-started runs terminal-failed at the FAR-2005 short dead-heartbeat
+    bound (never re-dispatched), and ``per_pipeline`` totals all three classes
+    per pipeline.
     """
     settings = get_settings()
     window = stale_seconds if stale_seconds is not None else settings.slot_reconcile_stale_seconds
-    retry_budget = settings.heartbeat_stale_retry_budget
     dead_heartbeat_seconds = dead_heartbeat_reap_seconds()
     released: list[Any] = []
     retried: list[Any] = []
@@ -1077,7 +1114,6 @@ async def reconcile_pipeline_slots(
                 async_engine,
                 org_id,
                 window=window,
-                retry_budget=retry_budget,
                 dead_heartbeat_seconds=dead_heartbeat_seconds,
                 released=released,
                 retried=retried,
@@ -1095,7 +1131,6 @@ async def reconcile_pipeline_slots(
             retried,
             reaped,
             window=window,
-            retry_budget=retry_budget,
             dead_heartbeat_seconds=dead_heartbeat_seconds,
             per_pipeline=per_pipeline,
         )

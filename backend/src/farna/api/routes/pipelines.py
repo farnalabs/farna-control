@@ -209,6 +209,13 @@ from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import Schema
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
+from farna.lost_run_policy import (
+    DEFAULT_LOST_RUN_POLICY,
+    DEFAULT_LOST_RUN_REQUEUE_LIMIT,
+    LOST_RUN_POLICY_VALUES,
+    MAX_LOST_RUN_REQUEUE_LIMIT,
+    MIN_LOST_RUN_REQUEUE_LIMIT,
+)
 from farna.queue_priority import read_pipeline_queue_priority
 from farna.util import sanitise_log_value as _sanitise_log_value
 from farna.util.uuid import coerce_uuid
@@ -224,6 +231,7 @@ _CODE_PIPELINE_LIST = "pipeline.list"
 _CODE_ROUTES_PIPELINES = "routes.pipelines"
 _CODE_PIPELINE_GRAPH_UPDATE = "pipeline.graph.update"
 _CODE_PIPELINE_UPDATE = "pipeline.update"
+_CODE_PIPELINE_CREATE = PIPELINE_CREATE_PERMISSION
 
 _MSG_NOT_TEAM_MEMBER = "Not a member of the team that owns this resource"
 _MSG_NODE_NOT_FOUND = "Node not found"
@@ -890,6 +898,20 @@ class PipelineCreate(TeamVisibilityMixin):
             "pipelines should leave it null."
         ),
     )
+    lost_run_policy: str = Field(
+        default=DEFAULT_LOST_RUN_POLICY,
+        description=(
+            "What happens when a run's worker is lost (worker shutdown, dead/stale heartbeat, "
+            "claimed-but-nodeless zombie). 'fail' (default) terminal-fails the run with the "
+            "truthful worker-loss code and detail; 'requeue' re-dispatches it while claim_count "
+            "is within lost_run_requeue_limit and then terminal-fails at the bound. Requeue "
+            "re-executes the run, so it is only safe for idempotent pipelines."
+        ),
+    )
+    lost_run_requeue_limit: int = Field(
+        default=DEFAULT_LOST_RUN_REQUEUE_LIMIT,
+        description=("Hard-bounded requeue allowance (1..5, default 1) for a lost run. Only meaningful when lost_run_policy is 'requeue'."),
+    )
     run_context_defaults: dict[str, Any] = Field(default_factory=dict)
     config_json: dict[str, Any] = Field(
         default_factory=dict,
@@ -1006,6 +1028,20 @@ class PipelineCreate(TeamVisibilityMixin):
     def _validate_config_json(cls, v: Any) -> dict[str, Any]:
         return _validate_pipeline_config_json(v)
 
+    @field_validator("lost_run_policy")
+    @classmethod
+    def _validate_lost_run_policy(cls, v: str) -> str:
+        from farna.lost_run_policy import normalize_lost_run_policy
+
+        return normalize_lost_run_policy(v)
+
+    @field_validator("lost_run_requeue_limit", mode="before")
+    @classmethod
+    def _validate_lost_run_requeue_limit(cls, v: Any) -> int:
+        from farna.lost_run_policy import normalize_lost_run_requeue_limit
+
+        return normalize_lost_run_requeue_limit(v)
+
 
 class PipelineUpdate(TeamVisibilityMixin):
     name: str | None = Field(None, min_length=1, max_length=255)
@@ -1039,6 +1075,19 @@ class PipelineUpdate(TeamVisibilityMixin):
             "manual/MCP pipelines should leave it null."
         ),
     )
+    lost_run_policy: str | None = Field(
+        None,
+        description=(
+            "What happens when a run's worker is lost. 'fail' (default) terminal-fails with the "
+            "truthful worker-loss code; 'requeue' re-dispatches up to lost_run_requeue_limit and "
+            "then terminal-fails. Omit to leave unchanged; null is rejected (the field always has "
+            "a value). Requeue is only safe for idempotent pipelines."
+        ),
+    )
+    lost_run_requeue_limit: int | None = Field(
+        None,
+        description="Hard-bounded requeue allowance (1..5). Omit to leave unchanged; null is rejected.",
+    )
     run_context_defaults: dict[str, Any] | None = None
     config_json: dict[str, Any] = Field(
         default_factory=dict,
@@ -1065,6 +1114,24 @@ class PipelineUpdate(TeamVisibilityMixin):
         if v is None:
             raise ValueError("stale_run_timeout_minutes cannot be set to null. Use a value >= 1.")
         return v
+
+    @field_validator("lost_run_policy", mode="before")
+    @classmethod
+    def _reject_null_lost_run_policy(cls, v: Any) -> Any:
+        if v is None:
+            raise ValueError("lost_run_policy cannot be set to null. Use 'fail' or 'requeue'.")
+        from farna.lost_run_policy import normalize_lost_run_policy
+
+        return normalize_lost_run_policy(v)
+
+    @field_validator("lost_run_requeue_limit", mode="before")
+    @classmethod
+    def _reject_null_lost_run_requeue_limit(cls, v: Any) -> Any:
+        if v is None:
+            raise ValueError("lost_run_requeue_limit cannot be set to null. Use an integer between 1 and 5.")
+        from farna.lost_run_policy import normalize_lost_run_requeue_limit
+
+        return normalize_lost_run_requeue_limit(v)
 
     @field_validator("config_json", mode="before")
     @classmethod
@@ -1264,6 +1331,8 @@ class PipelineResponse(BaseModel):
     hitl_review_window_seconds: int | None = None
     # FAR-1883: nullable per-pipeline capacity-queue timeout; NULL = never.
     queue_timeout_seconds: int | None = None
+    lost_run_policy: str = DEFAULT_LOST_RUN_POLICY
+    lost_run_requeue_limit: int = DEFAULT_LOST_RUN_REQUEUE_LIMIT
     run_context_defaults: dict[str, Any]
     config_json: dict[str, Any] = Field(default_factory=dict)
     default_autonomy_level: str | None = None
@@ -1337,6 +1406,16 @@ class PipelineResponse(BaseModel):
     @classmethod
     def _coerce_config_json(cls, value: Any) -> dict[str, Any]:
         return value if isinstance(value, dict) else {}
+
+    @field_validator("lost_run_policy", mode="before")
+    @classmethod
+    def _coerce_lost_run_policy(cls, value: Any) -> str:
+        return value if isinstance(value, str) and value in LOST_RUN_POLICY_VALUES else DEFAULT_LOST_RUN_POLICY
+
+    @field_validator("lost_run_requeue_limit", mode="before")
+    @classmethod
+    def _coerce_lost_run_requeue_limit(cls, value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) and MIN_LOST_RUN_REQUEUE_LIMIT <= value <= MAX_LOST_RUN_REQUEUE_LIMIT else DEFAULT_LOST_RUN_REQUEUE_LIMIT
 
     @field_validator("earned_autonomy_level", mode="before")
     @classmethod
@@ -3657,7 +3736,7 @@ async def create_pipeline_endpoint(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential: declarative apply (FAR-681) creates pipelines with mk_
     # org API keys; roles are clamped to the key's live membership.
-    principal: TenantPrincipal = require_permission_any_credential(PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission_any_credential(_CODE_PIPELINE_CREATE),
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)] = None,
 ) -> PipelineResponse:
     try:
@@ -3715,6 +3794,8 @@ async def create_pipeline_endpoint(
                 node_timeout_seconds=req.node_timeout_seconds,
                 hitl_review_window_seconds=req.hitl_review_window_seconds,
                 queue_timeout_seconds=req.queue_timeout_seconds,
+                lost_run_policy=req.lost_run_policy,
+                lost_run_requeue_limit=req.lost_run_requeue_limit,
                 run_context_defaults=req.run_context_defaults,
                 config_json=req.config_json,
                 default_autonomy_level=req.default_autonomy_level,

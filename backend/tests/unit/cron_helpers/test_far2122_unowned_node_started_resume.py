@@ -225,6 +225,10 @@ class _MockSession:
             r.all.return_value = []
             r.rowcount = 0
             return r
+        if "dispatch_phase=:phase" in s:
+            r = MagicMock()
+            r.rowcount = 1
+            return r
         if "UPDATE runs SET" in s:
             r = MagicMock()
             r.all.return_value = []
@@ -272,6 +276,8 @@ def _unowned_row(run_id: uuid.UUID) -> SimpleNamespace:
         enqueue_failed_at=None,
         claim_count=1,
         retry_policy=None,
+        lost_run_policy="requeue",
+        lost_run_requeue_limit=1,
         dispatch_phase=PHASE_FIRST_NODE_DISPATCHED,
         guardrail_override_resume_pending=False,
         langgraph_thread_id=f"thread-{run_id}",
@@ -285,7 +291,6 @@ def _settings(**overrides: object) -> MagicMock:
         "saq_reenqueue_window": 600,
         "saq_job_heartbeat": 300,
         "saq_claimed_nodeless_minutes": 35,
-        "saq_nodeless_redispatch_budget": 4,
         "redis_url": "redis://localhost:6379/0",
         "saq_redis_pool_size": 5,
         "saq_run_claim_cap": 20,
@@ -350,16 +355,67 @@ async def _run_reconcile(
 class TestHandlerRecoversByCheckpointResume:
     async def test_unowned_node_started_row_is_reenqueued_as_resume_run(self, monkeypatch: Any) -> None:
         """THE regression: without the leg the row is only terminalised by the
-        sweep; with it, a checkpoint-bearing row resumes from its checkpoint —
-        never ``execute_run`` (FAR-1649)."""
+        sweep; with it, a policy-permitted checkpoint-bearing row resumes from
+        its checkpoint — never ``execute_run`` (FAR-1649)."""
         run_id = uuid.uuid4()
-        summary, reenqueue, _session = await _run_reconcile(monkeypatch, [_unowned_row(run_id)])
+        with patch.object(ch, "_record_lost_resume_requeued_audit", new_callable=AsyncMock) as audit:
+            summary, reenqueue, _session = await _run_reconcile(monkeypatch, [_unowned_row(run_id)])
 
         reenqueue.assert_awaited_once()
         assert reenqueue.await_args.args[3] == "resume_run"
         assert reenqueue.await_args.kwargs.get("resume_data") is None
+        audit.assert_awaited_once()
         assert summary["repaired"] == 1
         assert summary["node_started_executor_lost"] == 0
+
+    async def test_unowned_resume_requeue_audit_only_fires_when_enqueued(self, monkeypatch: Any) -> None:
+        row = _unowned_row(uuid.uuid4())
+        with patch.object(ch, "_record_lost_resume_requeued_audit", new_callable=AsyncMock) as audit:
+            summary, reenqueue, _session = await _run_reconcile(
+                monkeypatch,
+                [row],
+                dispatch_result=("deferred", None),
+            )
+
+        reenqueue.assert_awaited_once()
+        audit.assert_not_awaited()
+        assert summary["capacity_deferred"] >= 1
+        assert summary["repaired"] == 0
+
+    async def test_policy_fail_terminal_fails_an_unowned_node_started_row(self, monkeypatch: Any) -> None:
+        row = _unowned_row(uuid.uuid4())
+        row.lost_run_policy = "fail"
+        with patch.object(ch, "_record_lost_terminal_audits", new_callable=AsyncMock) as audit:
+            summary, reenqueue, session = await _run_reconcile(monkeypatch, [row])
+
+        reenqueue.assert_not_awaited()
+        assert summary["repaired"] == 0
+        assert summary["lost_run_policy_failed"] == 1
+        assert audit.await_args.args[0] == [(row.id, ORG)]
+        sql_calls = " ".join(str(stmt) for stmt, _params in session.executed)
+        assert "status='failed'" in sql_calls
+        assert "dispatch_phase=:phase" in sql_calls
+
+    async def test_policy_fail_lost_race_counts_skipped(self, monkeypatch: Any) -> None:
+        row = _unowned_row(uuid.uuid4())
+        row.lost_run_policy = "fail"
+        with patch.object(ch, "_fail_lost_unowned_node_started_run", new_callable=AsyncMock, return_value=False):
+            summary, reenqueue, _session = await _run_reconcile(monkeypatch, [row])
+
+        reenqueue.assert_not_awaited()
+        assert summary["repaired"] == 0
+        assert summary["skipped"] >= 1
+        assert summary["lost_run_policy_failed"] == 0
+
+    async def test_requeue_limit_reached_terminal_fails_an_unowned_node_started_row(self, monkeypatch: Any) -> None:
+        row = _unowned_row(uuid.uuid4())
+        row.lost_run_requeue_limit = 1
+        row.claim_count = 2
+        summary, reenqueue, _session = await _run_reconcile(monkeypatch, [row])
+
+        reenqueue.assert_not_awaited()
+        assert summary["repaired"] == 0
+        assert summary["lost_run_policy_failed"] == 1
 
     async def test_no_checkpoint_is_left_to_the_orphan_sweep(self, monkeypatch: Any) -> None:
         """A checkpointless row would be RE-EXECUTED from the graph start by a

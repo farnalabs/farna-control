@@ -264,7 +264,7 @@ async def test_reconcile_then_sweep_does_not_double_terminalise(
     assert summary["claimed_but_never_dispatched"] == 1
     after_reconcile = await _fetch_run(db_engine, run_id)
     assert after_reconcile["status"] == "failed"
-    assert after_reconcile["error_code"] == "agent.stall"
+    assert after_reconcile["error_code"] == "harness.worker_lost"
     assert after_reconcile["error_detail"] is not None
     assert "dispatcher_reconcile zombie repair" in str(after_reconcile["error_detail"])
     assert after_reconcile["completed_at"] is not None
@@ -274,7 +274,7 @@ async def test_reconcile_then_sweep_does_not_double_terminalise(
     assert count == 0
     after_sweep = await _fetch_run(db_engine, run_id)
     assert after_sweep["status"] == "failed"
-    assert after_sweep["error_code"] == "agent.stall"
+    assert after_sweep["error_code"] == "harness.worker_lost"
     assert after_sweep["error_detail"] == after_reconcile["error_detail"]
     assert after_sweep["completed_at"] == after_reconcile["completed_at"]
 

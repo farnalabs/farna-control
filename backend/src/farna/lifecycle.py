@@ -224,7 +224,7 @@ TRANSITIONS: tuple[Transition, ...] = (
     Transition(STATUS_RUNNING, "cost_ceiling_exceeded", STATUS_COST_CEILING_EXCEEDED, "the run crosses its cost ceiling"),
     Transition(STATUS_RUNNING, "compensation_failed", STATUS_COMPENSATION_FAILED, "node compensation fails while terminating"),
     Transition(STATUS_RUNNING, "mark_unknown", STATUS_UNKNOWN, "the executor cannot determine the outcome and marks the run unknown"),
-    Transition(STATUS_RUNNING, "heartbeat_stale_reset", STATUS_PENDING, "reconciliation resets an in-budget stale run to pending for re-dispatch"),
+    Transition(STATUS_RUNNING, "heartbeat_stale_reset", STATUS_PENDING, "reconciliation resets a stale lost run to pending for re-dispatch under the pipeline lost-run policy"),
     # --- awaiting_human ---------------------------------------------------
     Transition(STATUS_AWAITING_HUMAN, ACTION_CLAIM_GATE, STATUS_CLAIMED, "a reviewer claims the open gate and the run becomes claimed"),
     Transition(STATUS_AWAITING_HUMAN, ACTION_DECIDE, STATUS_RUNNING, "a committed decision lets the resume claim take the run back to running"),

@@ -65,6 +65,7 @@ function setup(options: SetupOptions = {}) {
   const maxAutonomyInput = ref<string | null>(null)
   const syncHitlReviewWindowFromPipeline = vi.fn()
   const syncQueueTimeoutFromPipeline = vi.fn()
+  const syncLostRunPolicyFromPipeline = vi.fn()
   const syncOwnerTeamFromPipeline = vi.fn()
   const syncRetryPolicyFromPipeline = vi.fn()
   const renameName = ref('')
@@ -86,6 +87,7 @@ function setup(options: SetupOptions = {}) {
     maxAutonomyInput,
     syncHitlReviewWindowFromPipeline,
     syncQueueTimeoutFromPipeline,
+    syncLostRunPolicyFromPipeline,
     syncOwnerTeamFromPipeline,
     syncRetryPolicyFromPipeline,
     renameName,
@@ -110,6 +112,7 @@ function setup(options: SetupOptions = {}) {
     maxAutonomyInput,
     syncHitlReviewWindowFromPipeline,
     syncQueueTimeoutFromPipeline,
+    syncLostRunPolicyFromPipeline,
     syncOwnerTeamFromPipeline,
     syncRetryPolicyFromPipeline,
     renameName,
@@ -155,6 +158,7 @@ describe('usePipelineEditorPipelineActions — loadPipeline', () => {
     expect(ctx.maxAutonomyInput.value).toBe('auto')
     expect(ctx.syncHitlReviewWindowFromPipeline).toHaveBeenCalledTimes(1)
     expect(ctx.syncQueueTimeoutFromPipeline).toHaveBeenCalledTimes(1)
+    expect(ctx.syncLostRunPolicyFromPipeline).toHaveBeenCalledTimes(1)
     expect(ctx.syncOwnerTeamFromPipeline).toHaveBeenCalledTimes(1)
     expect(ctx.syncRetryPolicyFromPipeline).toHaveBeenCalledTimes(1)
     expect(ctx.timeoutCalls).toEqual([undefined])

@@ -164,6 +164,8 @@ class _CreatePipelineParsed(NamedTuple):
     folder_id: uuid.UUID | None
     business_owner_id: uuid.UUID | None
     reliability_owner_id: uuid.UUID | None
+    lost_run_policy: str
+    lost_run_requeue_limit: int
     workspace_id: uuid.UUID | None
 
 
@@ -177,12 +179,28 @@ def _queue_priority_error(queue_priority: int) -> dict[str, Any] | None:
     return None
 
 
+def _resolve_lost_run_policy(lost_run_policy: str, lost_run_requeue_limit: int) -> tuple[str, int] | dict[str, Any]:
+    from farna.lost_run_policy import normalize_lost_run_policy, normalize_lost_run_requeue_limit
+
+    try:
+        resolved_policy = normalize_lost_run_policy(lost_run_policy)
+    except ValueError as exc:
+        return {"error": "validation_failed", "field": "lost_run_policy", "detail": str(exc)}
+    try:
+        resolved_limit = normalize_lost_run_requeue_limit(lost_run_requeue_limit)
+    except ValueError as exc:
+        return {"error": "validation_failed", "field": "lost_run_requeue_limit", "detail": str(exc)}
+    return resolved_policy, resolved_limit
+
+
 def _validate_create_pipeline_args(
     *,
     folder_id: str | None,
     workspace_id: str | None = None,
     hitl_review_window_seconds: int | None,
     queue_timeout_seconds: int | None,
+    lost_run_policy: str,
+    lost_run_requeue_limit: int,
     queue_priority: int,
     circuit_breaker_threshold: float | None,
     business_owner_id: str | None,
@@ -228,6 +246,10 @@ def _validate_create_pipeline_args(
             "field": "queue_timeout_seconds",
             "detail": (f"queue_timeout_seconds must be between 1 and 604800 seconds, got {queue_timeout_seconds}"),
         }
+    lost_run = _resolve_lost_run_policy(lost_run_policy, lost_run_requeue_limit)
+    if isinstance(lost_run, dict):
+        return lost_run
+    resolved_lost_run_policy, resolved_lost_run_requeue_limit = lost_run
     queue_priority_error = _queue_priority_error(queue_priority)
     if queue_priority_error is not None:
         return queue_priority_error
@@ -247,7 +269,14 @@ def _validate_create_pipeline_args(
             validate_autonomy_ceiling(default_autonomy_level, max_autonomy_level)
         except ValueError as exc:
             return {"error": "invalid_max_autonomy_level", "detail": str(exc)}
-    return _CreatePipelineParsed(parsed_folder_id, parsed_business_owner, parsed_reliability_owner, parsed_workspace_id)
+    return _CreatePipelineParsed(
+        parsed_folder_id,
+        parsed_business_owner,
+        parsed_reliability_owner,
+        resolved_lost_run_policy,
+        resolved_lost_run_requeue_limit,
+        parsed_workspace_id,
+    )
 
 
 @mcp.tool(
@@ -265,6 +294,10 @@ def _validate_create_pipeline_args(
     "when set, a pending run carrying a capacity marker older than this window is ended as a "
     "supersession (status rejected, error_code queue.expired), never a failure. Omit it, or "
     "pass null (default), to never expire. "
+    "Optional lost_run_policy ('fail' default, or 'requeue') chooses what happens when a run's "
+    "worker is lost: 'fail' terminal-fails it with the truthful worker-loss code, 'requeue' "
+    "re-dispatches it up to lost_run_requeue_limit (1-5, default 1) times and then fails. "
+    "Requeue re-executes the run, so it is only safe for idempotent pipelines."
     "Optional queue_priority (0-9, default 5, lower runs sooner) sets the pipeline's priority "
     "in the capacity queue; each new run snapshots the value at creation."
 )
@@ -279,6 +312,8 @@ async def create_pipeline(
     node_timeout_seconds: int = 300,
     hitl_review_window_seconds: int | None = None,
     queue_timeout_seconds: int | None = None,
+    lost_run_policy: str = "fail",
+    lost_run_requeue_limit: int = 1,
     queue_priority: int = 5,
     default_autonomy_level: str = "manual_approval",
     max_autonomy_level: str | None = None,
@@ -298,6 +333,8 @@ async def create_pipeline(
         workspace_id=workspace_id,
         hitl_review_window_seconds=hitl_review_window_seconds,
         queue_timeout_seconds=queue_timeout_seconds,
+        lost_run_policy=lost_run_policy,
+        lost_run_requeue_limit=lost_run_requeue_limit,
         queue_priority=queue_priority,
         circuit_breaker_threshold=circuit_breaker_threshold,
         business_owner_id=business_owner_id,
@@ -310,6 +347,8 @@ async def create_pipeline(
     parsed_folder_id = args.folder_id
     parsed_business_owner = args.business_owner_id
     parsed_reliability_owner = args.reliability_owner_id
+    resolved_lost_run_policy = args.lost_run_policy
+    resolved_lost_run_requeue_limit = args.lost_run_requeue_limit
     parsed_workspace_id = args.workspace_id
 
     try:
@@ -354,6 +393,8 @@ async def create_pipeline(
                 node_timeout_seconds=node_timeout_seconds,
                 hitl_review_window_seconds=hitl_review_window_seconds,
                 queue_timeout_seconds=queue_timeout_seconds,
+                lost_run_policy=resolved_lost_run_policy,
+                lost_run_requeue_limit=resolved_lost_run_requeue_limit,
                 default_autonomy_level=default_autonomy_level,
                 max_autonomy_level=max_autonomy_level,
                 folder_id=parsed_folder_id,
@@ -371,6 +412,8 @@ async def create_pipeline(
             "visibility": pipeline.visibility,
             "workspace_id": _owner_id_str(pipeline.workspace_id),
             "max_concurrent_runs": pipeline.max_concurrent_runs,
+            "lost_run_policy": pipeline.lost_run_policy,
+            "lost_run_requeue_limit": pipeline.lost_run_requeue_limit,
             "queue_priority": read_pipeline_queue_priority(pipeline),
             "default_autonomy_level": pipeline.default_autonomy_level,
             "circuit_breaker_threshold": _threshold_float(pipeline.circuit_breaker_threshold),
@@ -1152,26 +1195,76 @@ async def set_resource_owner_team(
         return _tool_exception_error("Failed to set owner team", exc, "mcp.set_resource_owner_team")
 
 
+def _lost_run_policy_update_payload(
+    lost_run_policy: str | None,
+    lost_run_requeue_limit: int | None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    from farna.lost_run_policy import normalize_lost_run_policy, normalize_lost_run_requeue_limit
+
+    updates: dict[str, Any] = {}
+    if lost_run_policy is not None:
+        try:
+            updates["lost_run_policy"] = normalize_lost_run_policy(lost_run_policy)
+        except ValueError as exc:
+            return {}, {"error": "validation_failed", "field": "lost_run_policy", "detail": str(exc)}
+    if lost_run_requeue_limit is not None:
+        try:
+            updates["lost_run_requeue_limit"] = normalize_lost_run_requeue_limit(lost_run_requeue_limit)
+        except ValueError as exc:
+            return {}, {"error": "validation_failed", "field": "lost_run_requeue_limit", "detail": str(exc)}
+    return updates, None
+
+
+def _parse_update_pipeline_args(
+    pipeline_id: str,
+    environment_profile_id: str | None,
+    lost_run_policy: str | None,
+    lost_run_requeue_limit: int | None,
+) -> tuple[uuid.UUID | None, uuid.UUID | None, dict[str, Any], dict[str, Any] | None]:
+    pid, pid_err = _parse_uuid_param(pipeline_id, "pipeline_id")
+    if pid_err:
+        return None, None, {}, pid_err
+    if pid is None:
+        return None, None, {}, {"error": "invalid_id", "detail": _MSG_UUID_PARSE_FAILED}
+    parsed_profile, profile_err = _parse_optional_uuid(environment_profile_id, "environment_profile_id")
+    if profile_err is not None:
+        return None, None, {}, profile_err
+    lost_updates, lost_err = _lost_run_policy_update_payload(lost_run_policy, lost_run_requeue_limit)
+    if lost_err is not None:
+        return None, None, {}, lost_err
+    updates: dict[str, Any] = {}
+    if parsed_profile is not None or not lost_updates:
+        updates["environment_profile_id"] = parsed_profile
+    updates.update(lost_updates)
+    return pid, parsed_profile, updates, None
+
+
 @mcp.tool(
     description=(
         "Update a pipeline's environment_profile_id binding (FAR-1599) — the environment "
         "profile the pipeline's sandbox_agent nodes dispatch on (FAR-1558). "
-        "environment_profile_id is REQUIRED and nullable: pass an environment-profile UUID to "
-        "bind, or pass null to clear the binding and restore the default route (MCP arguments "
-        "cannot express 'omitted', so there is no leave-unchanged state — pass the profile's "
-        "current id to keep it). The profile must exist in this organisation and be visible to "
+        "environment_profile_id is optional and nullable: pass an environment-profile UUID to "
+        "bind, or pass null with no lost_run_* fields to clear the binding and restore the "
+        "default route. A lost-run-only update omits it (or passes null with a lost_run_* "
+        "field) and leaves the stored profile unchanged. The profile must exist in this organisation and be visible to "
         "the pipeline's owner team (an org-visible profile, or a team profile owned by that "
         "team); the shared FAR-1558 validation runs server-side exactly as on REST PATCH "
         "/api/v1/pipelines/{pipeline_id}, and a violation returns validation_failed carrying "
         "the typed environment_profile_* code. Returns the stored binding. Requires the "
-        "pipeline.update permission."
+        "pipeline.update permission. Optional lost_run_policy ('fail' | 'requeue') and "
+        "lost_run_requeue_limit (1-5) set the per-pipeline lost-run policy: 'fail' "
+        "(the default) terminal-fails a lost run with the truthful worker-loss code, 'requeue' "
+        "re-dispatches up to the limit and then fails. Requeue re-executes the run, so it is "
+        "only safe for idempotent pipelines."
     ),
 )
 @mcp_audited("pipeline_environment_profile_updated", "pipeline", fail_closed=False)
 @_RETRY_DB
 async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branch maps one documented update contract
     pipeline_id: str,
-    environment_profile_id: str | None,
+    environment_profile_id: str | None = None,
+    lost_run_policy: str | None = None,
+    lost_run_requeue_limit: int | None = None,
 ) -> dict[str, Any]:
     """FAR-1599: MCP set path for the per-pipeline environment-profile binding.
 
@@ -1179,22 +1272,22 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
     shared FAR-1558 predicate the REST update route calls — never re-implemented
     here, so the MCP and REST writers cannot drift (same-org existence +
     team-visibility, raising HTTP 422 with the typed wire code).
+
+    FAR-1626: ``lost_run_policy`` ('fail' | 'requeue') and
+    ``lost_run_requeue_limit`` (1..5) set the per-pipeline lost-run policy. Both
+    omit = leave unchanged; a lost-run-only call leaves the environment profile
+    untouched. Requeue is only safe for idempotent pipelines.
     """
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("update_pipeline")
 
-        pid, pid_err = _parse_uuid_param(pipeline_id, "pipeline_id")
-        if pid_err:
-            return pid_err
-        if pid is None:
-            return {"error": "invalid_id", "detail": _MSG_UUID_PARSE_FAILED}
-        # Required + nullable: None CLEARS the binding (mirrors the REST
-        # explicit-null clear, which likewise runs no profile lookup).
-        parsed_profile, profile_err = _parse_optional_uuid(environment_profile_id, "environment_profile_id")
-        if profile_err is not None:
-            return profile_err
+        # None clears the binding only when no lost-run field is supplied.
+        pid, parsed_profile, updates, args_err = _parse_update_pipeline_args(pipeline_id, environment_profile_id, lost_run_policy, lost_run_requeue_limit)
+        if args_err is not None:
+            return args_err
+        pid = cast(uuid.UUID, pid)
 
         from farna.db.crud.pipeline import update_pipeline as update_pipeline_row
 
@@ -1229,7 +1322,7 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
                     resource_id=pid,
                     incoming_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
                     stored_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
-                    pipeline_default_profile_id=parsed_profile,
+                    pipeline_default_profile_id=(parsed_profile if "environment_profile_id" in updates else getattr(existing_pipeline, "environment_profile_id", None)),
                     stored_pipeline_default_profile_id=getattr(existing_pipeline, "environment_profile_id", None),
                     operation="mcp.update_pipeline.environment_profile",
                     resource_type="pipeline",
@@ -1238,7 +1331,7 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
             pipeline = await update_pipeline_row(
                 s,
                 pid,
-                {"environment_profile_id": parsed_profile},
+                updates,
                 org_id=org_id,
                 account_id=account_id,
             )
@@ -1249,6 +1342,8 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
             return {
                 "pipeline_id": pipeline_id,
                 "environment_profile_id": str(stored) if isinstance(stored, uuid.UUID) else None,
+                "lost_run_policy": getattr(pipeline, "lost_run_policy", "fail"),
+                "lost_run_requeue_limit": getattr(pipeline, "lost_run_requeue_limit", 1),
             }
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}

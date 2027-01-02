@@ -3840,6 +3840,67 @@ class TestCreatePipelineQueueTimeout(_AuthContext):
         assert create.await_args.kwargs["queue_timeout_seconds"] is None
 
 
+class TestCreatePipelineLostRunPolicy(_AuthContext):
+    """FAR-1626: the MCP create_pipeline tool validates and threads the lost-run policy."""
+
+    @pytest.fixture(autouse=True)
+    def _auth_ok(self):
+        with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
+            yield
+
+    @staticmethod
+    def _pipeline_double() -> MagicMock:
+        pipeline = MagicMock()
+        pipeline.id = uuid.UUID("00000000-0000-0000-0000-000000000010")
+        pipeline.name = "p"
+        pipeline.description = None
+        pipeline.visibility = "org"
+        pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
+        pipeline.workspace_id = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        pipeline.lost_run_policy = "requeue"
+        pipeline.lost_run_requeue_limit = 3
+        pipeline.default_autonomy_level = "manual_approval"
+        pipeline.circuit_breaker_threshold = None
+        pipeline.max_autonomy_level = None
+        pipeline.business_owner_id = None
+        pipeline.reliability_owner_id = None
+        pipeline.created_at = None
+        return pipeline
+
+    async def test_invalid_policy_rejected_before_db(self) -> None:
+        result = await ms.create_pipeline(name="p", lost_run_policy="retry")
+        assert result["error"] == "validation_failed"
+        assert result["field"] == "lost_run_policy"
+
+    @pytest.mark.parametrize("bad", [0, 6, -1])
+    async def test_out_of_range_limit_rejected_before_db(self, bad: int) -> None:
+        result = await ms.create_pipeline(name="p", lost_run_requeue_limit=bad)
+        assert result["error"] == "validation_failed"
+        assert result["field"] == "lost_run_requeue_limit"
+
+    async def test_policy_threaded_to_crud_and_returned(self) -> None:
+        pipeline = self._pipeline_double()
+        with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(return_value=pipeline)) as create:
+            result = await ms.create_pipeline(
+                name="p",
+                workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                lost_run_policy="requeue",
+                lost_run_requeue_limit=3,
+            )
+        assert create.await_args.kwargs["lost_run_policy"] == "requeue"
+        assert create.await_args.kwargs["lost_run_requeue_limit"] == 3
+        assert result["lost_run_policy"] == "requeue"
+        assert result["lost_run_requeue_limit"] == 3
+
+    async def test_omitted_policy_threads_defaults(self) -> None:
+        pipeline = self._pipeline_double()
+        with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(return_value=pipeline)) as create:
+            await ms.create_pipeline(name="p", workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        assert create.await_args.kwargs["lost_run_policy"] == "fail"
+        assert create.await_args.kwargs["lost_run_requeue_limit"] == 1
+
+
 # ---------------------------------------------------------------------------
 # FAR-1825: SQLSTATE 55P03 on a bounded row lock is `lock_timeout`, not a
 # database outage. The arms are SCOPED to the MCP tools whose CRUD helper the

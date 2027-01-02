@@ -4033,19 +4033,22 @@ async def _sweep_org_stale_runs(
             "AND dispatched_at IS NULL "
             # FAR-1623: a run that has ever been CLAIMED is not "never
             # dispatched" — it was dispatched, then lost (or was reset to
-            # pending by the heartbeat-stale slot reconciliation in
-            # run_admission.reconcile_pipeline_slots, FAR-779/812). That reset
-            # NULLs dispatched_at/heartbeat_at and stamps error_code
-            # 'heartbeat_stale' so dispatcher_reconcile re-dispatches the run;
-            # without this guard the never-dispatched branch matched it
-            # immediately and killed the retry (34/34 harness.dispatch_failed
-            # deaths, FAR-1603 RCA). claim_count=0 is the discriminator: the
-            # reset run carries claim_count >= 1. The error_code exclusion is
-            # belt-and-braces against the reset marker (legacy raw spelling and
-            # the canonical dotted form).
+            # pending by the lost-run reconciliation in
+            # run_admission.reconcile_pipeline_slots, FAR-779/812, FAR-1626).
+            # That reset NULLs dispatched_at/heartbeat_at and stamps the
+            # truthful 'harness.worker_lost' marker under the pipeline's
+            # lost_run_policy (pre-FAR-1626 rows may still carry the legacy
+            # 'heartbeat_stale' spelling) before dispatcher_reconcile
+            # re-dispatches the run; without this guard the never-dispatched
+            # branch matched it immediately and killed the retry (34/34
+            # harness.dispatch_failed deaths, FAR-1603 RCA). claim_count=0 is
+            # the discriminator: the reset run carries claim_count >= 1. The
+            # error_code exclusions are belt-and-braces against the current
+            # and legacy reset markers.
             "AND claim_count = 0 "
             "AND (error_code IS DISTINCT FROM 'heartbeat_stale' "
-            "     AND error_code IS DISTINCT FROM 'harness.heartbeat_stale') "
+            "     AND error_code IS DISTINCT FROM 'harness.heartbeat_stale' "
+            "     AND error_code IS DISTINCT FROM 'harness.worker_lost') "
             "AND cancellation_requested = false "
             "AND (error_code IS NULL OR error_code NOT IN ('org_capacity_limited', 'pipeline_capacity')) "
             # FAR-3135: an admission-deferred run (a deploy drain persisted a
@@ -4111,8 +4114,12 @@ async def _sweep_org_stale_runs(
     lost_result = await conn.execute(
         text(
             "UPDATE runs "
-            "SET status = 'failed', error_code = 'harness.dispatch_failed', "
-            "error_detail = :detail, completed_at = now() "
+            "SET status = 'failed', error_code = 'harness.worker_lost', "
+            "error_detail = :detail_prefix "
+            "  || ' (worker lost heartbeat for this run; dispatcher=' || COALESCE(dispatcher, 'not recorded') "
+            "  || ', saq_job_id=' || COALESCE(saq_job_id, 'not recorded') "
+            "  || ', claim_count=' || CAST(claim_count AS text) || '); terminal-failed without re-dispatch.', "
+            "completed_at = now() "
             "WHERE status = 'running' "
             "AND organisation_id = :oid "
             "AND heartbeat_at < now() - (:wl_window * interval '1 second') "
@@ -4123,7 +4130,7 @@ async def _sweep_org_stale_runs(
         {
             "oid": str(org_id),
             "wl_window": wl_window,
-            "detail": "Worker lost heartbeat for this run.",
+            "detail_prefix": "Worker lost: the worker executing this run was lost",
         },
     )
     lost_count = lost_result.rowcount or 0
@@ -4512,6 +4519,58 @@ async def langgraph_checkpoint_schema_present(async_engine: AsyncEngine) -> bool
     return bool(present)
 
 
+async def _record_swept_worker_lost_audits(
+    async_engine: AsyncEngine,
+    run_ids: list[tuple[uuid.UUID, uuid.UUID]],
+) -> None:
+    """Record the FAR-1626 ``run.worker_lost`` audit event for swept lost runs.
+
+    Post-commit and fail-open per run: the terminal UPDATE has already landed.
+    """
+    if not run_ids:
+        return
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from farna.core.audit_logger.background import append_background_audit_event
+    from farna.db.models.run import Run
+    from farna.db.rls import set_rls_org
+    from farna.lost_run_policy import RUN_WORKER_LOST_EVENT, lost_run_event_payload
+
+    factory = async_sessionmaker(async_engine, expire_on_commit=False, autobegin=False)
+    for run_id, org_id in run_ids:
+        try:
+            async with factory() as session, session.begin():
+                await set_rls_org(session, org_id)
+                row = (await session.execute(select(Run.id, Run.pipeline_id, Run.claim_count, Run.error_code, Run.error_detail).where(Run.id == run_id))).one_or_none()
+            if row is None:
+                continue
+            payload = lost_run_event_payload(
+                run_id=run_id,
+                pipeline_id=row.pipeline_id,
+                policy=None,
+                requeue_limit=None,
+                claim_count=row.claim_count,
+                action="failed",
+                error_code=row.error_code,
+                error_detail=row.error_detail or "Worker lost.",
+                actor_source="stale_run_recovery",
+            )
+            await append_background_audit_event(
+                factory,
+                org_id=org_id,
+                event_type=RUN_WORKER_LOST_EVENT,
+                resource_type="run",
+                resource_id=run_id,
+                actor_source="stale_run_recovery",
+                payload_json=payload,
+                log_key="pipeline_execution.lost_run_audit_failed",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("pipeline_execution.lost_run_audit_failed run=%s", run_id, exc_info=True)
+
+
 async def stale_run_recovery_sweep(
     async_engine: AsyncEngine,
     *,
@@ -4524,10 +4583,11 @@ async def stale_run_recovery_sweep(
     - Pending runs older than the never-dispatched window with no
       ``dispatched_at`` AND ``claim_count = 0`` (never claimed) are marked
       ``failed`` with ``never_dispatched``. A run that was claimed and then
-      reset to pending for re-dispatch (``error_code='heartbeat_stale'``,
-      FAR-779/812) carries ``claim_count >= 1`` and is therefore excluded —
-      the never-dispatched branch must not kill a retry that is about to be
-      re-dispatched (FAR-1623).
+      reset to pending by lost-run reconciliation (``error_code`` stamped
+      ``harness.worker_lost``, or the legacy ``heartbeat_stale`` spelling,
+      FAR-779/812, FAR-1626) carries ``claim_count >= 1`` and is therefore
+      excluded — the never-dispatched branch must not kill a retry that is
+      about to be re-dispatched (FAR-1623).
     - Stranded capacity-blocked pending runs (``error_code`` in
       ``org_capacity_limited``/``pipeline_capacity``) whose heartbeat is stale
       are RE-DISPATCHED (durable restart durability — see
@@ -4540,7 +4600,8 @@ async def stale_run_recovery_sweep(
       touches never-dispatched rows (their own 300s path) or enqueue-failed
       rows (their own TTL).
     - Running runs with a heartbeat older than the worker-lost window and
-      5+ claims are marked ``failed`` with ``worker_lost``.
+      5+ claims are marked ``failed`` with ``harness.worker_lost`` (the
+      truthful worker-loss code, with a detail naming the lost worker).
     - Node-STARTED running runs that carry NO SAQ dispatcher identity
       (``dispatcher IS NULL`` or a foreign value) whose liveness reference
       (``COALESCE(heartbeat_at, started_at, created_at)``) is older than the
@@ -4761,6 +4822,7 @@ async def stale_run_recovery_sweep(
             await _attribute_swept_run_derived_cost(async_engine, run_id, run_org_id)
             derived_cost_attempted += 1
         derived_cost_deferred = len(committed_cost_ids) - derived_cost_attempted
+        await _record_swept_worker_lost_audits(async_engine, committed_cost_ids)
         if derived_cost_deferred:
             _log.warning(
                 "Stale run recovery: derived-cost attribution deferred for %d of %d worker-lost runs this tick (per-tick cap %d); those runs keep their pre-FAR-2102 NULL cost — surfaced here, never silently dropped",

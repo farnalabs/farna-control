@@ -290,6 +290,10 @@ run state completed exactly once. Seeded state intact.
 
 ### worker-hard-kill - OUTSIDE-CONTRACT
 
+This rehearsal measurement predates FAR-1626. Current code records the same
+terminal loss as `harness.worker_lost` and applies the pipeline's
+`lost_run_policy` (`fail` by default, or a bounded `requeue`).
+
 Force-deleted the `saq-runner` pod (SIGKILL, no handback) while run
 `3e9f19da-0a6e-4857-9e58-9360bed610b4` was executing the slow connector call.
 The run stayed `running` after the kill and was terminal-failed at **571.7s**

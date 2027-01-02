@@ -142,6 +142,8 @@ def _pipeline_item(name: str, pipeline_id: str, *, description: str | None = "Sa
         "stale_run_timeout_minutes": 30,
         "rate_limit_config": None,
         "retry_policy": {},
+        "lost_run_policy": "fail",
+        "lost_run_requeue_limit": 1,
         "snapshot_count": 0,
         "node_count": 1,
         "archived_at": None,
@@ -669,6 +671,8 @@ def _mock_pipeline_apply_routes(
     agent_id: str = _AGENT_ID,
     graphs: dict[str, dict] | None = None,
     writes: bool = False,
+    stub_agents: bool = True,
+    stub_create: bool = True,
     workspaces: list[dict] | None = None,
     agents: bool = True,
     patch: bool = True,
@@ -688,13 +692,14 @@ def _mock_pipeline_apply_routes(
     _mock_workspaces(workspaces=workspaces)
     routes: dict[str, respx.Route] = {}
     routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})
-    if agents:
+    if agents and stub_agents:
         routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
     for name, graph in (graphs or {}).items():
         row = next(item for item in pipelines if item["name"] == name)
         respx.get(f"https://api.test/api/v1/pipelines/{row['id']}/graph").respond(json=dict(graph))
     if writes:
-        routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
+        if stub_create:
+            routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
         if patch:
             routes["pipeline_patch"] = respx.patch(re.compile(r"https://api\.test/api/v1/pipelines/[^/]+$")).mock(return_value=httpx.Response(200, json=_pipeline_item("sample", str(uuid.uuid4()))))
     return routes
@@ -1618,6 +1623,119 @@ class TestQueueTimeoutPayloads:
         update = PipelineUpdate.model_validate(sent)
         assert "queue_timeout_seconds" in update.model_dump(exclude_unset=True)
 
+        stored = dict(current_row)
+        stored.update(update.model_dump(exclude_unset=True))
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
+        assert second.status == "unchanged"
+
+
+class TestLostRunPolicyPayloads:
+    """FAR-1626: lost_run_policy / lost_run_requeue_limit are parsed, planned
+    and sent on create and update, and round-trip through the real models."""
+
+    def test_managed_view_defaults_to_fail_and_one(self) -> None:
+        from farna.cli.apply.models import PipelineEntity
+
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample"})
+        assert entity.managed_view()["lost_run_policy"] == "fail"
+        assert entity.managed_view()["lost_run_requeue_limit"] == 1
+
+    def test_invalid_policy_and_limit_are_rejected(self) -> None:
+        from pydantic import ValidationError
+
+        from farna.cli.apply.models import PipelineEntity
+
+        with pytest.raises(ValidationError):
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "lost_run_policy": "retry"})
+        with pytest.raises(ValidationError):
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "lost_run_requeue_limit": 6})
+
+    def test_boolean_limit_is_rejected_at_config_load(self) -> None:
+        """YAML/JSON ``true`` must not coerce to the integer 1."""
+        from pydantic import ValidationError
+
+        from farna.cli.apply.loader import ApplyLoadError
+        from farna.cli.apply.models import PipelineEntity
+
+        with pytest.raises(ValidationError):
+            PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "lost_run_requeue_limit": True})
+        with pytest.raises(ApplyLoadError, match="lost_run_requeue_limit"):
+            parse_apply_documents(
+                """
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      workspace: Default
+      lost_run_requeue_limit: true
+"""
+            )
+
+    @respx.mock
+    @pytest.mark.transport_exempt_write_headers
+    def test_requeue_policy_is_sent_and_converges(self) -> None:
+        from farna.cli.apply.plan import plan_entity
+
+        config = parse_apply_documents(
+            """
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      workspace: Default
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      lost_run_policy: requeue
+      lost_run_requeue_limit: 3
+"""
+        )
+        entity = config.entities.pipelines[0]
+        assert entity.managed_view()["lost_run_policy"] == "requeue"
+        assert entity.managed_view()["lost_run_requeue_limit"] == 3
+
+        current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
+        assert first.status == "updated"
+
+        routes = _mock_pipeline_apply_routes([current_row], writes=True, stub_agents=False, stub_create=False)
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        sent = json.loads(routes["pipeline_patch"].calls.last.request.content)
+        assert sent["lost_run_policy"] == "requeue"
+        assert sent["lost_run_requeue_limit"] == 3
+        update = PipelineUpdate.model_validate(sent)
+        assert update.lost_run_policy == "requeue"
+        assert update.lost_run_requeue_limit == 3
+
+        stored = dict(current_row)
+        stored.update(update.model_dump(exclude_unset=True))
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
+        assert second.status == "unchanged"
+
+    @respx.mock
+    @pytest.mark.transport_exempt_write_headers
+    def test_omitted_policy_sends_defaults_and_converges(self) -> None:
+        from farna.cli.apply.plan import plan_entity
+
+        config = parse_apply_documents(GRAPHLESS_CONFIG_TEXT)
+        entity = config.entities.pipelines[0]
+        current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        current_row["lost_run_policy"] = "requeue"
+        current_row["lost_run_requeue_limit"] = 4
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
+        assert first.status == "updated"
+
+        routes = _mock_pipeline_apply_routes([current_row], writes=True, stub_agents=False, stub_create=False)
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        sent = json.loads(routes["pipeline_patch"].calls.last.request.content)
+        assert sent["lost_run_policy"] == "fail"
+        assert sent["lost_run_requeue_limit"] == 1
+        update = PipelineUpdate.model_validate(sent)
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
         second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
