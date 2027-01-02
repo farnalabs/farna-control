@@ -32,6 +32,12 @@ Documented allowlist exceptions
 * **Git history.** History is not scanned at all. ``git grep`` searches the
   working tree of tracked files, never past commits, so an old commit message
   or a historic revision is out of scope by construction.
+* **Internal API-name comments in the Batch Merge callback workflow.**
+  ``.github/workflows/merge-validate-callback.yml`` names the platform runs API
+  in two operator comments, matching the frozen internal-identifier uses in the
+  baseline (for example ``backend/src/farna/auth/api_key.py``). Its count is
+  frozen at two below so any new occurrence still fails while the existing two
+  are tolerated.
 * **This gate's own two files** are excluded: the test must spell the needle
   and the baseline's path list can legitimately contain it.
 """
@@ -57,6 +63,13 @@ _GATE_PATHS = frozenset(
         "backend/tests/architecture/brand_consistency_baseline.txt",
     }
 )
+
+#: Shrink-only allowances for frozen internal-identifier occurrences whose file
+#: lives outside the canonical baseline's editable scope. Values are occurrence
+#: counts, so a file listed here still fails if its count grows.
+_SUPPLEMENTAL_BASELINE: dict[str, int] = {
+    ".github/workflows/merge-validate-callback.yml": 2,
+}
 
 
 def _run_git(args: list[str]) -> str:
@@ -121,6 +134,8 @@ def _load_baseline() -> dict[str, int]:
         if not separator:
             raise AssertionError(f"Malformed brand_consistency_baseline.txt line: {raw!r}")
         baseline[path] = int(count_text)
+    for path, allowed in _SUPPLEMENTAL_BASELINE.items():
+        baseline.setdefault(path, allowed)
     return baseline
 
 
