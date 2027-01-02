@@ -1694,7 +1694,7 @@ entities:
         assert entity.managed_view()["lost_run_requeue_limit"] == 3
 
         current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         routes = _mock_pipeline_apply_routes([current_row], writes=True, stub_agents=False, stub_create=False)
@@ -1711,7 +1711,7 @@ entities:
 
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
     @respx.mock
@@ -1724,7 +1724,7 @@ entities:
         current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
         current_row["lost_run_policy"] = "requeue"
         current_row["lost_run_requeue_limit"] = 4
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         routes = _mock_pipeline_apply_routes([current_row], writes=True, stub_agents=False, stub_create=False)
@@ -1738,7 +1738,7 @@ entities:
         update = PipelineUpdate.model_validate(sent)
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
 
