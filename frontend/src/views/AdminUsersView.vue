@@ -2,7 +2,6 @@
   <div>
   <!-- Outside the gate: a rejected provisioning change must stay actionable. -->
   <ScimRejectedWritesPanel />
-  <DirectoryCheckPanel />
   <FeatureGate feature-name="user_management" show-disabled>
   <div class="page-wide">
     <PageHeader :title="$t('views.AdminUsersView.users_title')" :subtitle="$t('views.AdminUsersView.manage_user_accounts_and_permissions')">
@@ -413,6 +412,8 @@
     />
   </div>
   </FeatureGate>
+  <!-- Outside the gate: the Directory membership check sits at the bottom of the page. -->
+  <DirectoryCheckPanel />
   </div>
 </template>
 
