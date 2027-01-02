@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "5790b4452f21cf28597bdb8ea30bc580891eb43a",
-  "batch_head_sha": "be440ece5d086ac4caef6e5715251d392e753bc0",
+  "batch_head_sha": "2006fd56db556bf893bc2c87cf0eb2593eb01500",
   "batch_id": "1798882289-522c21ef",
   "branch": "batch/1798882289-522c21ef",
-  "checkpointed_at": "2027-01-02T09:31:56Z",
+  "checkpointed_at": "2027-01-02T09:32:00Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -27,6 +27,13 @@
       "included_count": 3,
       "pending_count": 2,
       "pr_number": 5094
+    },
+    {
+      "checkpointed_at": "2027-01-02T09:32:00Z",
+      "head_sha": "2006fd56db556bf893bc2c87cf0eb2593eb01500",
+      "included_count": 4,
+      "pending_count": 1,
+      "pr_number": 5096
     }
   ],
   "created_at": "2027-01-02T09:31:29Z",
@@ -164,13 +171,7 @@
       ],
       "number": 5094,
       "title": "feat(FAR-3815): surface unattributed pre-auth errors in the admin error viewer"
-    }
-  ],
-  "options": {
-    "batch_size": 5,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "docs/far-3848-upgrade-backup-ack-refresh",
       "head_sha": "f9bf297edd76be6e0349b85212586510bc05fae0",
@@ -181,7 +182,13 @@
       ],
       "number": 5096,
       "title": "docs(FAR-3848): note the Fly upgrade backup ack refresh is automated"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 5,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3809-pr-base-guard",
       "head_sha": "f132ec412b875e4468015956c4fa17c4071744ca",
@@ -199,6 +206,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-02T09:31:56Z",
+  "updated_at": "2027-01-02T09:32:00Z",
   "version": 1
 }
